@@ -2906,12 +2906,11 @@ class StatusWindow implements IApplicationWork {
 		if (modeChanged) {
 			self._wasHeldMode = self._showHeld;
 			self._window.setMinimumContentSize(self._showHeld ? 680.0 : 480.0, self._showHeld ? 460.0 : 320.0);
-			self._userResized = false;
 			self._keptUserExpanded = false;
 		}
 
 		double targetW = self._windowW;
-		if (modeChanged) { targetW = self._showHeld ? 860.0 : 520.0; }
+		if (modeChanged && !self._userResized) { targetW = self._showHeld ? 860.0 : 520.0; }
 		double minW = self._showHeld ? 680.0 : 480.0;
 		double minH = self._showHeld ? 460.0 : 320.0;
 		if (targetW < minW) { targetW = minW; }
