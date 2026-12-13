@@ -16,6 +16,7 @@ class DialogScenario {
 		self.lab = lab;
 		self.machine = machine;
 		self.drive = DriveFixture(machine);
+		self.drive.user = "fixture";
 		self.mount = self.drive.mount;
 	}
 
@@ -43,7 +44,7 @@ class DialogScenario {
 		try {
 			screen.waitForText(f"{script}.py", self.lab.artifact(f"asked-{script}.ppm"), 120);
 		} catch (string error) {
-			print(self.machine.succeed(f"cat /tmp/{script}.out; btrdrive status --runtime {self.drive.runtime}; btrdrive readers --runtime {self.drive.runtime}; journalctl -u btrdrive-engine.service --no-pager | tail -15; journalctl _UID=1000 --no-pager | grep -v 'pam_unix\\|Started Session' | tail -40 || true"));
+			print(self.machine.succeed(f"cat /tmp/{script}.out; su - fixture -c 'btrdrive status --runtime {self.drive.runtime}; btrdrive readers --runtime {self.drive.runtime}'; journalctl -u btrdrive-engine.service --no-pager | tail -15; journalctl _UID=1000 --no-pager | grep -v 'pam_unix\\|Started Session' | tail -40 || true"));
 			throw error;
 		}
 		screen.waitForText("Always Allow", self.lab.artifact(f"asked-{script}.ppm"), 30);
@@ -60,13 +61,13 @@ class DialogScenario {
 		self.machine.sendKey("ret");
 		self.machine.waitUntil("grep -q 'read 6' /tmp/backup.out");
 		Check.that(true, "Allow once lets the waiting reads finish");
-		self.machine.waitUntil("! pgrep -x btrdrive-ask");
+		self.machine.waitUntil("! pgrep -x .btrdrive-ask-w && ! pgrep -x btrdrive-ask");
 
 		print("Block refuses the program, now and afterwards");
 		self.crawl("index", "Two");
 		self.asks(screen, "index");
 		self.machine.sendKey("d");  // bare D must be ignored to prevent accidental permanent block
-		Check.that(self.machine.succeed("pgrep -x btrdrive-ask || true").trim() != "", "bare D does not dismiss or block");
+		Check.that(self.machine.succeed("pgrep -x .btrdrive-ask-w || pgrep -x btrdrive-ask || true").trim() != "", "bare D does not dismiss or block");
 		self.machine.sendKey("ctrl-shift-d");
 		self.machine.waitUntil("grep -q 'Operation not permitted' /tmp/index.out");
 		Check.that(self.machine.fail(f"su - fixture -c 'python3 /tmp/index.py {self.mount}/Three/f1.bin' 2>&1").contains("Operation not permitted"), "a blocked program is refused without another question");
@@ -76,10 +77,10 @@ class DialogScenario {
 		self.crawl("thumbs", "Three");
 		self.asks(screen, "thumbs");
 		self.machine.sendKey("a");  // bare A must be ignored to prevent accidental permanent allow
-		Check.that(self.machine.succeed("pgrep -x btrdrive-ask || true").trim() != "", "bare A does not dismiss or allow");
+		Check.that(self.machine.succeed("pgrep -x .btrdrive-ask-w || pgrep -x btrdrive-ask || true").trim() != "", "bare A does not dismiss or allow");
 		self.machine.sendKey("ctrl-shift-a");
 		self.machine.waitUntil("grep -q 'read 6' /tmp/thumbs.out");
-		self.machine.waitUntil("! pgrep -x btrdrive-ask");
+		self.machine.waitUntil("! pgrep -x .btrdrive-ask-w && ! pgrep -x btrdrive-ask");
 		Check.equal(self.machine.succeed(f"su - fixture -c 'python3 /tmp/thumbs.py {self.mount}/Four/f*.bin'").trim(), "read 6", "the program reads on without being asked again");
 
 		print("With no desktop session to show it in, the program is stopped at once");

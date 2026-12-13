@@ -9,6 +9,7 @@ class DriveFixture {
 	public string source = "/var/lib/btrdrive-test/source";
 	public string runtime = "/run/btrdrive-test";
 	public string unit = "btrdrive";  // the engine is <unit>-engine, the door <unit>-door
+	public string user = "";  // non-empty when the engine runs as a non-root user (Channel verifies peer UID)
 
 	public DriveFixture(Guest machine) { self.machine = machine; }
 
@@ -62,9 +63,11 @@ class DriveFixture {
 		self.connected();
 	}
 
-	public void connected() { self.machine.waitUntil(f"btrdrive status --runtime {self.runtime} | grep -q 'door connected'"); }  // the engine has found the door
+	private string asOwner(string command) { return self.user.isEmpty() ? command : f"su - {self.user} -c '{command}'"; }
+
+	public void connected() { self.machine.waitUntil(self.asOwner(f"btrdrive status --runtime {self.runtime}") + " | grep -q 'door connected'"); }  // the engine has found the door
 
 	public void stop(string unit) { self.machine.succeed(f"systemctl kill --signal=KILL {unit}.service || true; systemctl stop {unit}.service 2>/dev/null || true; systemctl reset-failed {unit}.service 2>/dev/null || true"); }
 
-	public string drive(string command) { return self.machine.succeed(f"btrdrive {command} --runtime {self.runtime}"); }
+	public string drive(string command) { return self.machine.succeed(self.asOwner(f"btrdrive {command} --runtime {self.runtime}")); }
 }

@@ -26,7 +26,7 @@ let
       rule = "a file changed on both sides is kept twice";
       scenario = ../writes;
       mutation = cut "engine/Uploader.btrc" "action == PLAN_KEEP_BOTH && self.overwriteConflicts" "action == PLAN_KEEP_BOTH"
-        + cut "engine/Mirror.btrc" "uploader != null && !uploader.overwriteConflicts &&" "false &&";
+        + cut "engine/Mirror.btrc" "!uploader.overwriteConflicts" "false";
       at = "A file changed on both sides is kept twice";
       sees = "timed out waiting for ls /mnt/drive | grep -q 'conflict TEST'";
     }

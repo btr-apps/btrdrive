@@ -16,6 +16,7 @@ class TrayScenario {
 		self.lab = lab;
 		self.machine = machine;
 		self.drive = DriveFixture(machine);
+		self.drive.user = "fixture";
 	}
 
 	private string session(string command) { return f"{self.user}{command}'"; }
@@ -31,7 +32,7 @@ class TrayScenario {
 		try {
 			self.machine.waitUntil(self.session(icon) + f" | grep -q '/{picture}.svg\"' && " + self.session(tip) + f" | grep -q '{words}'", 60);
 		} catch (string error) {
-			print(self.machine.succeed(self.session(icon) + "; " + self.session(tip) + f"; btrdrive progress --runtime {self.drive.runtime}; journalctl --no-pager -n 20 _UID=1000 | tail -20 || true"));
+			print(self.machine.succeed(self.session(icon) + "; " + self.session(tip) + f"; su - fixture -c 'btrdrive progress --runtime {self.drive.runtime}'; journalctl --no-pager -n 20 _UID=1000 | tail -20 || true"));
 			throw f"{what}: {error}";
 		}
 		Check.that(true, what);
@@ -87,8 +88,8 @@ class TrayScenario {
 		print("All of it here");
 		self.shows("synced", "Up to date", "back to the mark alone");
 		Check.that(self.drive.state("Kept/film4.bin").trim() == "local", "and the files are on this machine");
-		self.machine.waitUntil("test -s /run/user/1000/btrdrive-usage");
-		Check.that(self.machine.succeed("cat /run/user/1000/btrdrive-usage").contains("pin\there\t4\t4000000\t4000000\t"), "the kept folder was measured once things had settled: four files, four megabytes, all here");
+		self.machine.waitUntil(f"test -s {self.drive.runtime}/usage");
+		Check.that(self.machine.succeed(f"cat {self.drive.runtime}/usage").contains("pin\there\t4\t4000000\t4000000\t"), "the kept folder was measured once things had settled: four files, four megabytes, all here");
 
 		print("A click opens the window that says more");
 		self.machine.succeed(self.session(f"busctl --user call {self.item()} /StatusNotifierItem org.kde.StatusNotifierItem Activate ii 0 0"));
@@ -127,7 +128,7 @@ class TrayScenario {
 			screen.waitForText("6 entries", self.lab.artifact("status-held.ppm"), 30);
 			screen.waitForText("Allow 1 Deletion", self.lab.artifact("status-held.ppm"), 30);
 		} catch (string error) {
-			print(self.machine.succeed(f"btrdrive held --runtime {self.drive.runtime}; journalctl --no-pager _UID=1000 | tail -30 || true"));
+			print(self.machine.succeed(f"su - fixture -c 'btrdrive held --runtime {self.drive.runtime}'; journalctl --no-pager _UID=1000 | tail -30 || true"));
 			throw error;
 		}
 		Check.that(self.drive.drive("held").contains("Archive/"), "`btrdrive held` lists the same entry");
@@ -180,7 +181,7 @@ class TrayScenario {
 		self.shows("offline", "Engine Stopped", "an engine that does not answer is said to be stopped");
 
 		print("An engine that has only just started says so");
-		self.machine.succeed(f"printf 'engine 1\\nstarting yes\\n' > {self.drive.runtime}/progress");
+		self.machine.succeed(self.session(f"printf \"engine 1\\nstarting yes\\n\" > {self.drive.runtime}/progress"));
 		self.shows("syncing", "Starting", "at work without a measure, and 'Starting'");
 	}
 }

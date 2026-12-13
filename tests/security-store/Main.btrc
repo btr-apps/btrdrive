@@ -12,7 +12,8 @@ int main(Vector<string> given) {
 		machine.waitForUnit("multi-user.target");
 		machine.succeed("btrdrive-fake 18479 > /tmp/fake.log 2>&1 &");
 		machine.waitUntil("grep -q READY /tmp/fake.log");
-		Check.equal(machine.succeed("mkdir -p /var/tmp/drive-sec && btrdrive-security-contract 18479 /var/tmp/drive-sec all", 300), "PASS: Drive P0 security, honesty, durability & macOS parity contract\n", "the full security contract passes on a real filesystem");
+		string output = machine.succeed("mkdir -p /var/tmp/drive-sec && btrdrive-security-contract 18479 /var/tmp/drive-sec all", 300);
+		Check.that(output.endsWith("PASS: Drive P0 security, honesty, durability & macOS parity contract\n"), f"the full security contract passes on a real filesystem:\n{output}");
 		lab.close();
 		print("PASS: Drive P0 security, honesty, durability & macOS parity contract");
 		return 0;
