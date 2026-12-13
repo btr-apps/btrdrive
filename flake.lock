@@ -5,11 +5,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1797158292,
-        "narHash": "sha256-J/gQ5mASrPRc782r/ZQpLvQ58sG3bxZGJY3RHfGaAa4=",
+        "lastModified": 1797163156,
+        "narHash": "sha256-/QXPglQfChT7tmvD+1sz9g/8vpSvYF4992Y3ToPnBwA=",
         "owner": "btr-apps",
         "repo": "btrc",
-        "rev": "f487862fb35bb8e91cc24cd4c6da25348ae618b8",
+        "rev": "8fbdaa0977f1617151a064dd4743aa653d5a4a29",
         "type": "github"
       },
       "original": {

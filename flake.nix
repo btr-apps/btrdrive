@@ -26,7 +26,7 @@
         unit-remote = test system ./tests/remote;
         unit-security = test system ./tests/security;
       } // builtins.listToAttrs (map (name: { name = "vm-${name}"; value = test system (./tests + "/${name}"); })
-        [ "store" "door" "readers" "writes" "convergence" "pinning" "placement" "crashes" "held" "held-placed" "refusals" "dialog" "tray" "module" "mutations" ]));
+        [ "store" "security-store" "door" "readers" "writes" "convergence" "pinning" "placement" "crashes" "held" "held-placed" "refusals" "dialog" "tray" "module" "mutations" ]));
 
       # Longer forms of checks, for a run that is not waited on: `nix build .#nightly.x86_64-linux.convergence-seeds`.
       nightly = each (system: {

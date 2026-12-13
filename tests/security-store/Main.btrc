@@ -1,0 +1,24 @@
+import Library.System.CLI;
+
+import testkit.Lab;
+
+// The store-backed security assertions (NFC mirror, .settling-* crash recovery, 24h rolling brake,
+// and per-item held-deletion IPC) write user.drive.* extended attributes, which a build sandbox refuses,
+// so a VM runs the full security contract on a real filesystem.
+int main(Vector<string> given) {
+	try {
+		var lab = Lab(CLIArgs.from(given).require(0, "Supply VM descriptor"));
+		Guest machine = lab.guest("machine");
+		machine.waitForUnit("multi-user.target");
+		machine.succeed("btrdrive-fake 18479 > /tmp/fake.log 2>&1 &");
+		machine.waitUntil("grep -q READY /tmp/fake.log");
+		Check.equal(machine.succeed("mkdir -p /var/tmp/drive-sec && btrdrive-security-contract 18479 /var/tmp/drive-sec all", 300), "PASS: Drive P0 security, honesty, durability & macOS parity contract\n", "the full security contract passes on a real filesystem");
+		lab.close();
+		print("PASS: Drive P0 security, honesty, durability & macOS parity contract");
+		return 0;
+	} catch (string error) {
+		print(error);
+		return 1;
+	}
+	return 1;
+}

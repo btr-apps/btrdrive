@@ -6,7 +6,7 @@ let
   qa = (inputs.btrc.lib.buildPackage pkgs) {
     name = "btrdrive-qa-suite";
     linkPlan = true;
-    buildInputs = [ pkgs.gtk4 pkgs.wayland pkgs.libx11 ];
+    buildInputs = [ pkgs.gtk4 pkgs.libadwaita pkgs.wayland pkgs.libx11 ];
     wrapperArgs = [ "--prefix" "LD_LIBRARY_PATH" ":" "${pkgs.vulkan-loader}/lib" ];
     src = (import ../lib/test-source.nix { inherit pkgs inputs; }) {
       root = ../..;

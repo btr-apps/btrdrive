@@ -236,9 +236,8 @@ class SecurityAndDurabilityContract {
 		Check.that(!Login.openBrowser("file:///etc/passwd"), "Login.openBrowser refuses file:// URL");
 	}
 
-	// 4. UTF-8 codepoint-boundary truncation, Unicode NFC normalization (macOS NFD vs Google Drive NFC),
-	//    and startup .settling-* crash recovery.
-	private void unicodeAndCrashRecovery() {
+	// 4a. UTF-8 codepoint-boundary truncation and Unicode NFC normalization (macOS NFD vs Google Drive NFC).
+	private void unicodeNormalization() {
 		// UTF-8 safe truncation: 2-byte, 3-byte, and 4-byte codepoints straddling the 240-byte limit.
 		string prefix239 = "";
 		for (int i = 0; i < 239; i++) { prefix239 = prefix239 + "a"; }
@@ -261,7 +260,13 @@ class SecurityAndDurabilityContract {
 		Check.equal(Store.localName(nfdCafe), nfcCafe, "Store.localName normalizes NFD to NFC");
 		Check.equal(StorePaths.normalizeNfc("\u304b\u3099.txt"), "\u304c.txt", "NFD Kana voiced mark normalizes to NFC");
 		Check.equal(StorePaths.normalizeNfc("\u1112\u1161\u11ab.txt"), "\ud55c.txt", "NFD Hangul Jamo composes to NFC");
+	}
 
+	// 4b. Store-backed NFC mirroring (zero rename churn between NFD/NFC) and startup .settling-* crash recovery.
+	//     Writes user.drive.* extended attributes, so Linux CI runs this inside the vm-security-store guest.
+	private void storeUnicodeAndCrashRecovery() {
+		string nfdCafe = "cafe\u0301.txt";
+		string nfcCafe = "caf\u00e9.txt";
 		// Verify zero rename churn between NFD local entry and NFC Drive metadata.
 		string uniRoot = self.scratch + "/store-unicode";
 		Store uniStore = Store(uniRoot);
@@ -502,23 +507,30 @@ class SecurityAndDurabilityContract {
 		Check.that(rt.length <= 84 || Environment.get("BTRDRIVE_RUNTIME", "").length > 0 || Environment.get("XDG_RUNTIME_DIR", "").length > 0, f"defaultRuntimeDir() fits Unix socket sun_path budget (len {rt.length})");
 	}
 
-	public void run() {
-		self.socketSecurity();
-		self.nativeFileIOAndDurability();
-		self.pathAndQuotingValidation();
-		self.unicodeAndCrashRecovery();
-		self.rolling24hDeletionBrake();
-		self.perItemHeldDeletionIpc();
-		self.interactiveLoginSession();
-		self.portability();
+	public void run(string mode = "all") {
+		if (mode != "all" && mode != "sandbox" && mode != "store") { throw f"unknown security contract mode: {mode}"; }
+		if (mode == "all" || mode == "sandbox") {
+			self.socketSecurity();
+			self.nativeFileIOAndDurability();
+			self.pathAndQuotingValidation();
+			self.unicodeNormalization();
+			self.interactiveLoginSession();
+			self.portability();
+		}
+		if (mode == "all" || mode == "store") {
+			self.storeUnicodeAndCrashRecovery();
+			self.rolling24hDeletionBrake();
+			self.perItemHeldDeletionIpc();
+		}
 	}
 }
 
 int main(Vector<string> given) {
 	try {
 		CLIArgs args = CLIArgs.from(given);
-		string usage = "usage: btrdrive-security-contract PORT SCRATCH";
-		SecurityAndDurabilityContract(args.require(0, usage), args.require(1, usage)).run();
+		string usage = "usage: btrdrive-security-contract PORT SCRATCH [all|sandbox|store]";
+		string mode = args.length > 2 ? args.get(2) : "all";
+		SecurityAndDurabilityContract(args.require(0, usage), args.require(1, usage)).run(mode);
 		print("PASS: Drive P0 security, honesty, durability & macOS parity contract");
 		return 0;
 	} catch (string error) {
