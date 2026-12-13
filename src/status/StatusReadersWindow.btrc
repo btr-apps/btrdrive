@@ -1,0 +1,143 @@
+//! Interactive Bulk-Reader Download Permissions window for BTRDrive.
+//!
+//! Surfaces known bulk-reader policies (`allow`, `once`, `block`) and lets users
+//! add, update, or forget reader rules directly through `Library.Core.Commands`
+//! (`readers.decide`), preserving universal undo/redo and MCP parity.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.StateCell;
+import Library.Core.Text.StringBuilder;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UINode;
+import Library.UI.Declarative.UIWindow;
+
+/// Reactive text provider reading a `StateCell<string>`.
+class ReadersCellText implements IStringProvider {
+	private StateCell<string> _cell;
+
+	public ReadersCellText(StateCell<string> cell) { self._cell = cell; }
+
+	public string get() { return self._cell.get(); }
+}
+
+/// Callback interface delivered to `StatusWindow` for reader decisions and close events.
+interface IDriveReadersHost {
+	void onReadersDecisionFromUi(string reader, string decision);
+	void onReadersWindowClosed();
+}
+
+/// UI action dispatching Allow Always, Allow Once, Block, Forget, or Close.
+class DriveReadersAction implements IUIAction {
+	private DriveReadersWindow _owner;
+	private string _decision;
+
+	public DriveReadersAction(DriveReadersWindow owner, string decision) {
+		self._owner = owner;
+		self._decision = decision;
+	}
+
+	@ui
+	public void invoke() {
+		if (self._decision == "close") { self._owner.closeWindow(); }
+		else { self._owner.applyDecisionFromInput(self._decision); }
+	}
+}
+
+/// Close listener clearing the mounted window handle when dismissed from OS chrome.
+class DriveReadersCloseHandler implements IUIAction {
+	private DriveReadersWindow _owner;
+
+	public DriveReadersCloseHandler(DriveReadersWindow owner) { self._owner = owner; }
+
+	@ui
+	public void invoke() { self._owner.onWindowClosed(); }
+}
+
+/// Declarative secondary window managing bulk-reader download permissions.
+class DriveReadersWindow {
+	private IDriveReadersHost _host;
+	private MountedWindow? _window = null;
+	private StateCell<string> _readerInput;
+	private StateCell<string> _summaryText;
+	private StateCell<string> _rulesText;
+
+	public DriveReadersWindow(IDriveReadersHost host) {
+		self._host = host;
+		self._readerInput = new StateCell<string>("");
+		self._summaryText = new StateCell<string>("No custom reader rules yet. Bulk indexers are prompted before downloading cloud-only files.");
+		self._rulesText = new StateCell<string>("Empty. Enter a reader program (for example python:/tmp/index.py) and choose a policy below.");
+	}
+
+	public bool isOpen() { return self._window != null && self._window.window().isOpen(); }
+
+	public void syncPolicies(Map<string, string> policies) {
+		Vector<string> keys = policies.keys();
+		keys.sort();
+		if (keys.isEmpty()) {
+			self._summaryText.set("No custom reader rules yet. Bulk indexers are prompted before downloading cloud-only files.");
+			self._rulesText.set("Empty. Enter a reader program (for example python:/tmp/index.py) and choose a policy below.");
+			return;
+		}
+		self._summaryText.set(f"{keys.length} active reader {(keys.length == 1 ? "rule" : "rules")} configured (undoable via Edit -> Undo).");
+		var sb = StringBuilder();
+		for k in keys {
+			string d = policies.get(k);
+			string label = d == "allow" ? "Always Allow" : (d == "block" ? "Blocked" : "Allow Once");
+			sb.append(f"\u2022 {k}  [{label}]\n");
+		}
+		self._rulesText.set(sb.toString().trim());
+	}
+
+	public void applyDecisionFromInput(string decision) {
+		string reader = self._readerInput.peek().trim();
+		if (reader.isEmpty()) { return; }
+		self._host.onReadersDecisionFromUi(reader, decision);
+	}
+
+	private IUINode buildView() {
+		var heading = UI.text("Bulk-Reader Download Permissions").font(16.0, true);
+		var summary = UI.label(ReadersCellText(self._summaryText)).secondary().font(12.0, false);
+		var input = UI.textField(self._readerInput, "Reader program (e.g. python:/tmp/index.py)").id("readers.input");
+		var actions = UI.row([
+			UI.button("Always Allow", DriveReadersAction(self, "allow")).primary().id("readers.allow"),
+			UI.button("Allow Once", DriveReadersAction(self, "once")).subtle().id("readers.once"),
+			UI.button("Block", DriveReadersAction(self, "block")).destructive().id("readers.block"),
+			UI.button("Forget", DriveReadersAction(self, "forget")).subtle().id("readers.forget"),
+		], 8.0, 0.0);
+		var listHeading = UI.text("Active Rules").font(13.0, true);
+		var listBody = UI.label(ReadersCellText(self._rulesText)).font(12.0, false, true).id("readers.list");
+		var footer = UI.row([
+			UI.spacer(1.0, 1.0),
+			UI.button("Done", DriveReadersAction(self, "close")).subtle().id("readers.close"),
+		], 8.0, 0.0);
+		return UI.column([heading, summary, input, actions, listHeading, listBody, footer], 10.0, 14.0).id("readers.panel");
+	}
+
+	public void openWindow(Map<string, string> policies) {
+		self.syncPolicies(policies);
+		if (self.isOpen()) { return; }
+		self.closeWindow();
+		var spec = UI.window("BTRDrive: Reader Permissions", 560.0, 380.0).minSize(460.0, 300.0).body(self.buildView());
+		spec.onClose(DriveReadersCloseHandler(self));
+		self._window = UI.mountSecondary(spec, true);
+	}
+
+	public void closeWindow() {
+		var existing = self._window;
+		self._window = null;
+		if (existing != null) {
+			try {
+				existing.closeWindow();
+			} catch (string ignored) {}
+		}
+		self._host.onReadersWindowClosed();
+	}
+
+	public void onWindowClosed() {
+		self._window = null;
+		self._host.onReadersWindowClosed();
+	}
+}

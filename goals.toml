@@ -111,10 +111,10 @@ label = "Verify sign-in cancelled cleanly"
 
 [[journey]]
 id = "sync-transfer-lifecycle"
-title = "Open Drive mount, monitor active sync, pause, resume, and refresh"
-description = "Reveal the mounted Drive folder, verify active transfer progress, pause downloads with undo/redo verification, resume syncing, and refresh live engine state."
+title = "Open Drive mount, monitor active sync, throttle bandwidth, inspect activity log, pause, resume, and refresh"
+description = "Reveal the mounted Drive folder, verify active transfer progress, pause downloads and set transfer bandwidth limits with undo/redo, inspect and search the virtualized Transfer Activity log, resume syncing, and refresh live engine state."
 fixture = "resources/fixtures/goals"
-actions = ["drive.open-folder", "drive.refresh", "sync.set-paused", "sync.toggle-pause", "drive.status"]
+actions = ["drive.open-folder", "drive.refresh", "sync.set-paused", "sync.toggle-pause", "sync.set-bandwidth-limit", "activity.open", "activity.search", "activity.clear", "activity.close", "drive.status"]
 variants = ["default", "paused-transfers"]
 
 [[journey.step]]
@@ -149,6 +149,52 @@ expect_value = "syncing"
 label = "Verify active syncing resumed"
 
 [[journey.step]]
+action = "sync.set-bandwidth-limit"
+args = "{\"mbps\": 25}"
+label = "Limit transfer bandwidth to 25 MB/s"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "bandwidthLimitMb"
+expect_value = "25"
+label = "Verify bandwidth limit applied"
+
+[[journey.step]]
+action = "activity.open"
+label = "Open virtualized Transfer Activity log window"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "activityLogOpen"
+expect_value = "true"
+label = "Verify Transfer Activity log window open"
+
+[[journey.step]]
+action = "activity.search"
+args = "{\"query\": \"report-q4-board-deck.key\"}"
+label = "Search Transfer Activity log for active transfer file"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "activityMatchCount"
+expect_value = "1"
+label = "Verify active transfer event matched in Transfer Activity log"
+
+[[journey.step]]
+action = "activity.clear"
+label = "Clear retained Transfer Activity log entries"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "activityLineCount"
+expect_value = "0"
+label = "Verify Transfer Activity log cleared"
+
+[[journey.step]]
+action = "activity.close"
+label = "Close Transfer Activity log window"
+
+[[journey.step]]
 action = "drive.refresh"
 label = "Refresh engine status immediately"
 
@@ -160,10 +206,10 @@ label = "Verify engine running after refresh"
 
 [[journey]]
 id = "pin-unpin-offline-folders"
-title = "Pin, reveal, copy path, and unpin offline folders"
-description = "Pin a Drive folder for offline access with universal undo/redo, reveal and copy its mount path, unpin it to reclaim space, and surface offline external volumes honestly."
+title = "Pick, pin, reveal, copy path, and unpin offline folders"
+description = "Trigger the in-app Pin Folder picker, pin a Drive folder for offline access with universal undo/redo, reveal and copy its mount path, unpin it to reclaim space, and surface offline external volumes honestly."
 fixture = "resources/fixtures/goals"
-actions = ["kept.pin", "kept.unpin", "kept.open-folder", "kept.copy-path", "drive.status"]
+actions = ["kept.pick-folder", "kept.pin", "kept.unpin", "kept.open-folder", "kept.copy-path", "drive.status"]
 variants = ["default", "offline-volume"]
 
 [[journey.step]]
@@ -171,6 +217,16 @@ action = "drive.status"
 expect_key = "keptCount"
 expect_value = "2"
 label = "Verify initial kept folders loaded"
+
+[[journey.step]]
+action = "kept.pick-folder"
+label = "Invoke in-app Pin Folder picker"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "pinPickerRequested"
+expect_value = "true"
+label = "Verify Pin Folder picker triggered"
 
 [[journey.step]]
 action = "kept.pin"
@@ -299,10 +355,20 @@ label = "Verify held deletions cleared cleanly"
 [[journey]]
 id = "reader-permission-budget"
 title = "Manage bulk-reader download permission policies"
-description = "Apply Allow Once, Always Allow, Block, and Forget download permission decisions for bulk readers with universal undo/redo."
+description = "Open the Reader Permissions window, apply Allow Once, Always Allow, Block, and Forget download permission decisions for bulk readers with universal undo/redo, and close cleanly."
 fixture = "resources/fixtures/goals"
-actions = ["readers.decide", "drive.status"]
+actions = ["readers.open", "readers.decide", "readers.close", "drive.status"]
 variants = ["default", "blocked-reader"]
+
+[[journey.step]]
+action = "readers.open"
+label = "Open Reader Permissions window"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "readersWindowOpen"
+expect_value = "true"
+label = "Verify Reader Permissions window open"
 
 [[journey.step]]
 action = "readers.decide"
@@ -335,6 +401,16 @@ action = "drive.status"
 expect_key = "readerRuleCount"
 expect_value = "2"
 label = "Verify forgotten reader policy removed"
+
+[[journey.step]]
+action = "readers.close"
+label = "Close Reader Permissions window"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "readersWindowOpen"
+expect_value = "false"
+label = "Verify Reader Permissions window closed"
 
 [[journey]]
 id = "settings-telemetry-and-goals-drawer"
@@ -676,5 +752,77 @@ title = "Close Goals & Telemetry Drawer"
 command = "debug.close-goals"
 kind = "view"
 undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "kept.pick-folder"
+title = "Choose Folder to Pin Offline"
+command = "kept.pick-folder"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "readers.open"
+title = "Open Reader Permissions Window"
+command = "readers.open"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "readers.close"
+title = "Close Reader Permissions Window"
+command = "readers.close"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "activity.open"
+title = "Open Transfer Activity Log"
+command = "activity.open"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "activity.close"
+title = "Close Transfer Activity Log"
+command = "activity.close"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "activity.clear"
+title = "Clear Transfer Activity Log"
+command = "activity.clear"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "activity.search"
+title = "Search Transfer Activity Log"
+command = "activity.search"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "sync.set-bandwidth-limit"
+title = "Set Transfer Bandwidth Limit"
+command = "sync.set-bandwidth-limit"
+kind = "edit"
+undoable = true
 fixture = "resources/fixtures/goals"
 variants = ["default"]

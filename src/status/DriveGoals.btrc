@@ -332,9 +332,9 @@ class DriveJourneyPlaybook implements IGoalPlaybook {
 		}
 		if (j == "sync-transfer-lifecycle") {
 			if (variant == "paused-transfers") {
-				return self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "state", "paused") && self.invokeAndCheck(commands, recorder, variant, "sync.toggle-pause", "{}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "sync.set-paused", "{\"paused\": true}", "state", "paused") && self.invokeAndCheck(commands, recorder, variant, "sync.set-paused", "{\"paused\": false}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "drive.open-folder", "{}") && self.invokeAndCheck(commands, recorder, variant, "drive.refresh", "{}", "running", "true");
+				return self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "state", "paused") && self.invokeAndCheck(commands, recorder, variant, "sync.toggle-pause", "{}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "sync.set-paused", "{\"paused\": true}", "state", "paused") && self.invokeAndCheck(commands, recorder, variant, "sync.set-paused", "{\"paused\": false}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "sync.set-bandwidth-limit", "{\"mbps\": 25}", "bandwidthLimitMb", "25") && self.invokeAndCheck(commands, recorder, variant, "sync.set-bandwidth-limit", "{\"mbps\": 0}", "bandwidthLimitMb", "0") && self.invokeAndCheck(commands, recorder, variant, "drive.open-folder", "{}") && self.invokeAndCheck(commands, recorder, variant, "drive.refresh", "{}", "running", "true");
 			}
-			return self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "drive.open-folder", "{}") && self.invokeAndCheck(commands, recorder, variant, "sync.set-paused", "{\"paused\": true}", "state", "paused") && self.invokeAndCheck(commands, recorder, variant, "sync.toggle-pause", "{}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "drive.refresh", "{}", "running", "true");
+			return self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "drive.open-folder", "{}") && self.invokeAndCheck(commands, recorder, variant, "sync.set-paused", "{\"paused\": true}", "state", "paused") && self.invokeAndCheck(commands, recorder, variant, "sync.toggle-pause", "{}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "sync.set-bandwidth-limit", "{\"mbps\": 25}", "bandwidthLimitMb", "25") && self.invokeAndCheck(commands, recorder, variant, "activity.open", "{}", "activityLogOpen", "true") && self.invokeAndCheck(commands, recorder, variant, "activity.search", "{\"query\": \"report-q4-board-deck.key\"}", "activityMatchCount", "1") && self.invokeAndCheck(commands, recorder, variant, "activity.clear", "{}", "activityLineCount", "0") && self.invokeAndCheck(commands, recorder, variant, "activity.close", "{}", "activityLogOpen", "false") && self.invokeAndCheck(commands, recorder, variant, "drive.refresh", "{}", "running", "true");
 		}
 		if (j == "pin-unpin-offline-folders") {
 			string expectedStart = variant == "offline-volume" ? "3" : "2";
@@ -344,7 +344,7 @@ class DriveJourneyPlaybook implements IGoalPlaybook {
 			if (variant == "offline-volume") {
 				if (!self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "offlinePinCount", "1")) { return false; }
 			}
-			return self.invokeAndCheck(commands, recorder, variant, "kept.pin", "{\"path\": \"Design\"}", "keptCount", expectedAfterPin) && self.invokeAndCheck(commands, recorder, variant, "kept.open-folder", "{\"path\": \"Design\"}") && self.invokeAndCheck(commands, recorder, variant, "kept.copy-path", "{\"path\": \"Design\"}") && self.invokeAndCheck(commands, recorder, variant, "kept.unpin", "{\"path\": \"Design\", \"confirmed\": true}", "keptCount", expectedStart);
+			return self.invokeAndCheck(commands, recorder, variant, "kept.pick-folder", "{}", "pinPickerRequested", "true") && self.invokeAndCheck(commands, recorder, variant, "kept.pin", "{\"path\": \"Design\"}", "keptCount", expectedAfterPin) && self.invokeAndCheck(commands, recorder, variant, "kept.open-folder", "{\"path\": \"Design\"}") && self.invokeAndCheck(commands, recorder, variant, "kept.copy-path", "{\"path\": \"Design\"}") && self.invokeAndCheck(commands, recorder, variant, "kept.unpin", "{\"path\": \"Design\", \"confirmed\": true}", "keptCount", expectedStart);
 		}
 		if (j == "held-deletions-audit-and-resolve") {
 			bool ok = self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "held", "true");
@@ -360,9 +360,9 @@ class DriveJourneyPlaybook implements IGoalPlaybook {
 		}
 		if (j == "reader-permission-budget") {
 			if (variant == "blocked-reader") {
-				return self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"block\"}", "readerRuleCount", "1") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"allow\"}", "readerRuleCount", "1") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"forget\"}", "readerRuleCount", "0");
+				return self.invokeAndCheck(commands, recorder, variant, "readers.open", "{}", "readersWindowOpen", "true") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"block\"}", "readerRuleCount", "1") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"allow\"}", "readerRuleCount", "1") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"forget\"}", "readerRuleCount", "0") && self.invokeAndCheck(commands, recorder, variant, "readers.close", "{}", "readersWindowOpen", "false");
 			}
-			return self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/backup.py\", \"decision\": \"once\"}", "readerRuleCount", "1") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/thumbs.py\", \"decision\": \"allow\"}", "readerRuleCount", "2") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"block\"}", "readerRuleCount", "3") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"forget\"}", "readerRuleCount", "2");
+			return self.invokeAndCheck(commands, recorder, variant, "readers.open", "{}", "readersWindowOpen", "true") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/backup.py\", \"decision\": \"once\"}", "readerRuleCount", "1") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/thumbs.py\", \"decision\": \"allow\"}", "readerRuleCount", "2") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"block\"}", "readerRuleCount", "3") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"forget\"}", "readerRuleCount", "2") && self.invokeAndCheck(commands, recorder, variant, "readers.close", "{}", "readersWindowOpen", "false");
 		}
 		if (j == "settings-telemetry-and-goals-drawer") {
 			string expectedTelemetry = Telemetry.isEnabled() ? "true" : "false";
@@ -571,6 +571,10 @@ class DriveSandboxSnapshot {
 	public bool settingsOpen = false;
 	public bool conflictOpen = false;
 	public bool goalsDrawerOpen = false;
+	public bool activityLogOpen = false;
+	public Vector<string> activityLines = [];
+	public bool readersWindowOpen = false;
+	public int bandwidthLimitMb = 0;
 	public Map<string, string> readerPolicies = {};
 	public bool userResized = false;
 	public double windowW = 520.0;

@@ -1,0 +1,533 @@
+//! Bridges `StatusWindow` to `Library.Core.Commands`, `GoalsMCP`, non-destructive
+//! `GoalSandbox` snapshot/restore playback, reader policies, bandwidth limits,
+//! and transfer activity logs without circular imports or monolithic window code.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+import Library.Core.Text.Strings;
+import Library.System.FileSystem;
+import Library.System.Telemetry;
+import Library.UI.Native;
+
+import ./DriveCommands.btrc;
+import ./DriveGoals.btrc;
+import ./Held.btrc;
+import ./Progress.btrc;
+import ./StatusActivityLog.btrc;
+import ./StatusHeldSection.btrc;
+import ./StatusKeptSection.btrc;
+import ./StatusReadersWindow.btrc;
+import ./StatusWorker.btrc;
+
+/// Decoupled host interface implemented by `StatusWindow` for `StatusCommandBridge`.
+interface IStatusCommandHost {
+	bool isClosed();
+	string runtimeDir();
+	string mountDir();
+	DriveProgress currentProgress();
+	StatusHeldSection held();
+	StatusKeptSection kept();
+	StatusWorkerController worker();
+	bool isSettingsOpen();
+	bool isConflictDetailOpen();
+	bool isGoalsDrawerOpen();
+	bool isAuthInProgress();
+	string authUrl();
+	string authStatusMessage();
+	bool isRecoveryVisible();
+	bool isRecoverySignIn();
+	bool canToggleCurrentPause();
+	bool isUserResized();
+	void setUserResized(bool resized);
+	double windowWidth();
+	double windowHeight();
+	Commands commands();
+	DriveGoalsHost goalsHost();
+	DriveActivityLog activityLog();
+	DriveReadersWindow readersWindow();
+	void setAuthBannerState(bool inProgress, string url, string message, bool refreshLayout);
+	void applyState(DriveProgress progress, string heldText, Vector<HeldEntry> entries, bool allowAutoFit = true);
+	void triggerImmediateRefresh();
+	void startInteractiveSignIn();
+	void openSettings();
+	void closeSettings();
+	void refreshSettingsContent();
+	void dismissConflictDetail();
+	bool inspectHeldPath(string path);
+	bool inspectHeldIndex(int filteredIndex);
+	void removeHeldPath(string path);
+	void applyHeldFilterAndQuery(string origin, string query);
+	void setHeldPage(int page);
+	void setKeptUserExpanded(bool expanded);
+	void openKeptFolder(string pinPath);
+	void copyKeptFolderPath(string pinPath);
+	void launchDirectoryPickerForPin();
+	void syncMenuBar();
+}
+
+/// Captures and restores live user state around non-destructive `GoalSandbox`
+/// journey playback so neither user UI state nor runtime files are mutated.
+class StatusSandboxController {
+	public bool active = false;
+	public string journeyId = "";
+	public string variant = "";
+	public bool closeRequested = false;
+	private DriveSandboxSnapshot? _snapshot = null;
+
+	public StatusSandboxController() {}
+
+	public void enter(IStatusCommandHost host, Map<string, string> readerPolicies, int bandwidthLimitMb, string journeyId, string variant) {
+		if (!self.active) {
+			HeldFilterModel hm = host.held().model();
+			var snap = DriveSandboxSnapshot(host.currentProgress());
+			snap.heldText = hm.listedText;
+			for e in hm.entries { snap.heldEntries.push(e); }
+			snap.heldOrigin = hm.filterName();
+			snap.heldSearchQuery = hm.searchQuery;
+			snap.heldPage = hm.page;
+			snap.selectedHeldPath = hm.selectedPath;
+			snap.keptUserExpanded = host.kept().isUserExpanded();
+			snap.authUrl = host.authUrl();
+			snap.authStatusMessage = host.authStatusMessage();
+			snap.authInProgress = host.isAuthInProgress();
+			snap.settingsOpen = host.isSettingsOpen();
+			snap.conflictOpen = host.isConflictDetailOpen();
+			snap.goalsDrawerOpen = host.isGoalsDrawerOpen();
+			snap.activityLogOpen = host.activityLog().isOpen();
+			snap.activityLines = host.activityLog().snapshotLines();
+			snap.readersWindowOpen = host.readersWindow().isOpen();
+			snap.bandwidthLimitMb = bandwidthLimitMb;
+			for k in readerPolicies.keys() { snap.readerPolicies.put(k, readerPolicies.get(k)); }
+			snap.userResized = host.isUserResized();
+			snap.windowW = host.windowWidth();
+			snap.windowH = host.windowHeight();
+			self._snapshot = snap;
+		}
+		self.active = true;
+		self.journeyId = journeyId;
+		self.variant = variant;
+		self.closeRequested = false;
+		host.setAuthBannerState(false, "", "", false);
+		host.closeSettings();
+		host.dismissConflictDetail();
+		host.activityLog().closeWindow();
+		host.activityLog().clear();
+		host.readersWindow().closeWindow();
+		var seedProgress = DriveSandboxFixtures.initialProgress(host.mountDir(), journeyId, variant);
+		Vector<HeldEntry> seedHeld = seedProgress.held ? DriveSandboxFixtures.heldEntries(variant == "large-paginated") : [];
+		host.applyState(seedProgress, HeldList.text(seedHeld), seedHeld, false);
+		host.commands().resetDigest();
+	}
+
+	public DriveSandboxSnapshot? exit(IStatusCommandHost host) {
+		if (!self.active) { return null; }
+		self.active = false;
+		self.journeyId = "";
+		self.variant = "";
+		self.closeRequested = false;
+		DriveSandboxSnapshot? snap = self._snapshot;
+		self._snapshot = null;
+		host.closeSettings();
+		host.dismissConflictDetail();
+		host.activityLog().closeWindow();
+		host.readersWindow().closeWindow();
+		return snap;
+	}
+
+	public void restoreUiFromSnapshot(IStatusCommandHost host, DriveSandboxSnapshot snap, Map<string, string> restoredPolicies) {
+		host.setAuthBannerState(snap.authInProgress, snap.authUrl, snap.authStatusMessage, false);
+		host.setKeptUserExpanded(snap.keptUserExpanded);
+		host.readersWindow().syncPolicies(restoredPolicies);
+		host.setUserResized(snap.userResized);
+		host.applyState(snap.progress, snap.heldText, snap.heldEntries, false);
+		host.activityLog().restoreLines(snap.activityLines);
+		if (host.held().model().visible) {
+			host.applyHeldFilterAndQuery(snap.heldOrigin, snap.heldSearchQuery);
+			host.setHeldPage(snap.heldPage);
+			if (snap.conflictOpen && !snap.selectedHeldPath.isEmpty()) { host.inspectHeldPath(snap.selectedHeldPath); }
+		}
+		if (snap.settingsOpen) { host.openSettings(); }
+		if (snap.activityLogOpen) { host.activityLog().openWindow(); }
+		if (snap.readersWindowOpen) { host.readersWindow().openWindow(restoredPolicies); }
+		if (snap.goalsDrawerOpen && !host.isGoalsDrawerOpen()) { host.goalsHost().openDrawer(); }
+		else if (!snap.goalsDrawerOpen && host.isGoalsDrawerOpen()) { host.goalsHost().closeDrawer(); }
+		host.commands().resetDigest();
+	}
+}
+
+/// Implements all 37 `IDriveCommandTarget` commands and `IDriveSandboxHost`
+/// callbacks for `StatusWindow`.
+class StatusCommandBridge implements IDriveCommandTarget, IDriveSandboxHost {
+	private IStatusCommandHost _host;
+	private StatusSandboxController _sandbox = StatusSandboxController();
+	private Map<string, string> _readerPolicies = {};
+	private int _bandwidthLimitMb = 0;
+	private string _lastOpenedPath = "";
+	private string _lastCopiedText = "";
+	private bool _pinPickerRequested = false;
+
+	public StatusCommandBridge(IStatusCommandHost host) { self._host = host; }
+
+	public bool isSandboxMode() { return self._sandbox.active; }
+
+	public string lastOpenedPath() { return self._lastOpenedPath; }
+
+	public string lastCopiedText() { return self._lastCopiedText; }
+
+	public int readerPolicyCount() { return self._readerPolicies.length; }
+
+	public Map<string, string> readerPolicies() { return self._readerPolicies; }
+
+	public int bandwidthLimitMb() { return self._bandwidthLimitMb; }
+
+	public void recordOpenedPath(string path) { self._lastOpenedPath = path; }
+
+	public void recordCopiedText(string text) { self._lastCopiedText = text; }
+
+	public string digest() {
+		DriveProgress cur = self._host.currentProgress();
+		HeldFilterModel hm = self._host.held().model();
+		Vector<string> pinPaths = [];
+		for pin in cur.pins { pinPaths.push(pin.path); }
+		pinPaths.sort();
+		Vector<string> ruleParts = [];
+		for key in self._readerPolicies.keys().sorted() { ruleParts.push(f"{key}={self._readerPolicies.get(key)}"); }
+		return f"{(cur.paused ? 1 : 0)}|{self._bandwidthLimitMb}|{Strings.join(pinPaths, ",")}|{(self._host.kept().isUserExpanded() ? 1 : 0)}|{hm.filterName()}|{hm.searchQuery}|{Strings.join(ruleParts, ",")}";
+	}
+
+	public bool cmdIsClosed() { return self._host.isClosed(); }
+
+	public bool cmdIsPaused() { return self._host.currentProgress().paused; }
+
+	public bool cmdCanTogglePause() { return self._host.canToggleCurrentPause(); }
+
+	public bool cmdIsHeldVisible() { return self._host.held().model().visible; }
+
+	public int cmdHeldLocalCount() { return self._host.held().model().localCount; }
+
+	public int cmdHeldTotalCount() { return self._host.held().model().totalCount(); }
+
+	public int cmdHeldFilteredCount() { return self._host.held().model().filteredCount(); }
+
+	public int cmdHeldPage() { return self._host.held().model().page; }
+
+	public int cmdHeldPageCount() { return self._host.held().model().pageCount(); }
+
+	public string cmdHeldFilterName() { return self._host.held().model().filterName(); }
+
+	public string cmdHeldSearchQuery() { return self._host.held().model().searchQuery; }
+
+	public string cmdSelectedHeldPath() { return self._host.held().model().selectedPath; }
+
+	public bool cmdIsConflictDetailOpen() { return self._host.isConflictDetailOpen(); }
+
+	public bool cmdIsKeptExpanded() { return self._host.kept().isUserExpanded(); }
+
+	public bool cmdHasAuthUrl() { return !self._host.authUrl().isEmpty(); }
+
+	public bool cmdIsRecoveryVisible() { return self._host.isRecoveryVisible(); }
+
+	public string cmdReaderPolicy(string reader) { return self._readerPolicies.getOrDefault(reader, ""); }
+
+	public int cmdBandwidthLimitMb() { return self._bandwidthLimitMb; }
+
+	public bool cmdIsPinned(string path) {
+		for pin in self._host.currentProgress().pins {
+			if (pin.path == path) { return true; }
+		}
+		return false;
+	}
+
+	public JSONValue cmdStatusJSON() {
+		DriveProgress cur = self._host.currentProgress();
+		HeldFilterModel hm = self._host.held().model();
+		int offlinePins = 0;
+		for pin in cur.pins {
+			if (!pin.here) { offlinePins++; }
+		}
+		var act = self._host.activityLog();
+		var obj = JSONValue.makeObject();
+		obj.set("state", JSONValue.makeString(cur.state()));
+		obj.set("headline", JSONValue.makeString(cur.headline()));
+		obj.set("running", JSONValue.makeBool(cur.running));
+		obj.set("online", JSONValue.makeBool(cur.online));
+		obj.set("paused", JSONValue.makeBool(cur.paused));
+		obj.set("signInRefused", JSONValue.makeBool(cur.signInRefused));
+		obj.set("driveFull", JSONValue.makeBool(cur.driveFull));
+		obj.set("diskFull", JSONValue.makeBool(cur.diskFull));
+		obj.set("held", JSONValue.makeBool(hm.visible));
+		obj.set("heldTotal", JSONValue.makeInt(hm.totalCount()));
+		obj.set("heldLocal", JSONValue.makeInt(hm.localCount));
+		obj.set("heldRemote", JSONValue.makeInt(hm.remoteCount));
+		obj.set("heldFiltered", JSONValue.makeInt(hm.filteredCount()));
+		obj.set("heldPage", JSONValue.makeInt(hm.page));
+		obj.set("heldPageCount", JSONValue.makeInt(hm.pageCount()));
+		obj.set("heldFilter", JSONValue.makeString(hm.filterName()));
+		obj.set("heldSearchQuery", JSONValue.makeString(hm.searchQuery));
+		obj.set("selectedHeldPath", JSONValue.makeString(hm.selectedPath));
+		obj.set("keptCount", JSONValue.makeInt(cur.pins.length));
+		obj.set("offlinePinCount", JSONValue.makeInt(offlinePins));
+		obj.set("keptCollapsed", JSONValue.makeBool(self._host.kept().isCollapsed()));
+		obj.set("keptExpanded", JSONValue.makeBool(self._host.kept().isUserExpanded()));
+		obj.set("pinPickerRequested", JSONValue.makeBool(self._pinPickerRequested));
+		obj.set("settingsOpen", JSONValue.makeBool(self._host.isSettingsOpen()));
+		obj.set("conflictDetailOpen", JSONValue.makeBool(self._host.isConflictDetailOpen()));
+		obj.set("goalsDrawerOpen", JSONValue.makeBool(self._host.isGoalsDrawerOpen()));
+		obj.set("readersWindowOpen", JSONValue.makeBool(self._host.readersWindow().isOpen()));
+		obj.set("activityLogOpen", JSONValue.makeBool(act.isOpen()));
+		obj.set("activityLineCount", JSONValue.makeInt(act.lineCount()));
+		obj.set("activityMatchCount", JSONValue.makeInt(act.lastMatchCount()));
+		obj.set("bandwidthLimitMb", JSONValue.makeInt(self._bandwidthLimitMb));
+		obj.set("authInProgress", JSONValue.makeBool(self._host.isAuthInProgress()));
+		obj.set("hasAuthUrl", JSONValue.makeBool(!self._host.authUrl().isEmpty()));
+		obj.set("readerRuleCount", JSONValue.makeInt(self._readerPolicies.length));
+		obj.set("telemetryEnabled", JSONValue.makeBool(Telemetry.isEnabled()));
+		obj.set("sandboxMode", JSONValue.makeBool(self._sandbox.active));
+		obj.set("closeRequested", JSONValue.makeBool(self._sandbox.closeRequested));
+		obj.set("lastOpenedPath", JSONValue.makeString(self._lastOpenedPath));
+		obj.set("lastCopiedText", JSONValue.makeString(self._lastCopiedText));
+		return obj;
+	}
+
+	public void cmdOpenMount() {
+		self._lastOpenedPath = self._host.mountDir();
+		if (!self._sandbox.active) { self._host.worker().submitWork(DriveStatusWork.forOpenFolder(self._host.mountDir())); }
+	}
+
+	public void cmdRefresh() {
+		if (self._sandbox.active) {
+			DriveProgress cur = self._host.currentProgress();
+			if (!cur.running || !cur.online || cur.signInRefused || cur.driveFull || cur.diskFull) {
+				var recovered = DriveSandboxFixtures.baseProgress(self._host.mountDir(), true, true, false, false);
+				self._host.setAuthBannerState(false, "", "", false);
+				self._host.applyState(recovered, "", [], false);
+				self._host.activityLog().appendEvent("RECOVERED", "Connection and storage checks passed; Drive is up to date");
+			}
+			return;
+		}
+		self._host.triggerImmediateRefresh();
+	}
+
+	public void cmdCloseWindow() {
+		if (self._sandbox.active) { self._sandbox.closeRequested = true; return; }
+		GUI.requestQuit();
+	}
+
+	public bool cmdSetPaused(bool paused) {
+		if (!self._host.canToggleCurrentPause()) { return false; }
+		if (!self._sandbox.active) { self._host.worker().submitArgv("btrdrive", [paused ? "pause" : "unpause", "--runtime", self._host.runtimeDir()]); }
+		var next = DriveProgressCopier.copy(self._host.currentProgress());
+		next.paused = paused;
+		HeldFilterModel hm = self._host.held().model();
+		self._host.applyState(next, hm.listedText, hm.entries, false);
+		self._host.activityLog().appendEvent(paused ? "PAUSED" : "RESUMED", paused ? "Paused kept-folder downloads" : "Resumed kept-folder downloads");
+		return true;
+	}
+
+	public void cmdTogglePause() {
+		if (!self._host.canToggleCurrentPause()) { return; }
+		if (self._sandbox.active) { self.cmdSetPaused(!self._host.currentProgress().paused); return; }
+		self._host.worker().submitWork(DriveStatusWork.forTogglePause(self._host.runtimeDir()));
+	}
+
+	public bool cmdSetBandwidthLimit(int mbps) {
+		if (mbps < 0) { return false; }
+		self._bandwidthLimitMb = mbps;
+		if (!self._sandbox.active) {
+			self._host.worker().submitWork(DriveStatusWork.forWriteText(PathTools.join(self._host.runtimeDir(), "bandwidth-limit"), f"{mbps}\n"));
+		}
+		self._host.activityLog().appendEvent("LIMIT", f"Transfer bandwidth limit set to {(mbps > 0 ? f"{mbps} MB/s" : "Unlimited")}");
+		self._host.refreshSettingsContent();
+		return true;
+	}
+
+	public bool cmdOpenKeptFolder(string path) { self._host.openKeptFolder(path); return true; }
+
+	public bool cmdCopyKeptPath(string path) { self._host.copyKeptFolderPath(path); return true; }
+
+	public void cmdPickFolderToPin() {
+		self._pinPickerRequested = true;
+		if (!self._sandbox.active) { self._host.launchDirectoryPickerForPin(); }
+	}
+
+	public bool cmdSetPinned(string path, bool pinned) {
+		if (path.isEmpty()) { return false; }
+		if (!self._sandbox.active) { self._host.worker().submitArgv("btrdrive", [pinned ? "pin" : "unpin", "--runtime", self._host.runtimeDir(), path]); }
+		var next = DriveProgressCopier.copy(self._host.currentProgress());
+		Vector<DrivePin> updated = [];
+		bool exists = false;
+		for pin in next.pins {
+			if (pin.path == path) {
+				exists = true;
+				if (pinned) { updated.push(pin); }
+			} else {
+				updated.push(pin);
+			}
+		}
+		if (pinned && !exists) {
+			var added = DrivePin(path, f"{self._host.mountDir()}/{path}", true);
+			added.files = 12;
+			added.inDrive = 48000000LL;
+			added.onDisk = 48000000LL;
+			added.free = 180000000000LL;
+			updated.push(added);
+		}
+		next.pins = updated;
+		HeldFilterModel hm = self._host.held().model();
+		self._host.applyState(next, hm.listedText, hm.entries, false);
+		self._host.activityLog().appendEvent(pinned ? "PIN" : "UNPIN", pinned ? f"Pinned {path} for offline access" : f"Unpinned {path} (stream on demand)");
+		return true;
+	}
+
+	public void cmdSetKeptExpanded(bool expanded) { self._host.setKeptUserExpanded(expanded); }
+
+	public void cmdRestoreHeldFilter(string origin, string query) { self._host.applyHeldFilterAndQuery(origin, query); }
+
+	public bool cmdSetHeldPage(int page) {
+		if (!self._host.held().model().visible) { return false; }
+		self._host.setHeldPage(page);
+		return true;
+	}
+
+	public bool cmdInspectHeld(string path, int index) {
+		if (!self._host.held().model().visible) { return false; }
+		return !path.isEmpty() ? self._host.inspectHeldPath(path) : self._host.inspectHeldIndex(index);
+	}
+
+	public void cmdDismissConflictDetail() { self._host.dismissConflictDetail(); }
+
+	public bool cmdRestoreHeldItem(string path) {
+		if (!self._host.held().model().visible || path.isEmpty()) { return false; }
+		if (!self._sandbox.active) { self._host.worker().submitArgv("btrdrive", ["keep-item", "--runtime", self._host.runtimeDir(), path]); }
+		self._host.removeHeldPath(path);
+		self._host.activityLog().appendEvent("RESTORE", f"Restored held item {path}");
+		return true;
+	}
+
+	public bool cmdApproveHeldItem(string path) {
+		if (!self._host.held().model().visible || path.isEmpty()) { return false; }
+		if (!self._sandbox.active) { self._host.worker().submitArgv("btrdrive", ["allow-delete-item", "--runtime", self._host.runtimeDir(), path]); }
+		self._host.removeHeldPath(path);
+		self._host.activityLog().appendEvent("DELETE", f"Approved deletion of {path}");
+		return true;
+	}
+
+	public bool cmdRestoreLocalHeld() {
+		HeldFilterModel hm = self._host.held().model();
+		if (!hm.visible || hm.localCount <= 0) { return false; }
+		if (!self._sandbox.active) { self._host.worker().submitArgv("btrdrive", ["keep", "--runtime", self._host.runtimeDir()]); return true; }
+		Vector<HeldEntry> remaining = [];
+		for entry in hm.entries {
+			if (!entry.isLocal()) { remaining.push(entry); }
+		}
+		var next = DriveProgressCopier.copy(self._host.currentProgress());
+		next.held = remaining.length > 0;
+		self._host.applyState(next, HeldList.text(remaining), remaining, false);
+		self._host.activityLog().appendEvent("RESTORE", "Restored all locally deleted held items");
+		return true;
+	}
+
+	public bool cmdAllowAllHeld() {
+		if (!self._host.held().model().visible) { return false; }
+		if (!self._sandbox.active) { self._host.worker().submitArgv("btrdrive", ["resume", "--runtime", self._host.runtimeDir()]); return true; }
+		var next = DriveProgressCopier.copy(self._host.currentProgress());
+		next.held = false;
+		self._host.applyState(next, "", [], false);
+		self._host.activityLog().appendEvent("DELETE", "Approved all held deletions and resumed syncing");
+		return true;
+	}
+
+	public void cmdSignInOrCheck() {
+		if (self._sandbox.active) {
+			if (!self._host.isRecoverySignIn()) { self.cmdRefresh(); return; }
+			if (self._host.isAuthInProgress()) {
+				self._host.setAuthBannerState(false, "", "Sign-in cancelled. Click Sign In\u2026 to try again.", true);
+			} else {
+				self._host.setAuthBannerState(true, "https://accounts.google.com/o/oauth2/v2/auth?client_id=btrdrive-sandbox-client&redirect_uri=http%3A%2F%2F127.0.0.1%3A53683%2F&response_type=code&code_challenge_method=S256", "Waiting for Google sign-in in your browser\u2026 Use Open Link or Copy Link if the browser did not open.", true);
+			}
+			return;
+		}
+		if (self._host.isRecoverySignIn()) { self._host.startInteractiveSignIn(); }
+		else { self._host.triggerImmediateRefresh(); }
+	}
+
+	public bool cmdOpenAuthUrl() {
+		string url = self._host.authUrl();
+		if (url.isEmpty()) { return false; }
+		self._lastOpenedPath = url;
+		if (!self._sandbox.active) { self._host.worker().submitWork(DriveStatusWork.forOpenUrl(url)); }
+		return true;
+	}
+
+	public bool cmdCopyAuthUrl() {
+		string url = self._host.authUrl();
+		if (url.isEmpty()) { return false; }
+		self._lastCopiedText = url;
+		if (!self._sandbox.active) { self._host.worker().submitWork(DriveStatusWork.forCopyText(url)); }
+		self._host.setAuthBannerState(self._host.isAuthInProgress(), url, "Sign-in URL copied to clipboard. Paste it into your browser to finish signing in.", true);
+		return true;
+	}
+
+	public void cmdOpenSettings() { self._host.openSettings(); }
+
+	public void cmdCloseSettings() { self._host.closeSettings(); }
+
+	public bool cmdSetReaderPolicy(string reader, string decision) {
+		if (reader.isEmpty() || (decision != "once" && decision != "allow" && decision != "block" && decision != "forget")) { return false; }
+		if (!self._sandbox.active) { self._host.worker().submitArgv("btrdrive", ["readers", decision, reader, "--runtime", self._host.runtimeDir()]); }
+		if (decision == "forget") { self._readerPolicies.remove(reader); }
+		else { self._readerPolicies.put(reader, decision); }
+		self._host.readersWindow().syncPolicies(self._readerPolicies);
+		self._host.refreshSettingsContent();
+		self._host.activityLog().appendEvent(decision == "block" ? "BLOCK" : "READER", f"Reader '{reader}' set to {decision}");
+		return true;
+	}
+
+	public void cmdOpenReadersWindow() { self._host.closeSettings(); self._host.readersWindow().openWindow(self._readerPolicies); self._host.syncMenuBar(); }
+
+	public void cmdCloseReadersWindow() { self._host.readersWindow().closeWindow(); self._host.syncMenuBar(); }
+
+	public void cmdOpenActivityLog() { self._host.closeSettings(); self._host.activityLog().openWindow(); self._host.syncMenuBar(); }
+
+	public void cmdCloseActivityLog() { self._host.activityLog().closeWindow(); self._host.syncMenuBar(); }
+
+	public void cmdClearActivityLog() { self._host.activityLog().clear(); }
+
+	public int cmdSearchActivityLog(string query) { return self._host.activityLog().search(query); }
+
+	public void cmdOpenGoalsDrawer() { self._host.closeSettings(); self._host.goalsHost().openDrawer(); }
+
+	public void cmdCloseGoalsDrawer() { self._host.goalsHost().closeDrawer(); }
+
+	public void enterSandboxPlayback(string journeyId, string variant, string workspaceDir) {
+		self._pinPickerRequested = false;
+		var prevPolicies = self._readerPolicies;
+		int prevBw = self._bandwidthLimitMb;
+		self._readerPolicies = {};
+		self._bandwidthLimitMb = 0;
+		self._sandbox.enter(self._host, prevPolicies, prevBw, journeyId, variant);
+	}
+
+	public void exitSandboxPlayback() {
+		self._pinPickerRequested = false;
+		DriveSandboxSnapshot? snap = self._sandbox.exit(self._host);
+		if (snap != null) {
+			self._bandwidthLimitMb = snap.bandwidthLimitMb;
+			self._readerPolicies = {};
+			for k in snap.readerPolicies.keys() { self._readerPolicies.put(k, snap.readerPolicies.get(k)); }
+			self._sandbox.restoreUiFromSnapshot(self._host, snap, self._readerPolicies);
+		} else {
+			self._host.commands().resetDigest();
+		}
+	}
+
+	public void revealFolderPath(string folderPath) {
+		if (folderPath.isEmpty()) { return; }
+		self._lastOpenedPath = folderPath;
+		if (!self._sandbox.active) { self._host.worker().submitWork(DriveStatusWork.forOpenFolder(folderPath)); }
+	}
+
+	public void onGoalsDrawerClosed() { self._host.syncMenuBar(); }
+}

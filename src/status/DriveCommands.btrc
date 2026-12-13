@@ -52,6 +52,8 @@ interface IDriveCommandTarget extends IDocument {
 	bool cmdIsRecoveryVisible();
 	/// Current policy recorded for bulk `reader` (`""`, `"once"`, `"allow"`, or `"block"`).
 	string cmdReaderPolicy(string reader);
+	/// Current upload/download bandwidth limit in MB/s (`0` means Unlimited).
+	int cmdBandwidthLimitMb();
 	/// Structured JSON status snapshot (never exposes OAuth tokens or secrets).
 	JSONValue cmdStatusJSON();
 
@@ -66,11 +68,15 @@ interface IDriveCommandTarget extends IDocument {
 	bool cmdSetPaused(bool paused);
 	/// Toggles kept-folder download pause state.
 	void cmdTogglePause();
+	/// Sets transfer bandwidth limit in MB/s (`0` = Unlimited).
+	bool cmdSetBandwidthLimit(int mbps);
 
 	/// Reveals a kept offline folder in Finder / File Manager.
 	bool cmdOpenKeptFolder(string path);
 	/// Copies a kept offline folder's mount path to clipboard.
 	bool cmdCopyKeptPath(string path);
+	/// Opens the native folder picker rooted at Google Drive to pin a folder offline.
+	void cmdPickFolderToPin();
 	/// Pins (`pinned = true`) or unpins (`pinned = false`) a Drive folder offline.
 	bool cmdSetPinned(string path, bool pinned);
 	/// Sets whether the compact Kept on This Computer disclosure is expanded.
@@ -107,11 +113,45 @@ interface IDriveCommandTarget extends IDocument {
 
 	/// Sets or forgets a bulk-reader download permission policy (`once`, `allow`, `block`, `forget`).
 	bool cmdSetReaderPolicy(string reader, string decision);
+	/// Opens the interactive Reader Permissions secondary window.
+	void cmdOpenReadersWindow();
+	/// Closes the interactive Reader Permissions secondary window.
+	void cmdCloseReadersWindow();
+
+	/// Opens the virtualized Transfer Activity log window.
+	void cmdOpenActivityLog();
+	/// Closes the virtualized Transfer Activity log window.
+	void cmdCloseActivityLog();
+	/// Clears all retained lines in the Transfer Activity log.
+	void cmdClearActivityLog();
+	/// Searches the Transfer Activity log for `query` and returns match count.
+	int cmdSearchActivityLog(string query);
 
 	/// Opens the `Debug -> Goals & Telemetry` inspector drawer window.
 	void cmdOpenGoalsDrawer();
 	/// Closes the `Debug -> Goals & Telemetry` inspector drawer window.
 	void cmdCloseGoalsDrawer();
+}
+
+/// Reversible edit restoring transfer bandwidth limit (MB/s).
+class DriveBandwidthLimitEdit implements IEdit {
+	private IDriveCommandTarget _target;
+	private int _beforeMb;
+	private int _afterMb;
+
+	public DriveBandwidthLimitEdit(IDriveCommandTarget target, int beforeMb, int afterMb) {
+		self._target = target;
+		self._beforeMb = beforeMb;
+		self._afterMb = afterMb;
+	}
+
+	public void undo() { self._target.cmdSetBandwidthLimit(self._beforeMb); }
+
+	public void redo() { self._target.cmdSetBandwidthLimit(self._afterMb); }
+
+	public long long sizeBytes() { return 64LL; }
+
+	public bool merge(IEdit later) { return false; }
 }
 
 /// Reversible edit restoring kept-folder download pause state.
@@ -256,7 +296,15 @@ enum DriveCommandId {
 	DRIVE_CMD_SETTINGS_CLOSE = 24,
 	DRIVE_CMD_READERS_DECIDE = 25,
 	DRIVE_CMD_DEBUG_OPEN_GOALS = 26,
-	DRIVE_CMD_DEBUG_CLOSE_GOALS = 27
+	DRIVE_CMD_DEBUG_CLOSE_GOALS = 27,
+	DRIVE_CMD_KEPT_PICK_FOLDER = 28,
+	DRIVE_CMD_READERS_OPEN = 29,
+	DRIVE_CMD_READERS_CLOSE = 30,
+	DRIVE_CMD_ACTIVITY_OPEN = 31,
+	DRIVE_CMD_ACTIVITY_CLOSE = 32,
+	DRIVE_CMD_ACTIVITY_CLEAR = 33,
+	DRIVE_CMD_ACTIVITY_SEARCH = 34,
+	DRIVE_CMD_SYNC_SET_BANDWIDTH_LIMIT = 35
 };
 
 /// Unified `ICommand` implementation delegating to `IDriveCommandTarget`.
@@ -457,6 +505,44 @@ class DriveCommandHandler implements ICommand {
 			self._target.cmdCloseGoalsDrawer();
 			return CommandResult.done(null, self._target.cmdStatusJSON());
 		}
+		if (id == DRIVE_CMD_KEPT_PICK_FOLDER) {
+			self._target.cmdPickFolderToPin();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_READERS_OPEN) {
+			self._target.cmdOpenReadersWindow();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_READERS_CLOSE) {
+			self._target.cmdCloseReadersWindow();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_ACTIVITY_OPEN) {
+			self._target.cmdOpenActivityLog();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_ACTIVITY_CLOSE) {
+			self._target.cmdCloseActivityLog();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_ACTIVITY_CLEAR) {
+			self._target.cmdClearActivityLog();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_ACTIVITY_SEARCH) {
+			string q = args.has("query") ? args.text("query") : "";
+			self._target.cmdSearchActivityLog(q);
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_SYNC_SET_BANDWIDTH_LIMIT) {
+			int wanted = (int)args.integer("mbps");
+			if (wanted < 0) { return CommandResult.refuse("bandwidth limit must be >= 0 MB/s"); }
+			int before = self._target.cmdBandwidthLimitMb();
+			if (!self._target.cmdSetBandwidthLimit(wanted)) { return CommandResult.refuse("cannot set bandwidth limit"); }
+			int after = self._target.cmdBandwidthLimitMb();
+			IEdit? edit = before != after ? (IEdit)DriveBandwidthLimitEdit(self._target, before, after) : null;
+			return CommandResult.done(edit, self._target.cmdStatusJSON());
+		}
 		return CommandResult.refuse("unhandled BTRDrive command");
 	}
 }
@@ -503,5 +589,13 @@ class DriveCommands {
 		commands.registry.add(CommandSpec.edit("readers.decide", "Set Reader Download Policy").describe("Applies Allow Once, Always Allow, Block, or Forget download policy for a bulk reader with undo/redo.").argument(ArgumentSpec.text("reader").describe("Reader identifier (for example python:/tmp/index.py).")).argument(ArgumentSpec.choice("decision", ["once", "allow", "block", "forget"]).describe("Download permission policy.")), DriveCommandHandler(target, DRIVE_CMD_READERS_DECIDE));
 		commands.registry.add(CommandSpec.view("debug.open-goals", "Open Goals & Telemetry Drawer").describe("Opens the embeddable Debug -> Goals & Telemetry drawer with sandbox playback and session trace."), DriveCommandHandler(target, DRIVE_CMD_DEBUG_OPEN_GOALS));
 		commands.registry.add(CommandSpec.view("debug.close-goals", "Close Goals & Telemetry Drawer").describe("Closes the Debug -> Goals & Telemetry drawer window."), DriveCommandHandler(target, DRIVE_CMD_DEBUG_CLOSE_GOALS));
+		commands.registry.add(CommandSpec.action("kept.pick-folder", "Choose Folder to Pin Offline").describe("Opens the native OS directory picker rooted at Google Drive to select a folder to pin offline."), DriveCommandHandler(target, DRIVE_CMD_KEPT_PICK_FOLDER));
+		commands.registry.add(CommandSpec.view("readers.open", "Open Reader Permissions Window").describe("Opens the interactive bulk-reader download permissions window."), DriveCommandHandler(target, DRIVE_CMD_READERS_OPEN));
+		commands.registry.add(CommandSpec.view("readers.close", "Close Reader Permissions Window").describe("Closes the interactive bulk-reader download permissions window."), DriveCommandHandler(target, DRIVE_CMD_READERS_CLOSE));
+		commands.registry.add(CommandSpec.view("activity.open", "Open Transfer Activity Log").describe("Opens the virtualized transfer activity log window backed by LineIndexedLogStore."), DriveCommandHandler(target, DRIVE_CMD_ACTIVITY_OPEN));
+		commands.registry.add(CommandSpec.view("activity.close", "Close Transfer Activity Log").describe("Closes the virtualized transfer activity log window."), DriveCommandHandler(target, DRIVE_CMD_ACTIVITY_CLOSE));
+		commands.registry.add(CommandSpec.action("activity.clear", "Clear Transfer Activity Log").describe("Clears retained transfer activity log entries."), DriveCommandHandler(target, DRIVE_CMD_ACTIVITY_CLEAR));
+		commands.registry.add(CommandSpec.view("activity.search", "Search Transfer Activity Log").describe("Searches retained transfer activity log lines by substring.").argument(ArgumentSpec.text("query").describe("Case-insensitive substring to search in transfer activity logs.")), DriveCommandHandler(target, DRIVE_CMD_ACTIVITY_SEARCH));
+		commands.registry.add(CommandSpec.edit("sync.set-bandwidth-limit", "Set Transfer Bandwidth Limit").describe("Sets the upload/download transfer bandwidth limit in MB/s (0 means Unlimited) with undo/redo.").argument(ArgumentSpec.integer("mbps").atLeast(0.0).describe("Transfer rate limit in MB/s (0 for Unlimited).")), DriveCommandHandler(target, DRIVE_CMD_SYNC_SET_BANDWIDTH_LIMIT));
 	}
 }

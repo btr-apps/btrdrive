@@ -1,0 +1,300 @@
+//! Anchored Drive Settings popover (bandwidth limit, reader permissions,
+//! transfer activity log, local TelemetrySettingsRow, and Goals drawer trigger)
+//! and Conflict / Held Deletion Detail popover.
+
+import Library.Interop.Callback;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Native;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.ILabel;
+import Library.UI.Native.IPanel;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.Popover;
+import Library.UI.Prefabs.TelemetrySettingsRow;
+
+import ../ui/Theme.btrc;
+import ./Held.btrc;
+import ./Progress.btrc;
+import ./StatusWidgets.btrc;
+
+// Anchored Drive Settings popover (fits cleanly inside 480x320 minimum window bounds).
+class StatusSettingsPopover {
+	private Popover _popover;
+	private IContainer _content;
+	private ILabel _title;
+	private ILabel _mountInfo;
+	private ILabel _cacheInfo;
+	private ILabel _stateInfo;
+	private ActionButton _pauseBtn;
+	private ActionButton _refreshBtn;
+	private ActionButton _bandwidthBtn;
+	private ActionButton _readersBtn;
+	private ActionButton _activityBtn;
+	private IPanel _telemetryDivider;
+	private UIMountContext _telemetryMountCtx;
+	private IView? _telemetryRowView = null;
+	private IPanel _footerDivider;
+	private ActionButton _goalsBtn;
+	private ActionButton _doneBtn;
+
+	public StatusSettingsPopover(string mount, CallbackScope actions) {
+		self._popover = Popover(actions, 386.0, 314.0);
+		self._popover.setStyle(StudioColors.card(), StudioColors.cardBorder(), 10.0);
+		self._popover.card().setDarkAppearance(true);
+		self._content = GUI.createContainer();
+		self._telemetryMountCtx = UIMountContext();
+		self._title = GUI.createLabel("Drive Settings");
+		self._title.setFont(13.5, true);
+		self._mountInfo = GUI.createLabel(f"Folder: {mount}");
+		self._mountInfo.setFont(11.0, false);
+		self._mountInfo.setSecondary(true);
+		self._cacheInfo = GUI.createLabel("Cloud cache: Unlimited");
+		self._cacheInfo.setFont(11.0, false);
+		self._cacheInfo.setSecondary(true);
+		self._stateInfo = GUI.createLabel("Engine: Up to date");
+		self._stateInfo.setFont(11.0, false);
+		self._stateInfo.setSecondary(true);
+		self._pauseBtn = ActionButton("Pause Downloads", "Pause or resume kept-folder downloads", ACTION_BUTTON_SECONDARY, 11.5, 114.0, 8.0);
+		self._refreshBtn = ActionButton("Refresh Now", "Check Drive sync status immediately", ACTION_BUTTON_SECONDARY, 11.5, 92.0, 8.0);
+		self._bandwidthBtn = ActionButton("Limit: Unlimited", "Cycle upload/download bandwidth limit (Unlimited, 5, 25, 100 MB/s)", ACTION_BUTTON_SECONDARY, 11.5, 118.0, 8.0);
+		self._readersBtn = ActionButton("Readers\u2026", "Manage bulk-reader download permissions", ACTION_BUTTON_SECONDARY, 11.5, 86.0, 8.0);
+		string mod = DrivePlatform.primaryKeyLabel();
+		self._activityBtn = ActionButton("Activity Log\u2026", f"Open virtualized transfer activity log ({mod}+L)", ACTION_BUTTON_SECONDARY, 11.5, 96.0, 8.0);
+		self._telemetryDivider = GUI.createPanel(StudioColors.divider(), 0.0);
+		self._footerDivider = GUI.createPanel(StudioColors.divider(), 0.0);
+		self._goalsBtn = ActionButton("Goals & Telemetry\u2026", f"Open Debug -> Goals & Telemetry drawer ({mod}+Shift+G)", ACTION_BUTTON_SECONDARY, 11.5, 134.0, 10.0);
+		self._doneBtn = ActionButton("Done", "Close settings (Esc)", ACTION_BUTTON_PRIMARY, 12.0, 64.0, 12.0);
+		self._content.attach(self._title);
+		self._content.attach(self._mountInfo);
+		self._content.attach(self._cacheInfo);
+		self._content.attach(self._stateInfo);
+		self._content.attach(self._pauseBtn.view());
+		self._content.attach(self._refreshBtn.view());
+		self._content.attach(self._bandwidthBtn.view());
+		self._content.attach(self._readersBtn.view());
+		self._content.attach(self._activityBtn.view());
+		self._content.attach(self._telemetryDivider);
+		self._content.attach(self._footerDivider);
+		self._content.attach(self._goalsBtn.view());
+		self._content.attach(self._doneBtn.view());
+		self._popover.setContent(self._content, 10.0);
+		self.layout();
+	}
+
+	public void mountTelemetryRow(TelemetrySettingsController controller, IWindow hostWindow) {
+		if (self._telemetryRowView != null) { return; }
+		self._telemetryMountCtx.setWindow(hostWindow);
+		IView rowView = TelemetrySettingsRow.node(controller).mount(self._telemetryMountCtx);
+		self._telemetryRowView = rowView;
+		self._content.attach(rowView);
+		self._telemetryMountCtx.flushPendingArranges();
+		self._telemetryMountCtx.registry().enterWindow();
+		self.layout();
+	}
+
+	public IView? telemetrySwitchView() { return self._telemetryMountCtx.registry().viewById("telemetry.switch"); }
+
+	public IView? telemetryStatusView() { return self._telemetryMountCtx.registry().viewById("telemetry.status"); }
+
+	public IButton bandwidthButton() { return self._bandwidthBtn.button(); }
+
+	public IButton readersButton() { return self._readersBtn.button(); }
+
+	public IButton activityButton() { return self._activityBtn.button(); }
+
+	public void close() { self._telemetryMountCtx.dispose(); }
+
+	private void layout() {
+		double innerW = 366.0;
+		self._title.arrange(0.0, 0.0, innerW, 17.0);
+		self._mountInfo.arrange(0.0, 19.0, innerW, 14.0);
+		self._cacheInfo.arrange(0.0, 34.0, innerW, 14.0);
+		self._stateInfo.arrange(0.0, 49.0, innerW, 14.0);
+		self._pauseBtn.arrange(0.0, 67.0, 179.0, 24.0);
+		self._refreshBtn.arrange(187.0, 67.0, 179.0, 24.0);
+		self._bandwidthBtn.arrange(0.0, 96.0, 134.0, 24.0);
+		self._readersBtn.arrange(140.0, 96.0, 106.0, 24.0);
+		self._activityBtn.arrange(252.0, 96.0, 114.0, 24.0);
+		self._telemetryDivider.arrange(0.0, 126.0, innerW, 1.0);
+		var teleRow = self._telemetryRowView;
+		if (teleRow != null) {
+			teleRow.arrange(0.0, 130.0, innerW, 122.0);
+		}
+		self._footerDivider.arrange(0.0, 256.0, innerW, 1.0);
+		double goalsW = self._goalsBtn.fittingWidth();
+		double doneW = self._doneBtn.fittingWidth();
+		self._goalsBtn.arrange(0.0, 263.0, goalsW, 26.0);
+		self._doneBtn.arrange(innerW - doneW, 263.0, doneW, 26.0);
+	}
+
+	public Popover popover() { return self._popover; }
+
+	public IView overlay() { return self._popover.overlay(); }
+
+	public bool isVisible() { return self._popover.isVisible(); }
+
+	public void dismiss() { self._popover.dismiss(); }
+
+	public void setHostSize(double width, double height) { self._popover.setHostSize(width, height); }
+
+	public bool handleKey(AppKeyboardEvent event) { return self._popover.handleKey(event); }
+
+	public void bindEvents(IStatusUiHost owner, CallbackScope actions) {
+		self._pauseBtn.bindHover(actions);
+		self._refreshBtn.bindHover(actions);
+		self._bandwidthBtn.bindHover(actions);
+		self._readersBtn.bindHover(actions);
+		self._activityBtn.bindHover(actions);
+		self._goalsBtn.bindHover(actions);
+		self._doneBtn.bindHover(actions);
+		self._pauseBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_PAUSE), actions);
+		self._refreshBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_REFRESH), actions);
+		self._bandwidthBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_CYCLE_BANDWIDTH), actions);
+		self._readersBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_READERS), actions);
+		self._activityBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_ACTIVITY), actions);
+		self._goalsBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_GOALS_DRAWER), actions);
+		self._doneBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_DISMISS_SETTINGS), actions);
+		self._popover.onDismissed(SettingsPopoverDismissHandler(owner), actions);
+	}
+
+	public void refresh(string mount, DriveProgress progress, bool canPause, int bandwidthLimitMb, int readerRuleCount) {
+		self._mountInfo.setText(f"Folder: {mount}");
+		string cacheText = progress.cacheLimit > 0LL ? f"Cloud cache limit: {DriveSize.words(progress.cacheLimit)}" : "Cloud cache: Unlimited";
+		self._cacheInfo.setText(cacheText);
+		self._stateInfo.setText(f"Engine: {progress.headline()} \u00b7 {DriveCount.words(progress.pins.length)} kept");
+		self._pauseBtn.setTitle(progress.paused ? "Resume Downloads" : "Pause Downloads");
+		self._pauseBtn.setEnabled(canPause);
+		self._bandwidthBtn.setTitle(bandwidthLimitMb > 0 ? f"Limit: {bandwidthLimitMb} MB/s" : "Limit: Unlimited");
+		self._readersBtn.setTitle(readerRuleCount > 0 ? f"Readers ({readerRuleCount})\u2026" : "Readers\u2026");
+	}
+
+	public void showAt(double hostW, double hostH, double anchorX, double anchorY) {
+		self._popover.setHostSize(hostW, hostH);
+		self._popover.showAt(anchorX, anchorY, 28.0, 28.0, POPOVER_BOTTOM, 6.0);
+		self.layout();
+	}
+}
+
+// Anchored Conflict / Held Item Detail popover (stdlib Popover).
+class StatusConflictPopover {
+	private Popover _popover;
+	private IContainer _content;
+	private ILabel _title;
+	private StatusPill _originPill;
+	private StatusPill _statePill;
+	private ILabel _pathLabel;
+	private ILabel _prevLabel;
+	private ILabel _currLabel;
+	private ILabel _noteLabel;
+	private ActionButton _restoreBtn;
+	private ActionButton _approveBtn;
+	private ActionButton _dismissBtn;
+
+	public StatusConflictPopover(CallbackScope actions) {
+		self._popover = Popover(actions, 396.0, 232.0);
+		self._popover.setStyle(StudioColors.card(), StudioColors.cardBorder(), 10.0);
+		self._popover.card().setDarkAppearance(true);
+		self._content = GUI.createContainer();
+		self._title = GUI.createLabel("Conflict Detail");
+		self._title.setFont(14.0, true);
+		self._originPill = StatusPill("Here", StudioColors.bluePillBorder(), StudioColors.bluePillBg(), 10.5, 9.0);
+		self._statePill = StatusPill("Replaced", StudioColors.amberPillBorder(), StudioColors.amberPillBg(), 10.5, 9.0);
+		self._pathLabel = GUI.createLabel("");
+		self._pathLabel.setFont(12.5, true);
+		self._pathLabel.setWrapping(true);
+		self._prevLabel = GUI.createLabel("");
+		self._prevLabel.setFont(12.0, false);
+		self._prevLabel.setSecondary(true);
+		self._currLabel = GUI.createLabel("");
+		self._currLabel.setFont(12.0, false);
+		self._currLabel.setSecondary(true);
+		self._noteLabel = GUI.createLabel("");
+		self._noteLabel.setFont(11.5, false);
+		self._noteLabel.setSecondary(true);
+		self._noteLabel.setWrapping(true);
+		self._restoreBtn = ActionButton("Restore Item", "Restore only this item from the surviving side", ACTION_BUTTON_PRIMARY, 12.0, 102.0, 12.0);
+		self._approveBtn = ActionButton("Allow Deletion\u2026", "Confirm before deleting only this held item", ACTION_BUTTON_DESTRUCTIVE, 12.0, 118.0, 12.0);
+		self._dismissBtn = ActionButton("Close", "Close item detail (Esc)", ACTION_BUTTON_SECONDARY, 12.0, 64.0, 10.0);
+		self._content.attach(self._title);
+		self._content.attach(self._originPill.view());
+		self._content.attach(self._statePill.view());
+		self._content.attach(self._pathLabel);
+		self._content.attach(self._prevLabel);
+		self._content.attach(self._currLabel);
+		self._content.attach(self._noteLabel);
+		self._content.attach(self._restoreBtn.view());
+		self._content.attach(self._approveBtn.view());
+		self._content.attach(self._dismissBtn.view());
+		self._popover.setContent(self._content, 14.0);
+		self.layout();
+	}
+
+	private void layout() {
+		double innerW = 368.0;
+		self._title.arrange(0.0, 0.0, 190.0, 20.0);
+		double stateW = self._statePill.fittingWidth(8.0, 62.0);
+		double originW = self._originPill.fittingWidth(8.0, 48.0);
+		self._statePill.arrange(innerW - stateW, 0.0, stateW, 20.0);
+		self._originPill.arrange(innerW - stateW - 6.0 - originW, 0.0, originW, 20.0);
+		self._pathLabel.arrange(0.0, 28.0, innerW, 34.0);
+		self._prevLabel.arrange(0.0, 68.0, innerW, 17.0);
+		self._currLabel.arrange(0.0, 88.0, innerW, 17.0);
+		self._noteLabel.arrange(0.0, 112.0, innerW, 34.0);
+		double dismissW = self._dismissBtn.fittingWidth();
+		double approveW = self._approveBtn.fittingWidth();
+		double restoreW = self._restoreBtn.fittingWidth();
+		self._dismissBtn.arrange(0.0, 166.0, dismissW, 30.0);
+		self._approveBtn.arrange(innerW - approveW, 166.0, approveW, 30.0);
+		self._restoreBtn.arrange(innerW - approveW - 8.0 - restoreW, 166.0, restoreW, 30.0);
+	}
+
+	public Popover popover() { return self._popover; }
+
+	public IView overlay() { return self._popover.overlay(); }
+
+	public bool isVisible() { return self._popover.isVisible(); }
+
+	public void dismiss() { self._popover.dismiss(); }
+
+	public void setHostSize(double width, double height) { self._popover.setHostSize(width, height); }
+
+	public bool handleKey(AppKeyboardEvent event) { return self._popover.handleKey(event); }
+
+	public void bindEvents(IStatusUiHost owner, CallbackScope actions) {
+		self._restoreBtn.bindHover(actions);
+		self._approveBtn.bindHover(actions);
+		self._dismissBtn.bindHover(actions);
+		self._restoreBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_RESTORE_SELECTED), actions);
+		self._approveBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_APPROVE_SELECTED), actions);
+		self._dismissBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_DISMISS_CONFLICT), actions);
+		self._popover.onDismissed(ConflictPopoverDismissHandler(owner), actions);
+	}
+
+	public void showEntry(HeldEntry target, double anchorX, double anchorY, double hostW, double hostH) {
+		self._title.setText(target.isReplaced() ? "Conflict Detail" : "Held Deletion Detail");
+		if (target.isLocal()) { self._originPill.setBadge("Here", StudioColors.bluePillBorder(), StudioColors.bluePillBg()); }
+		else { self._originPill.setBadge("Drive", StudioColors.amberPillBorder(), StudioColors.amberPillBg()); }
+		if (target.isReplaced()) { self._statePill.setBadge("Replaced", StudioColors.amberPillBorder(), StudioColors.amberPillBg()); }
+		else { self._statePill.setBadge("Deleted", StudioColors.redPillBorder(), StudioColors.redPillBg()); }
+
+		self._pathLabel.setText(target.path);
+		string prevSize = target.wasHolds().isEmpty() ? "" : f" \u00b7 {target.wasHolds()}";
+		string prevWhen = target.wasWhen().isEmpty() ? "Unknown time" : target.wasWhen();
+		self._prevLabel.setText(f"Previous: {prevWhen}{prevSize}");
+		string currSize = target.nowHolds().isEmpty() ? "" : f" \u00b7 {target.nowHolds()}";
+		self._currLabel.setText(f"Current: {target.currentLabel(false)}{currSize}");
+		if (target.isReplaced()) {
+			self._noteLabel.setText("A newer version replaced this entry while deletions were held. Restore keeps the previous version; Allow Deletion accepts the change.");
+		} else {
+			self._noteLabel.setText(target.originTip() + ".");
+		}
+		self._restoreBtn.setEnabled(true);
+		self._approveBtn.setEnabled(true);
+		self.layout();
+
+		self._popover.setHostSize(hostW, hostH);
+		self._popover.showAt(anchorX, anchorY, 180.0, 28.0, POPOVER_BOTTOM, 8.0);
+	}
+}

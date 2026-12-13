@@ -1,0 +1,156 @@
+//! Virtualized Transfer Activity History Log for BTRDrive, powered by btrc's
+//! `LineIndexedLogStore` and `LogViewerPrefab` (`VirtualLogController` +
+//! `VirtualLogView.window`) for O(visible) recycled rendering and instant search.
+
+import Library.Core.Collections.Vector;
+import Library.System.FileSystem.LogStore;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UIWindow;
+import Library.UI.Prefabs.LogViewerPrefab;
+
+import ./Progress.btrc;
+
+/// Close listener resetting the mounted activity window handle on OS window close.
+class DriveActivityCloseHandler implements IUIAction {
+	private DriveActivityLog _owner;
+
+	public DriveActivityCloseHandler(DriveActivityLog owner) { self._owner = owner; }
+
+	@ui
+	public void invoke() { self._owner.onWindowClosed(); }
+}
+
+/// Optional callback notifying the status window when the activity log closes.
+interface IDriveActivityHost {
+	void onActivityWindowClosed();
+}
+
+/// Bounded, virtualized ANSI transfer activity log with live transition tracking
+/// and sandbox snapshot/restore support.
+class DriveActivityLog {
+	private IDriveActivityHost _host;
+	private LineIndexedLogStore _store;
+	private VirtualLogController _controller;
+	private MountedWindow? _window = null;
+	private string _lastState = "";
+	private string _lastCurrentPath = "";
+	private string _lastSearchQuery = "";
+	private int _lastMatchCount = 0;
+
+	public DriveActivityLog(IDriveActivityHost host) {
+		self._host = host;
+		self._store = LineIndexedLogStore(4194304, 8192);
+		self._controller = VirtualLogController(self._store, 20.0, 4);
+		self._controller.setFollowTail(true);
+		self._controller.setShowLineNumbers(true);
+	}
+
+	public VirtualLogController controller() { return self._controller; }
+
+	public int lineCount() { return self._store.lineCount(); }
+
+	public string lastSearchQuery() { return self._lastSearchQuery; }
+
+	public int lastMatchCount() { return self._lastMatchCount; }
+
+	public bool isOpen() { return self._window != null && self._window.window().isOpen(); }
+
+	public void appendEvent(string tag, string detail) {
+		string color = "\x1b[36m";
+		if (tag == "SYNCED" || tag == "RECOVERED" || tag == "RESTORE") { color = "\x1b[32m"; }
+		else if (tag == "ERROR" || tag == "DELETE" || tag == "BLOCK") { color = "\x1b[31m"; }
+		else if (tag == "HELD" || tag == "PAUSED" || tag == "LIMIT") { color = "\x1b[33m"; }
+		else if (tag == "TRANSFER" || tag == "PIN" || tag == "UNPIN") { color = "\x1b[34m"; }
+		self._controller.appendText(f"{color}[{tag}]\x1b[0m {detail}\n");
+	}
+
+	public void recordProgressTransition(DriveProgress progress, int heldCount) {
+		string state = progress.state();
+		if (state != self._lastState) {
+			self._lastState = state;
+			if (state == "synced") {
+				self.appendEvent("SYNCED", f"{progress.headline()} ({DriveCount.words(progress.pins.length)} kept folders)");
+			} else if (state == "syncing") {
+				int pct = progress.downloadPercent();
+				string pctStr = pct >= 0 ? f" ({pct}%)" : "";
+				self.appendEvent("SYNC", f"Transferring {DriveCount.words(progress.files)} download(s), {DriveCount.words(progress.sending)} upload(s){pctStr}");
+			} else if (state == "paused") {
+				self.appendEvent("PAUSED", f"Kept-folder downloads paused ({DriveCount.words(progress.files)} remaining)");
+			} else if (progress.held) {
+				self.appendEvent("HELD", f"Mass-deletion brake held {DriveCount.words(heldCount)} item(s) for review");
+			} else if (progress.signInRefused) {
+				self.appendEvent("ERROR", "Google Drive rejected saved sign-in credentials");
+			} else if (progress.driveFull) {
+				self.appendEvent("ERROR", "Google Drive storage quota is full");
+			} else if (progress.diskFull) {
+				self.appendEvent("ERROR", "Local disk has no room left for downloads");
+			} else if (!progress.running) {
+				self.appendEvent("ERROR", "Sync engine is stopped");
+			} else if (!progress.online) {
+				self.appendEvent("PAUSED", "Offline: waiting for network connection");
+			}
+		}
+		if (!progress.current.isEmpty() && progress.current != self._lastCurrentPath) {
+			self._lastCurrentPath = progress.current;
+			string verb = progress.files == 0 && progress.sending > 0 ? "Uploading" : "Downloading";
+			self.appendEvent("TRANSFER", f"{verb} {progress.current}");
+		} else if (progress.current.isEmpty()) {
+			self._lastCurrentPath = "";
+		}
+	}
+
+	public int search(string query) {
+		string q = query == null ? "" : query.trim();
+		self._lastSearchQuery = q;
+		self._controller.searchQuery.set(q);
+		self._lastMatchCount = self._controller.search(q, false);
+		return self._lastMatchCount;
+	}
+
+	public void clear() {
+		self._controller.clear();
+		self._lastSearchQuery = "";
+		self._lastMatchCount = 0;
+	}
+
+	public Vector<string> snapshotLines() {
+		Vector<string> out = [];
+		int n = self._store.lineCount();
+		for (int i = 0; i < n; i++) { out.push(self._store.lineAt(i)); }
+		return out;
+	}
+
+	public void restoreLines(Vector<string> lines) {
+		self._controller.clear();
+		self._lastState = "";
+		self._lastCurrentPath = "";
+		self._lastSearchQuery = "";
+		self._lastMatchCount = 0;
+		for line in lines { self._controller.appendText(line + "\n"); }
+	}
+
+	public void openWindow() {
+		if (self.isOpen()) { return; }
+		self.closeWindow();
+		var spec = VirtualLogView.window(self._controller, "BTRDrive: Transfer Activity", 760.0, 440.0);
+		spec.onClose(DriveActivityCloseHandler(self));
+		self._window = UI.mountSecondary(spec, true);
+	}
+
+	public void closeWindow() {
+		var existing = self._window;
+		self._window = null;
+		if (existing != null) {
+			try {
+				existing.closeWindow();
+			} catch (string ignored) {}
+		}
+		self._host.onActivityWindowClosed();
+	}
+
+	public void onWindowClosed() {
+		self._window = null;
+		self._host.onActivityWindowClosed();
+	}
+}

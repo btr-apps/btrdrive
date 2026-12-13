@@ -1,0 +1,806 @@
+//! Held Deletions filter/pagination/selection model (`HeldFilterModel`),
+//! ring-buffer virtualized table viewport (`HeldVirtualTable`), and outer
+//! section chrome (`StatusHeldSection`), each well under 500 LOC.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Native;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.ILabel;
+import Library.UI.Native.IPanel;
+import Library.UI.Native.IScrollView;
+import Library.UI.Native.SearchField;
+
+import ../ui/Theme.btrc;
+import ./Held.btrc;
+import ./Progress.btrc;
+import ./StatusWidgets.btrc;
+
+/// Pure data model owning held-deletion entries, origin filter, search query,
+/// 50-row pagination, selection consistency, and user-facing copy strings.
+class HeldFilterModel {
+	public bool visible = false;
+	public bool clearedNotice = false;
+	public string listedText = "\n";
+	public Vector<HeldEntry> entries = [];
+	public Vector<HeldEntry> filtered = [];
+	public HeldOriginFilter filter = HELD_FILTER_ALL;
+	public string searchQuery = "";
+	public string selectedPath = "";
+	public int page = 0;
+	public int localCount = 0;
+	public int remoteCount = 0;
+
+	public HeldFilterModel() {}
+
+	public bool isFiltered() { return self.visible && (self.filter != HELD_FILTER_ALL || !self.searchQuery.isEmpty()); }
+
+	public string filterName() { return self.filter == HELD_FILTER_HERE ? "here" : (self.filter == HELD_FILTER_DRIVE ? "drive" : "all"); }
+
+	public int totalCount() { return self.entries.length; }
+
+	public int filteredCount() { return self.filtered.length; }
+
+	public int pageCount() { return (self.filtered.length + 49) / 50; }
+
+	public int currentPageRowCount() {
+		int count = self.filtered.length - self.page * 50;
+		if (count > 50) { return 50; }
+		return count < 0 ? 0 : count;
+	}
+
+	public bool isEntryLocal(string path) {
+		for entry in self.entries {
+			if (entry.path == path) { return entry.isLocal(); }
+		}
+		return false;
+	}
+
+	public int matchIndexOf(string path) {
+		for (int i = 0; i < self.filtered.length; i++) {
+			if (self.filtered.get(i).path == path) { return i; }
+		}
+		return -1;
+	}
+
+	public bool isSelectionConsistent(bool conflictVisible, bool settingsVisible) {
+		if (conflictVisible && (!self.visible || self.selectedPath.isEmpty() || settingsVisible)) { return false; }
+		if (self.selectedPath.isEmpty()) { return true; }
+		if (!self.visible) { return false; }
+		return self.matchIndexOf(self.selectedPath) >= 0;
+	}
+
+	public void rebuildFiltered() {
+		Vector<HeldEntry> matched = [];
+		bool hasQuery = !self.searchQuery.isEmpty();
+		for entry in self.entries {
+			bool originOk = self.filter == HELD_FILTER_ALL || (self.filter == HELD_FILTER_HERE && entry.isLocal()) || (self.filter == HELD_FILTER_DRIVE && !entry.isLocal());
+			if (!originOk) { continue; }
+			if (hasQuery && !entry.path.toLower().contains(self.searchQuery)) { continue; }
+			matched.push(entry);
+		}
+		self.filtered = matched;
+	}
+
+	public bool reconcileSelection() {
+		if (self.selectedPath.isEmpty()) { return false; }
+		if (self.matchIndexOf(self.selectedPath) >= 0) { return true; }
+		self.selectedPath = "";
+		return false;
+	}
+
+	public bool applyProgress(bool held, bool prevHeld, string heldText, Vector<HeldEntry> entries) {
+		if (!held) {
+			if (prevHeld) { self.clearedNotice = true; }
+			self.selectedPath = "";
+			self.visible = false;
+			self.entries = [];
+			self.filtered = [];
+			self.filter = HELD_FILTER_ALL;
+			self.searchQuery = "";
+			self.localCount = 0;
+			self.remoteCount = 0;
+			self.listedText = "\n";
+			return false;
+		}
+		self.clearedNotice = false;
+		self.visible = true;
+		if (heldText != self.listedText || entries.length != self.entries.length) {
+			self.listedText = heldText;
+			self.entries = entries;
+			self.localCount = HeldList.localCount(entries);
+			self.remoteCount = entries.length - self.localCount;
+			if ((self.filter == HELD_FILTER_HERE && self.localCount == 0) || (self.filter == HELD_FILTER_DRIVE && self.remoteCount == 0)) {
+				self.filter = HELD_FILTER_ALL;
+			}
+			self.page = 0;
+			self.rebuildFiltered();
+			return self.reconcileSelection();
+		}
+		return true;
+	}
+
+	public void removePath(string path) {
+		Vector<HeldEntry> remaining = [];
+		for entry in self.entries {
+			if (entry.path != path) { remaining.push(entry); }
+		}
+		self.entries = remaining;
+		self.localCount = HeldList.localCount(remaining);
+		self.remoteCount = remaining.length - self.localCount;
+		self.listedText = HeldList.text(remaining);
+		if ((self.filter == HELD_FILTER_HERE && self.localCount == 0) || (self.filter == HELD_FILTER_DRIVE && self.remoteCount == 0)) {
+			self.filter = HELD_FILTER_ALL;
+		}
+		self.selectedPath = "";
+		self.rebuildFiltered();
+	}
+
+	public string summaryText() {
+		int total = self.entries.length;
+		if (total == 0) { return "Listing held deletions\u2026"; }
+		if (self.filter == HELD_FILTER_ALL && self.searchQuery.isEmpty()) { return HeldList.countSummary(self.entries); }
+		return f"{DriveCount.words(self.filtered.length)} of {DriveCount.words(total)} {(total == 1 ? "deletion" : "deletions")} held";
+	}
+
+	public string footerNoteText() {
+		int total = self.entries.length;
+		if (self.localCount > 0 && self.remoteCount > 0) { return "Restore Local recovers Here files from Drive. Drive deletions remain held locally."; }
+		if (self.localCount > 0) { return "Restore Local recovers deleted files from Google Drive. Nothing is removed on Drive."; }
+		if (total > 0) { return "Deleted on Google Drive. Files remain safe here until restored on Drive or allowed."; }
+		return "Waiting for the deletion list from the sync engine\u2026";
+	}
+
+	public string restoreLocalToolTip() {
+		int local = self.localCount;
+		int remote = self.remoteCount;
+		if (remote > 0) {
+			return f"Restore the {DriveCount.words(local)} {local == 1 ? "item" : "items"} deleted here from Google Drive. The {DriveCount.words(remote)} Drive {remote == 1 ? "deletion remains" : "deletions remain"} held locally.";
+		}
+		return f"Restore the {DriveCount.words(local)} {local == 1 ? "item" : "items"} deleted here from Google Drive without deleting anything on Drive.";
+	}
+
+	public string allowAllToolTip() {
+		int total = self.entries.length;
+		int local = self.localCount;
+		int remote = self.remoteCount;
+		if (local > 0 && remote > 0) {
+			return f"Confirm before applying all {DriveCount.words(total)} held deletions ({DriveCount.words(local)} deleted here, {DriveCount.words(remote)} deleted on Drive): move Here deletions to Google Drive trash and remove Drive deletions here";
+		}
+		if (local > 0) {
+			return total == 1 ? "Confirm before moving 1 item deleted here to Google Drive trash" : f"Confirm before moving all {DriveCount.words(total)} items deleted here to Google Drive trash";
+		}
+		if (total > 0) {
+			return total == 1 ? "Confirm before removing 1 item deleted on Google Drive from this computer" : f"Confirm before removing all {DriveCount.words(total)} items deleted on Google Drive from this computer";
+		}
+		return "Confirm before applying held deletions";
+	}
+}
+
+/// Ring-buffer virtualized table viewport (column headers, recycled `HeldRowView`
+/// pool, and native scroll track/thumb) bound to a `HeldFilterModel`.
+class HeldVirtualTable {
+	private HeldFilterModel _model;
+	private IPanel _headerBar;
+	private IPanel _headerDivider;
+	private ILabel _colPath;
+	private ILabel _colOrigin;
+	private ILabel _colWasWhen;
+	private ILabel _colNowWhen;
+	private ILabel _colSize;
+	private IScrollView _scroll;
+	private IContainer _listContainer;
+	private IPanel _rowsEndDivider;
+	private IPanel _scrollTrack;
+	private IPanel _scrollThumb;
+	private Vector<HeldRowView> _rowPool = [];
+	private int _visibleRows = 0;
+	private int _viewportRows = 0;
+	private int _firstVisibleRow = 0;
+	private int _boundRowCount = 0;
+	private double _viewportH = 224.0;
+	private double _contentH = 0.0;
+	private double _lastRowPanelW = 600.0;
+	private double _lastPathW = 300.0;
+	private double _lastOriginW = 60.0;
+	private double _lastPrevW = 110.0;
+	private double _lastCurrW = 142.0;
+	private double _lastSizeW = 100.0;
+	private double _cachedColSizeW = -1.0;
+	private double _scrollThumbX = 0.0;
+	private double _sizeRightX = 0.0;
+	private IStatusUiHost? _eventOwner = null;
+	private CallbackScope? _eventScope = null;
+
+	public HeldVirtualTable(HeldFilterModel model, IPanel cardInner) {
+		self._model = model;
+		self._headerBar = GUI.createPanel(StudioColors.tableHeader(), 0.0);
+		self._headerBar.setDarkAppearance(true);
+		self._headerDivider = GUI.createPanel(StudioColors.cardBorder(), 0.0);
+		self._colPath = self.makeHeaderLabel("Path");
+		self._colOrigin = self.makeHeaderLabel("Origin");
+		self._colOrigin.setCentered(true);
+		self._colWasWhen = self.makeHeaderLabel("Previous");
+		self._colNowWhen = self.makeHeaderLabel("Current");
+		self._colSize = self.makeHeaderLabel("Size");
+		self._headerBar.attach(self._colPath);
+		self._headerBar.attach(self._colOrigin);
+		self._headerBar.attach(self._colWasWhen);
+		self._headerBar.attach(self._colNowWhen);
+		self._headerBar.attach(self._colSize);
+
+		self._scroll = GUI.createScrollView();
+		self._listContainer = GUI.createContainer();
+		self._rowsEndDivider = GUI.createPanel(StudioColors.divider(), 0.0);
+		self._rowsEndDivider.setVisible(false);
+		self._listContainer.attach(self._rowsEndDivider);
+		self._scroll.attach(self._listContainer);
+		self._scrollTrack = GUI.createPanel(StudioColors.scrollTrack(), 3.0);
+		self._scrollThumb = GUI.createPanel(StudioColors.scrollThumb(), 3.0);
+		self._scrollTrack.attach(self._scrollThumb);
+		self._scrollTrack.setVisible(false);
+
+		cardInner.attach(self._headerBar);
+		cardInner.attach(self._headerDivider);
+		cardInner.attach(self._scroll);
+		cardInner.attach(self._scrollTrack);
+	}
+
+	private ILabel makeHeaderLabel(string title) {
+		var label = GUI.createLabel(title);
+		label.setFont(11.5, true);
+		label.setSecondary(true);
+		return label;
+	}
+
+	public int poolLength() { return self._rowPool.length; }
+
+	public int viewportRowCount() { return self._visibleRows; }
+
+	public double viewportHeight() { return self._viewportH; }
+
+	public double scrollGutterPx() { return self._scrollThumbX > 0.0 ? self._scrollThumbX - self._sizeRightX : 16.0; }
+
+	public void bindEvents(IStatusUiHost owner, CallbackScope actions) {
+		self._eventOwner = owner;
+		self._eventScope = actions;
+		self._scroll.onOffsetChanged(HeldScrollObserver(owner), actions);
+		for (int warm = 0; warm < 16; warm++) {
+			var row = HeldRowView();
+			row.setVisible(false);
+			self._listContainer.attach(row.view());
+			row.bindEvents(owner, actions);
+			self._rowPool.push(row);
+		}
+	}
+
+	public void resetMetrics() {
+		self._visibleRows = 0;
+		self._viewportRows = 0;
+		self._scrollThumbX = 0.0;
+		self._sizeRightX = 0.0;
+	}
+
+	public void syncSelection() {
+		for row in self._rowPool {
+			if (row.rowIndex() < 0) { continue; }
+			row.setSelected(!self._model.selectedPath.isEmpty() && row.fullPath() == self._model.selectedPath);
+		}
+	}
+
+	public void resetForPage(double pathW) {
+		int count = self._model.currentPageRowCount();
+		self._contentH = (double)count * 28.0;
+		self._lastPathW = pathW;
+		for row in self._rowPool { row.clearBound(); }
+		self._scroll.scrollTo(0.0);
+	}
+
+	public double minCurrentSizeClearancePx() {
+		double minGap = 9999.0;
+		int poolLen = self._rowPool.length;
+		int count = self._visibleRows > self._boundRowCount ? self._boundRowCount : self._visibleRows;
+		if (poolLen == 0 || count <= 0) { return 0.0; }
+		for (int i = 0; i < count; i++) {
+			double gap = self._rowPool.get((self._firstVisibleRow + i) % poolLen).currentSizeClearancePx();
+			if (gap < minGap) { minGap = gap; }
+		}
+		return minGap;
+	}
+
+	public bool anyCurrentClipped() {
+		int poolLen = self._rowPool.length;
+		int count = self._visibleRows > self._boundRowCount ? self._boundRowCount : self._visibleRows;
+		if (poolLen == 0 || count <= 0) { return false; }
+		for (int i = 0; i < count; i++) {
+			if (self._rowPool.get((self._firstVisibleRow + i) % poolLen).currentClipped()) { return true; }
+		}
+		return false;
+	}
+
+	public bool scrollBy(double deltaY) {
+		if (!self._model.visible || self._contentH <= self._viewportH) { return false; }
+		double next = Math.maxDouble(0.0, Math.minDouble(self._contentH - self._viewportH, self._scroll.scrollOffset() + deltaY));
+		self._scroll.scrollTo(next);
+		self.updateScrollThumb();
+		return true;
+	}
+
+	public bool scrollPage(double direction) { return self.scrollBy(direction * Math.maxDouble(28.0, self._viewportH - 28.0)); }
+
+	private void syncVirtualizedRows(bool arrangeAllVisible) {
+		int pageStart = self._model.page * 50;
+		int pageCount = self._model.currentPageRowCount();
+		int first = (int)Math.floorDouble(self._scroll.scrollOffset() / 28.0);
+		if (first < 0) { first = 0; }
+		if (pageCount > 0 && first >= pageCount) { first = pageCount - 1; }
+		int needed = pageCount - first;
+		int windowSlots = (self._viewportRows > 0 ? self._viewportRows : 10) + 2;
+		if (needed > windowSlots) { needed = windowSlots; }
+		if (needed < 0) { needed = 0; }
+		while (self._rowPool.length < needed) {
+			var row = HeldRowView();
+			row.setVisible(false);
+			self._listContainer.attach(row.view());
+			if (self._eventOwner != null && self._eventScope != null) { row.bindEvents(self._eventOwner, self._eventScope); }
+			self._rowPool.push(row);
+			arrangeAllVisible = true;
+		}
+		int poolLen = self._rowPool.length;
+		self._firstVisibleRow = first;
+		self._boundRowCount = needed;
+		if (poolLen == 0) { return; }
+		Vector<bool> usedSlots = [];
+		for (int s = 0; s < poolLen; s++) { usedSlots.push(false); }
+		for (int i = 0; i < needed; i++) {
+			int rowInPage = first + i;
+			int slot = rowInPage % poolLen;
+			usedSlots.set(slot, true);
+			HeldRowView row = self._rowPool.get(slot);
+			HeldEntry entry = self._model.filtered.get(pageStart + rowInPage);
+			bool isSelected = !self._model.selectedPath.isEmpty() && entry.path == self._model.selectedPath;
+			bool needsBind = row.rowIndex() != rowInPage || row.fullPath() != entry.path;
+			if (needsBind) { row.bind(entry, rowInPage, self._lastPathW, isSelected); }
+			else { row.setSelected(isSelected); }
+			row.setVisible(true);
+			if (needsBind || arrangeAllVisible) {
+				row.arrange((double)rowInPage * 28.0, self._lastRowPanelW, self._lastPathW, self._lastOriginW, self._lastPrevW, self._lastCurrW, self._lastSizeW);
+			}
+		}
+		for (int s = 0; s < poolLen; s++) {
+			if (!usedSlots.get(s)) {
+				HeldRowView idle = self._rowPool.get(s);
+				idle.setVisible(false);
+				idle.clearBound();
+			}
+		}
+	}
+
+	public double arrange(double innerW, double availScrollH) {
+		int pageRows = self._model.currentPageRowCount();
+		int maxFitRows = (int)Math.floorDouble(availScrollH / 28.0);
+		if (maxFitRows < 3) { maxFitRows = 3; }
+		self._viewportRows = maxFitRows;
+		self._visibleRows = pageRows < maxFitRows ? pageRows : maxFitRows;
+		self._viewportH = (double)maxFitRows * 28.0;
+
+		bool overflows = self._contentH > self._viewportH + 0.5;
+		bool narrow = innerW < 700.0;
+		self._lastOriginW = narrow ? 54.0 : 60.0;
+		self._lastPrevW = narrow ? 108.0 : 110.0;
+		self._lastCurrW = narrow ? 108.0 : 142.0;
+		self._lastSizeW = narrow ? 96.0 : 100.0;
+		self._lastPathW = Math.maxDouble(120.0, Math.maxDouble(220.0, innerW - 38.0) - (self._lastOriginW + self._lastPrevW + self._lastCurrW + self._lastSizeW));
+		self._lastRowPanelW = overflows ? Math.maxDouble(200.0, innerW - 13.0) : innerW;
+
+		self._headerBar.arrange(0.0, 0.0, innerW, 28.0);
+		double hx = 12.0;
+		self._colPath.arrange(hx, 6.0, Math.maxDouble(40.0, self._lastPathW - 8.0), 16.0);
+		hx += self._lastPathW;
+		self._colOrigin.arrange(hx, 6.0, self._lastOriginW, 16.0);
+		hx += self._lastOriginW;
+		self._colWasWhen.arrange(hx + 2.0, 6.0, self._lastPrevW - 4.0, 16.0);
+		hx += self._lastPrevW;
+		self._colNowWhen.arrange(hx + 2.0, 6.0, self._lastCurrW - 4.0, 16.0);
+		hx += self._lastCurrW;
+		if (self._cachedColSizeW < 0.0) { self._cachedColSizeW = Math.ceilDouble(self._colSize.fittingWidth()); }
+		self._sizeRightX = hx + self._lastSizeW;
+		self._colSize.arrange(self._sizeRightX - self._cachedColSizeW, 6.0, self._cachedColSizeW, 16.0);
+		self._headerDivider.arrange(0.0, 28.0, innerW, 1.0);
+
+		self._scroll.arrange(0.0, 29.0, innerW, self._viewportH);
+		double contentH = Math.maxDouble(self._viewportH, self._contentH);
+		self._scroll.setContentSize(innerW, contentH);
+		self._listContainer.arrange(0.0, 0.0, innerW, contentH);
+		self.syncVirtualizedRows(true);
+
+		bool showEndRule = pageRows > 0 && (double)pageRows * 28.0 < self._viewportH - 0.5;
+		self._rowsEndDivider.setVisible(showEndRule);
+		if (showEndRule) { self._rowsEndDivider.arrange(0.0, (double)pageRows * 28.0, innerW, 1.0); }
+
+		self._scrollTrack.setVisible(overflows);
+		if (overflows) {
+			self._scrollThumbX = innerW - 10.0;
+			self._scrollTrack.arrange(self._scrollThumbX, 31.0, 6.0, Math.maxDouble(16.0, self._viewportH - 4.0));
+			self.updateScrollThumb();
+		}
+		return self._viewportH;
+	}
+
+	public void updateScrollThumb() {
+		if (self._contentH <= self._viewportH + 0.5) { return; }
+		double offset = self._scroll.scrollOffset();
+		int first = (int)Math.floorDouble(offset / 28.0);
+		if (first < 0) { first = 0; }
+		if (first != self._firstVisibleRow) { self.syncVirtualizedRows(false); }
+		double trackH = Math.maxDouble(16.0, self._viewportH - 4.0);
+		double thumbH = Math.maxDouble(22.0, Math.floorDouble(trackH * (self._viewportH / self._contentH)));
+		double progress = Math.maxDouble(0.0, Math.minDouble(1.0, offset / Math.maxDouble(1.0, self._contentH - self._viewportH)));
+		self._scrollThumb.arrange(0.0, Math.floorDouble((trackH - thumbH) * progress), 6.0, thumbH);
+	}
+}
+
+/// Held Deletions section chrome: heading, search field, origin filter segments,
+/// bordered table card, pagination strip, and Restore Local / Allow Deletions bar.
+class StatusHeldSection {
+	private HeldFilterModel _model = HeldFilterModel();
+	private ILabel _heading;
+	private ILabel _summary;
+	private SearchField _search;
+	private BorderedCard _filterCard;
+	private SegmentButton _filterAll;
+	private SegmentButton _filterHere;
+	private SegmentButton _filterDrive;
+	private BorderedCard _card;
+	private HeldVirtualTable _table;
+	private IPanel _pageDivider;
+	private IPanel _pageBar;
+	private ILabel _pageInfo;
+	private ActionButton _prevBtn;
+	private ActionButton _nextBtn;
+	private IPanel _footerDivider;
+	private IPanel _footerBar;
+	private ILabel _footerNote;
+	private ActionButton _keepLocal;
+	private ActionButton _allowDeletions;
+	private double _cardY = 0.0;
+	private double _cachedHeadingW = -1.0;
+	private string _cachedNoteText = "";
+	private double _cachedNoteW = -1.0;
+	private double _cachedNoteH = 16.0;
+	private double _actionBarY = 0.0;
+
+	public StatusHeldSection(IPanel root, CallbackScope actions) {
+		self._heading = GUI.createLabel("Held Deletions");
+		self._heading.setFont(13.0, true);
+		self._summary = GUI.createLabel("");
+		self._summary.setFont(12.0, false);
+		self._summary.setSecondary(true);
+		self._search = SearchField("Filter held paths\u2026", actions, 0.0);
+		self._search.setAppearance(StudioColors.segmentTrack(), StudioColors.cardBorder(), StudioColors.primaryText(), StudioColors.muted(), 6.0);
+		self._filterCard = BorderedCard(StudioColors.cardBorder(), StudioColors.segmentTrack(), 6.0);
+		self._filterAll = SegmentButton("All (0)", "Show all held deletions");
+		self._filterHere = SegmentButton("Here (0)", "Show only files deleted on this computer");
+		self._filterDrive = SegmentButton("Drive (0)", "Show only files deleted on Google Drive");
+		self._filterAll.setSelected(true);
+		self._filterCard.inner().attach(self._filterAll.view());
+		self._filterCard.inner().attach(self._filterHere.view());
+		self._filterCard.inner().attach(self._filterDrive.view());
+
+		self._card = BorderedCard(StudioColors.cardBorder(), StudioColors.card(), 8.0);
+		self._table = HeldVirtualTable(self._model, self._card.inner());
+
+		self._pageDivider = GUI.createPanel(StudioColors.cardBorder(), 0.0);
+		self._pageBar = GUI.createPanel(StudioColors.tableHeader(), 0.0);
+		self._pageBar.setDarkAppearance(true);
+		self._pageInfo = GUI.createLabel("");
+		self._pageInfo.setFont(11.5, false);
+		self._pageInfo.setSecondary(true);
+		self._prevBtn = ActionButton("Previous 50", "Show previous 50 held deletions", ACTION_BUTTON_SECONDARY, 11.5, 84.0, 10.0);
+		self._nextBtn = ActionButton("Next 50", "Show next 50 held deletions", ACTION_BUTTON_SECONDARY, 11.5, 72.0, 10.0);
+		self._pageBar.attach(self._pageInfo);
+		self._pageBar.attach(self._prevBtn.view());
+		self._pageBar.attach(self._nextBtn.view());
+		self._pageDivider.setVisible(false);
+		self._pageBar.setVisible(false);
+
+		self._footerDivider = GUI.createPanel(StudioColors.cardBorder(), 0.0);
+		self._footerBar = GUI.createPanel(StudioColors.cardFooter(), 0.0);
+		self._footerBar.setDarkAppearance(true);
+		self._footerNote = GUI.createLabel("");
+		self._footerNote.setFont(11.5, false);
+		self._footerNote.setSecondary(true);
+		self._footerNote.setWrapping(true);
+		self._keepLocal = ActionButton("Restore Local", "Restore files deleted on this computer from Google Drive", ACTION_BUTTON_PRIMARY, 13.0, 128.0, 14.0);
+		self._allowDeletions = ActionButton("Allow Deletions\u2026", "Confirm before applying held deletions", ACTION_BUTTON_DESTRUCTIVE, 13.0, 132.0, 14.0);
+		self._footerBar.attach(self._footerNote);
+		self._footerBar.attach(self._keepLocal.view());
+		self._footerBar.attach(self._allowDeletions.view());
+
+		self._card.inner().attach(self._pageDivider);
+		self._card.inner().attach(self._pageBar);
+		self._card.inner().attach(self._footerDivider);
+		self._card.inner().attach(self._footerBar);
+
+		self._heading.setVisible(false);
+		self._summary.setVisible(false);
+		self._search.root().setVisible(false);
+		self._filterCard.setVisible(false);
+		self._card.setVisible(false);
+		root.attach(self._heading);
+		root.attach(self._summary);
+		root.attach(self._search.root());
+		root.attach(self._filterCard.outer());
+		root.attach(self._card.outer());
+	}
+
+	public HeldFilterModel model() { return self._model; }
+
+	public SearchField searchField() { return self._search; }
+
+	public double cardY() { return self._cardY; }
+
+	public int viewportRowCount() { return self._table.viewportRowCount(); }
+
+	public double actionBarY() { return self._actionBarY; }
+
+	public double scrollGutterPx() { return self._table.scrollGutterPx(); }
+
+	public double minCurrentSizeClearancePx() { return self._table.minCurrentSizeClearancePx(); }
+
+	public bool anyCurrentClipped() { return self._table.anyCurrentClipped(); }
+
+	public void bindEvents(IStatusUiHost owner, CallbackScope actions) {
+		self._filterAll.bindHover(actions);
+		self._filterHere.bindHover(actions);
+		self._filterDrive.bindHover(actions);
+		self._prevBtn.bindHover(actions);
+		self._nextBtn.bindHover(actions);
+		self._keepLocal.bindHover(actions);
+		self._allowDeletions.bindHover(actions);
+		self._search.onSearch(HeldSearchHandler(owner), actions);
+		self._filterAll.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_FILTER_ALL), actions);
+		self._filterHere.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_FILTER_HERE), actions);
+		self._filterDrive.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_FILTER_DRIVE), actions);
+		self._prevBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_PREV_HELD_PAGE), actions);
+		self._nextBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_NEXT_HELD_PAGE), actions);
+		self._keepLocal.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_KEEP_LOCAL), actions);
+		self._allowDeletions.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_ALLOW_DELETIONS), actions);
+		self._table.bindEvents(owner, actions);
+	}
+
+	public bool focusSearch() {
+		if (!self._model.visible) { return false; }
+		self._search.focus();
+		return true;
+	}
+
+	public void clearSelection() {
+		if (self._model.selectedPath.isEmpty()) { return; }
+		self._model.selectedPath = "";
+		self._table.syncSelection();
+	}
+
+	public HeldEntry? selectByIndex(int filteredIndex) {
+		if (!self._model.visible || filteredIndex < 0 || filteredIndex >= self._model.filtered.length) { return null; }
+		return self.selectByPath(self._model.filtered.get(filteredIndex).path);
+	}
+
+	public HeldEntry? selectByPath(string path) {
+		if (!self._model.visible || path.isEmpty()) { return null; }
+		int idx = self._model.matchIndexOf(path);
+		if (idx < 0) { return null; }
+		self._model.selectedPath = self._model.filtered.get(idx).path;
+		self._table.syncSelection();
+		return self._model.filtered.get(idx);
+	}
+
+	private void refreshControlsAndBind(double windowW) {
+		self._table.syncSelection();
+		self.updateFilterControls();
+		self._summary.setText(self._model.summaryText());
+		self.bindPageControls(self.pathColumnWidth(windowW));
+	}
+
+	public bool applyProgress(bool held, bool prevHeld, string heldText, Vector<HeldEntry> entries, double windowW) {
+		bool listChanged = held && (heldText != self._model.listedText || entries.length != self._model.entries.length);
+		bool keepConflict = self._model.applyProgress(held, prevHeld, heldText, entries);
+		if (held) {
+			if (listChanged) { self.refreshControlsAndBind(windowW); }
+			else { self._summary.setText(self._model.summaryText()); }
+			self._keepLocal.setVisible(self._model.localCount > 0);
+			self._keepLocal.setEnabled(self._model.localCount > 0);
+			self._allowDeletions.setVisible(true);
+			self._allowDeletions.setEnabled(true);
+		} else {
+			self._search.setQuery("", false);
+		}
+		self._heading.setVisible(self._model.visible);
+		self._summary.setVisible(self._model.visible);
+		self._search.root().setVisible(self._model.visible && self._model.entries.length > 0);
+		self._filterCard.setVisible(self._model.visible && self._model.entries.length > 0);
+		self._card.setVisible(self._model.visible);
+		return keepConflict;
+	}
+
+	public void removePath(string path, double windowW) {
+		self._model.removePath(path);
+		self.refreshControlsAndBind(windowW);
+		self._keepLocal.setVisible(self._model.localCount > 0);
+		self._keepLocal.setEnabled(self._model.localCount > 0);
+	}
+
+	public bool clearFilter(double windowW) {
+		if (self._model.filter == HELD_FILTER_ALL && self._model.searchQuery.isEmpty() && self._search.query().isEmpty()) { return false; }
+		self._model.filter = HELD_FILTER_ALL;
+		self._model.searchQuery = "";
+		self._search.setQuery("", false);
+		self._model.page = 0;
+		self._model.rebuildFiltered();
+		self._model.reconcileSelection();
+		self.refreshControlsAndBind(windowW);
+		return true;
+	}
+
+	public void applyOriginAndQuery(string origin, string query, double windowW) {
+		self._model.filter = origin == "here" && self._model.localCount > 0 ? HELD_FILTER_HERE : (origin == "drive" && self._model.remoteCount > 0 ? HELD_FILTER_DRIVE : HELD_FILTER_ALL);
+		string normalized = query == null ? "" : query.trim().toLower();
+		self._model.searchQuery = normalized;
+		if (self._search.query().trim().toLower() != normalized) { self._search.setQuery(normalized, false); }
+		self._model.page = 0;
+		self._model.rebuildFiltered();
+		self._model.reconcileSelection();
+		self.refreshControlsAndBind(windowW);
+	}
+
+	public bool setPage(int page, double windowW) {
+		int pages = self._model.pageCount();
+		int clamped = pages <= 0 || page < 0 ? 0 : (page >= pages ? pages - 1 : page);
+		if (clamped == self._model.page && self._table.poolLength() > 0) { return false; }
+		self._model.page = clamped;
+		self.bindPageControls(self.pathColumnWidth(windowW));
+		return true;
+	}
+
+	public bool scrollBy(double deltaY) { return self._table.scrollBy(deltaY); }
+
+	public bool scrollPage(double direction) { return self._table.scrollPage(direction); }
+
+	public void updateScrollThumb() { self._table.updateScrollThumb(); }
+
+	private void updateFilterControls() {
+		int total = self._model.entries.length;
+		self._filterAll.setTitle(f"All ({DriveCount.words(total)})");
+		self._filterHere.setTitle(f"Here ({DriveCount.words(self._model.localCount)})");
+		self._filterDrive.setTitle(f"Drive ({DriveCount.words(self._model.remoteCount)})");
+		self._filterAll.setEnabled(total > 0);
+		self._filterHere.setEnabled(self._model.localCount > 0);
+		self._filterDrive.setEnabled(self._model.remoteCount > 0);
+		self._filterHere.setToolTip(self._model.localCount > 0 ? "Show only files deleted on this computer" : "No files deleted on this computer");
+		self._filterDrive.setToolTip(self._model.remoteCount > 0 ? "Show only files deleted on Google Drive" : "No files deleted on Google Drive");
+		self._filterAll.setSelected(self._model.filter == HELD_FILTER_ALL);
+		self._filterHere.setSelected(self._model.filter == HELD_FILTER_HERE);
+		self._filterDrive.setSelected(self._model.filter == HELD_FILTER_DRIVE);
+	}
+
+	private double pathColumnWidth(double windowW) {
+		double pad = windowW <= 700.0 ? 14.0 : 20.0;
+		double innerW = Math.maxDouble(400.0, windowW - pad * 2.0 - 2.0);
+		double fixedW = innerW < 700.0 ? (54.0 + 108.0 + 108.0 + 96.0) : (60.0 + 110.0 + 142.0 + 100.0);
+		return Math.maxDouble(120.0, innerW - 38.0 - fixedW);
+	}
+
+	private void bindPageControls(double pathW) {
+		int total = self._model.filtered.length;
+		if (self._model.page * 50 >= total) { self._model.page = 0; }
+		int start = self._model.page * 50;
+		int count = self._model.currentPageRowCount();
+		self._table.resetForPage(pathW);
+		bool hasPages = total > 50;
+		self._pageDivider.setVisible(hasPages);
+		self._pageBar.setVisible(hasPages);
+		self._prevBtn.setVisible(hasPages);
+		self._nextBtn.setVisible(hasPages);
+		self._prevBtn.setEnabled(self._model.page > 0);
+		self._nextBtn.setEnabled(start + count < total);
+		if (hasPages) {
+			string tag = self._model.filter == HELD_FILTER_HERE ? " (Here)" : (self._model.filter == HELD_FILTER_DRIVE ? " (Drive)" : "");
+			self._pageInfo.setText(f"Showing {DriveCount.words(start + 1)} to {DriveCount.words(start + count)} of {DriveCount.words(total)}{tag}");
+		}
+		self._allowDeletions.setTitle(HeldList.allowButtonTitle(self._model.entries.length));
+		if (self._model.localCount > 0) {
+			self._keepLocal.setTitle(f"Restore Local ({DriveCount.words(self._model.localCount)})");
+			self._keepLocal.setToolTip(self._model.restoreLocalToolTip());
+		}
+		self._footerNote.setText(self._model.footerNoteText());
+		self._allowDeletions.setToolTip(self._model.allowAllToolTip());
+	}
+
+	public double idealHeight() {
+		int total = self._model.entries.length;
+		int visRows = total > 8 ? 8 : (total < 1 ? 1 : total);
+		return 76.0 + 31.0 + (double)visRows * 28.0 + (total > 50 ? 35.0 : 0.0) + 47.0;
+	}
+
+	public double arrange(double pad, double y, double width, double contentW, double footY, double minKeptBlock, double sectionGap, bool compactHeld) {
+		self._table.resetMetrics();
+		self._actionBarY = 0.0;
+		if (!self._model.visible) { return y; }
+
+		y += sectionGap;
+		if (self._cachedHeadingW < 0.0) { self._cachedHeadingW = Math.ceilDouble(self._heading.fittingWidth()); }
+		self._heading.arrange(pad, y, self._cachedHeadingW, 18.0);
+		double sumX = pad + self._cachedHeadingW + 10.0;
+		self._summary.arrange(sumX, y + 1.0, Math.maxDouble(80.0, width - pad - sumX), 17.0);
+		y += 20.0 + (compactHeld ? 4.0 : 6.0);
+
+		bool showFilter = self._model.entries.length > 0;
+		self._search.root().setVisible(showFilter);
+		self._filterCard.setVisible(showFilter);
+		if (showFilter) {
+			double allW = self._filterAll.fittingWidth();
+			double hereW = self._filterHere.fittingWidth();
+			double driveW = self._filterDrive.fittingWidth();
+			double filterW = 10.0 + allW + hereW + driveW;
+			self._filterCard.arrange(width - pad - filterW, y + 1.0, filterW, 24.0);
+			self._filterAll.arrange(2.0, 2.0, allW, 18.0);
+			self._filterHere.arrange(4.0 + allW, 2.0, hereW, 18.0);
+			self._filterDrive.arrange(6.0 + allW + hereW, 2.0, driveW, 18.0);
+			self._search.setFrame(pad, y, Math.maxDouble(140.0, contentW - filterW - 10.0), 26.0);
+			y += 26.0 + (compactHeld ? 5.0 : 8.0);
+		}
+
+		double innerW = Math.maxDouble(200.0, contentW - 2.0);
+		bool hasPages = self._model.filtered.length > 50;
+		double allowW = self._allowDeletions.fittingWidth();
+		double keepW = self._model.localCount > 0 ? self._keepLocal.fittingWidth() : 0.0;
+		double noteAvailW = Math.maxDouble(100.0, innerW - 36.0 - allowW - (self._model.localCount > 0 ? (8.0 + keepW) : 0.0));
+		string noteTxt = self._footerNote.text();
+		if (noteTxt != self._cachedNoteText || Math.absDouble(noteAvailW - self._cachedNoteW) >= 16.0) {
+			self._cachedNoteText = noteTxt;
+			self._cachedNoteW = noteAvailW;
+			self._cachedNoteH = PathFormat.measureWrappedHeight(self._footerNote, noteAvailW, 16.0);
+		}
+		double actionBarH = Math.maxDouble(compactHeld ? 44.0 : 46.0, self._cachedNoteH + 14.0);
+		double heldChromeH = 32.0 + (hasPages ? 35.0 : 0.0) + actionBarH;
+		double availScrollH = Math.maxDouble(84.0, footY - minKeptBlock - y - heldChromeH);
+		double viewportH = self._table.arrange(innerW, availScrollH);
+		self._cardY = y;
+		double cardH = heldChromeH + viewportH;
+		self._card.arrange(pad, y, contentW, cardH);
+
+		double stripY = 29.0 + viewportH;
+		self._pageDivider.setVisible(hasPages);
+		self._pageBar.setVisible(hasPages);
+		if (hasPages) {
+			self._pageDivider.arrange(0.0, stripY, innerW, 1.0);
+			stripY += 1.0;
+			self._pageBar.arrange(0.0, stripY, innerW, 34.0);
+			double nextW = self._nextBtn.fittingWidth();
+			double prevBtnW = self._prevBtn.fittingWidth();
+			double nextX = innerW - 12.0 - nextW;
+			double prevX = nextX - 6.0 - prevBtnW;
+			self._nextBtn.arrange(nextX, 4.0, nextW, 26.0);
+			self._prevBtn.arrange(prevX, 4.0, prevBtnW, 26.0);
+			self._pageInfo.arrange(12.0, 9.0, Math.maxDouble(80.0, prevX - 22.0), 16.0);
+			stripY += 34.0;
+		}
+
+		self._footerDivider.arrange(0.0, stripY, innerW, 1.0);
+		self._footerBar.arrange(0.0, stripY + 1.0, innerW, actionBarH);
+		self._actionBarY = self._cardY + 1.0 + stripY + 1.0;
+
+		double rightX = innerW - 12.0 - allowW;
+		double actionBtnY = Math.floorDouble((actionBarH - 30.0) / 2.0);
+		self._allowDeletions.arrange(rightX, actionBtnY, allowW, 30.0);
+		if (self._model.localCount > 0) {
+			rightX -= 8.0 + keepW;
+			self._keepLocal.arrange(rightX, actionBtnY, keepW, 30.0);
+		}
+		self._footerNote.setVisible(true);
+		self._footerNote.arrange(12.0, Math.floorDouble((actionBarH - self._cachedNoteH) / 2.0), Math.maxDouble(80.0, rightX - 24.0), self._cachedNoteH);
+		return y + cardH;
+	}
+}

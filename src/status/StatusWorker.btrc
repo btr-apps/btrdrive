@@ -1,0 +1,441 @@
+//! Background worker jobs, monotonic refresh generations, and interactive OAuth
+//! PKCE loopback sign-in orchestration for BTRDrive's status window.
+
+import Library.Core.Collections.Vector;
+import Library.System.Concurrency;
+import Library.System.FileSystem;
+import Library.System.Platform;
+import Library.System.Process;
+
+import ../auth/Login.btrc;
+import ../remote/DriveApi.btrc;
+import ../remote/Transport.btrc;
+import ./Held.btrc;
+import ./Progress.btrc;
+
+/// Background job kinds executed off the UI thread for `StatusWindow`.
+enum DriveStatusJobKind {
+	DRIVE_STATUS_JOB_ARGV,
+	DRIVE_STATUS_JOB_OPEN_FOLDER,
+	DRIVE_STATUS_JOB_OPEN_URL,
+	DRIVE_STATUS_JOB_COPY_TEXT,
+	DRIVE_STATUS_JOB_WRITE_TEXT,
+	DRIVE_STATUS_JOB_TOGGLE_PAUSE,
+	DRIVE_STATUS_JOB_REFRESH,
+	DRIVE_STATUS_JOB_AUTH_START,
+	DRIVE_STATUS_JOB_AUTH
+};
+
+/// Work payload dispatched to `BackgroundJobExecutor`.
+class DriveStatusWork extends BackgroundJobWork {
+	public DriveStatusJobKind kind;
+	public string executable = "";
+	public Vector<string> arguments = [];
+	public string targetText = "";
+	public string runtime = "";
+	public bool loadHeld = false;
+	public bool triggerHeldRefresh = false;
+	public DriveProgress? progress = null;
+	public string heldText = "";
+	public Vector<HeldEntry> entries = [];
+	public DriveCredentials? authClient = null;
+	public string authClientPath = "";
+	public string authTokenUrl = "https://oauth2.googleapis.com/token";
+	public int authPreferredPort = 53683;
+	public LoginSession? authSession = null;
+	public string authUrl = "";
+	public string authSavePath = "";
+	public bool authLaunchBrowser = true;
+	public int authWaitSeconds = 300;
+	public bool authAllowLocalHttp = false;
+	public bool authSucceeded = false;
+	public string authError = "";
+
+	public DriveStatusWork(DriveStatusJobKind kind) { self.kind = kind; }
+
+	class DriveStatusWork forArgv(string executable, Vector<string> arguments) {
+		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_ARGV);
+		work.executable = executable;
+		work.arguments = arguments;
+		return work;
+	}
+
+	class DriveStatusWork forOpenFolder(string path) {
+		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_OPEN_FOLDER);
+		work.targetText = path;
+		return work;
+	}
+
+	class DriveStatusWork forOpenUrl(string url) {
+		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_OPEN_URL);
+		work.targetText = url;
+		return work;
+	}
+
+	class DriveStatusWork forCopyText(string text) {
+		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_COPY_TEXT);
+		work.targetText = text;
+		return work;
+	}
+
+	class DriveStatusWork forWriteText(string path, string text) {
+		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_WRITE_TEXT);
+		work.runtime = path;
+		work.targetText = text;
+		return work;
+	}
+
+	class DriveStatusWork forTogglePause(string runtime) {
+		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_TOGGLE_PAUSE);
+		work.runtime = runtime;
+		return work;
+	}
+
+	class DriveStatusWork forRefresh(string runtime, bool loadHeld, bool triggerHeldRefresh) {
+		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_REFRESH);
+		work.runtime = runtime;
+		work.loadHeld = loadHeld;
+		work.triggerHeldRefresh = triggerHeldRefresh;
+		return work;
+	}
+
+	class DriveStatusWork forAuthStart(string runtime, string clientPath, string savePath, string tokenUrl, bool launchBrowser, int preferredPort, int waitSeconds, bool allowLocalHttp) {
+		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_AUTH_START);
+		work.runtime = runtime;
+		work.authClientPath = clientPath;
+		work.authSavePath = savePath;
+		work.authTokenUrl = tokenUrl;
+		work.authLaunchBrowser = launchBrowser;
+		work.authPreferredPort = preferredPort;
+		work.authWaitSeconds = waitSeconds;
+		work.authAllowLocalHttp = allowLocalHttp;
+		return work;
+	}
+
+	class DriveStatusWork forAuth(string runtime, LoginSession session, string savePath, bool launchBrowser, int waitSeconds, bool allowLocalHttp) {
+		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_AUTH);
+		work.runtime = runtime;
+		work.authSession = session;
+		work.authSavePath = savePath;
+		work.authLaunchBrowser = launchBrowser;
+		work.authWaitSeconds = waitSeconds;
+		work.authAllowLocalHttp = allowLocalHttp;
+		return work;
+	}
+}
+
+/// Runs one background job without blocking the UI thread.
+BackgroundJobCompletionKind runDriveStatusJob(BackgroundJobWork work, BackgroundJobCancellation cancellation) {
+	DriveStatusWork job = (DriveStatusWork)work;
+	if (cancellation.requested()) {
+		LoginSession? pending = job.authSession;
+		if (pending != null) { pending.stop(); }
+		return BACKGROUND_JOB_CANCELLED;
+	}
+	if (job.kind == DRIVE_STATUS_JOB_ARGV) {
+		Process.run(job.executable, job.arguments, timeoutMilliseconds=60000);
+		return BACKGROUND_JOB_COMPLETED;
+	}
+	if (job.kind == DRIVE_STATUS_JOB_OPEN_FOLDER) {
+		DrivePlatform.openFolder(job.targetText);
+		return BACKGROUND_JOB_COMPLETED;
+	}
+	if (job.kind == DRIVE_STATUS_JOB_OPEN_URL) {
+		Login.openBrowser(job.targetText);
+		return BACKGROUND_JOB_COMPLETED;
+	}
+	if (job.kind == DRIVE_STATUS_JOB_COPY_TEXT) {
+		DrivePlatform.copyText(job.targetText);
+		return BACKGROUND_JOB_COMPLETED;
+	}
+	if (job.kind == DRIVE_STATUS_JOB_WRITE_TEXT) {
+		try { FileSystem.writeText(job.runtime, job.targetText); } catch (string ignored) {}
+		return BACKGROUND_JOB_COMPLETED;
+	}
+	if (job.kind == DRIVE_STATUS_JOB_TOGGLE_PAUSE) {
+		DriveProgress cur = DriveProgress.read(job.runtime);
+		string sub = cur.paused ? "unpause" : "pause";
+		Process.run("btrdrive", [sub, "--runtime", job.runtime], timeoutMilliseconds=15000);
+		return BACKGROUND_JOB_COMPLETED;
+	}
+	if (job.kind == DRIVE_STATUS_JOB_AUTH_START) {
+		DriveCredentials? client = job.authClient;
+		if (client == null && !job.authClientPath.isEmpty()) { client = DriveCredentials.fromClientFile(job.authClientPath); }
+		if (client == null && !job.authSavePath.isEmpty()) { client = DriveCredentials.fromClientFile(job.authSavePath); }
+		if (client == null) {
+			job.authError = f"No OAuth client configured at {job.authSavePath}. Add your Google desktop OAuth client JSON and click Sign In\u2026 again.";
+			return BACKGROUND_JOB_COMPLETED;
+		}
+		if (cancellation.requested()) { return BACKGROUND_JOB_CANCELLED; }
+		Vector<string> scopes = ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/pubsub"];
+		try {
+			LoginSession session = LoginSession.start(client, scopes, job.authPreferredPort, job.authTokenUrl, true);
+			if (cancellation.requested()) {
+				session.stop();
+				return BACKGROUND_JOB_CANCELLED;
+			}
+			job.authSession = session;
+			job.authUrl = session.url;
+			if (job.authLaunchBrowser) { session.openInBrowser(); }
+			job.authSucceeded = true;
+		} catch (string error) {
+			job.authError = f"Could not start sign-in listener: {error}";
+		}
+		return BACKGROUND_JOB_COMPLETED;
+	}
+	if (job.kind == DRIVE_STATUS_JOB_AUTH) {
+		LoginSession? sessionOpt = job.authSession;
+		if (sessionOpt == null) {
+			job.authError = "Sign-in session was not initialized";
+			return BACKGROUND_JOB_COMPLETED;
+		}
+		LoginSession session = sessionOpt;
+		try {
+			if (job.authLaunchBrowser) { session.openInBrowser(); }
+			string code = "";
+			for (int waited = 0; waited < job.authWaitSeconds && code.isEmpty(); waited++) {
+				if (cancellation.requested()) {
+					session.stop();
+					return BACKGROUND_JOB_CANCELLED;
+				}
+				code = session.pollCodeOnce();
+			}
+			session.stop();
+			if (cancellation.requested()) { return BACKGROUND_JOB_CANCELLED; }
+			if (code.isEmpty()) {
+				job.authError = "Sign-in timed out before Google returned a response.";
+				return BACKGROUND_JOB_COMPLETED;
+			}
+			string scratchDir = f"{job.runtime}/auth-{Platform.pid()}";
+			Transport transport = Transport(scratchDir);
+			if (job.authAllowLocalHttp) { transport.allowLocalHttp = true; }
+			DriveCredentials granted = session.exchangeCode(code, transport);
+			Login.save(granted, job.authSavePath);
+			Process.run("btrdrive", ["status", "--runtime", job.runtime], timeoutMilliseconds=5000);
+			job.authSucceeded = true;
+		} catch (string error) {
+			session.stop();
+			job.authError = error;
+		}
+		return BACKGROUND_JOB_COMPLETED;
+	}
+	DriveProgress progress = DriveProgress.read(job.runtime);
+	DriveUsage.apply(progress, FileSystem.readText(DriveUsage.file(job.runtime)));
+	job.progress = progress;
+	if (job.loadHeld || progress.held) {
+		if (job.triggerHeldRefresh && progress.held) { Process.run("btrdrive", ["held", "--runtime", job.runtime], timeoutMilliseconds=15000); }
+		job.heldText = FileSystem.readText(HeldList.file(job.runtime));
+		job.entries = HeldList.read(job.runtime);
+	}
+	return BACKGROUND_JOB_COMPLETED;
+}
+
+/// Callbacks delivered on the UI thread when worker auth or refresh jobs settle.
+interface IStatusWorkerHost {
+	void onAuthStateUpdated(bool inProgress, string url, string message);
+	void onRefreshCompleted(DriveProgress progress, string heldText, Vector<HeldEntry> entries);
+}
+
+/// Manages off-thread worker submissions, monotonic generation filtering, and
+/// interactive OAuth PKCE loopback sign-in for `StatusWindow`.
+class StatusWorkerController {
+	private string _runtime;
+	private bool _enableCommands;
+	private BackgroundJobExecutor? _worker = null;
+	private unsigned long long _nextJobGeneration = 1ULL;
+	private unsigned long long _latestRefreshGeneration = 0ULL;
+	private unsigned long long _activeAuthGeneration = 0ULL;
+	private Vector<string> _lastSubmittedArgv = [];
+	private bool _refreshInFlight = false;
+	private int _ticks = 0;
+
+	public StatusWorkerController(string runtime, bool enableBackgroundJobs) {
+		self._runtime = runtime;
+		self._enableCommands = enableBackgroundJobs;
+		if (enableBackgroundJobs) {
+			BackgroundJobsOpen opened = BackgroundJobExecutor.open(2, 32);
+			if (opened.kind == BACKGROUND_JOBS_OPENED) { self._worker = opened.executor; }
+		}
+	}
+
+	private unsigned long long allocateGeneration() {
+		unsigned long long gen = self._nextJobGeneration;
+		self._nextJobGeneration = self._nextJobGeneration + 1ULL;
+		if (self._nextJobGeneration == 0ULL) { self._nextJobGeneration = 1ULL; }
+		return gen;
+	}
+
+	public unsigned long long latestRefreshGeneration() { return self._latestRefreshGeneration; }
+
+	public bool shouldApplyRefreshGeneration(unsigned long long gen) { return gen != 0ULL && gen == self._latestRefreshGeneration; }
+
+	public Vector<string> lastSubmittedArgv() { return self._lastSubmittedArgv.copy(); }
+
+	public void submitArgv(string executable, Vector<string> arguments) {
+		Vector<string> recorded = [executable];
+		for arg in arguments { recorded.push(arg); }
+		self._lastSubmittedArgv = recorded;
+		if (!self._enableCommands) { return; }
+		BackgroundJobExecutor? worker = self._worker;
+		if (worker == null) { return; }
+		worker.submit(BackgroundJobGeneration(self.allocateGeneration()), DriveStatusWork.forArgv(executable, arguments), runDriveStatusJob);
+	}
+
+	public void submitWork(DriveStatusWork work) {
+		if (!self._enableCommands) { return; }
+		BackgroundJobExecutor? worker = self._worker;
+		if (worker == null) { return; }
+		worker.submit(BackgroundJobGeneration(self.allocateGeneration()), work, runDriveStatusJob);
+	}
+
+	public void triggerImmediateRefresh(bool showHeld) {
+		if (!self._enableCommands) { return; }
+		BackgroundJobExecutor? worker = self._worker;
+		if (worker == null) { return; }
+		if (self._refreshInFlight && self._latestRefreshGeneration != 0ULL) {
+			worker.cancelGeneration(BackgroundJobGeneration(self._latestRefreshGeneration));
+		}
+		unsigned long long gen = self.allocateGeneration();
+		self._latestRefreshGeneration = gen;
+		self._refreshInFlight = true;
+		BackgroundJobSubmit submitted = worker.submit(BackgroundJobGeneration(gen), DriveStatusWork.forRefresh(self._runtime, showHeld, false), runDriveStatusJob);
+		if (submitted.kind != BACKGROUND_JOB_SUBMITTED) { self._refreshInFlight = false; }
+	}
+
+	public void schedulePeriodicRefresh(bool loadHeld) {
+		BackgroundJobExecutor? worker = self._worker;
+		if (worker == null || self._refreshInFlight) { return; }
+		bool triggerHeld = loadHeld && self._ticks % 20 == 0;
+		self._ticks++;
+		unsigned long long gen = self.allocateGeneration();
+		self._latestRefreshGeneration = gen;
+		self._refreshInFlight = true;
+		BackgroundJobSubmit submitted = worker.submit(BackgroundJobGeneration(gen), DriveStatusWork.forRefresh(self._runtime, loadHeld, triggerHeld), runDriveStatusJob);
+		if (submitted.kind != BACKGROUND_JOB_SUBMITTED) { self._refreshInFlight = false; }
+	}
+
+	public void cancelInteractiveSignIn(IStatusWorkerHost host) {
+		BackgroundJobExecutor? worker = self._worker;
+		if (worker != null && self._activeAuthGeneration != 0ULL) {
+			worker.cancelGeneration(BackgroundJobGeneration(self._activeAuthGeneration));
+		}
+		self._activeAuthGeneration = 0ULL;
+		host.onAuthStateUpdated(false, "", "Sign-in cancelled. Click Sign In\u2026 to try again.");
+	}
+
+	public bool beginInteractiveSignIn(IStatusWorkerHost host, DriveCredentials client, string savePath, string tokenUrl, bool launchBrowser, int preferredPort, int waitSeconds, bool allowLocalHttp, bool currentlyInProgress) {
+		if (currentlyInProgress) { self.cancelInteractiveSignIn(host); }
+		Vector<string> scopes = ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/pubsub"];
+		LoginSession? started = null;
+		try {
+			started = LoginSession.start(client, scopes, preferredPort, tokenUrl, true);
+		} catch (string error) {
+			host.onAuthStateUpdated(false, "", f"Could not start sign-in listener: {error}");
+			return false;
+		}
+		LoginSession session = started;
+		host.onAuthStateUpdated(true, session.url, "Waiting for Google sign-in in your browser\u2026 Use Open Link or Copy Link if the browser did not open.");
+		BackgroundJobExecutor? worker = self._worker;
+		if (self._enableCommands && worker != null) {
+			unsigned long long gen = self.allocateGeneration();
+			self._activeAuthGeneration = gen;
+			BackgroundJobSubmit submitted = worker.submit(BackgroundJobGeneration(gen), DriveStatusWork.forAuth(self._runtime, session, savePath, launchBrowser, waitSeconds, allowLocalHttp), runDriveStatusJob);
+			if (submitted.kind != BACKGROUND_JOB_SUBMITTED) {
+				session.stop();
+				self._activeAuthGeneration = 0ULL;
+				host.onAuthStateUpdated(false, session.url, "Could not schedule sign-in worker; try again.");
+				return false;
+			}
+		} else {
+			session.stop();
+		}
+		return true;
+	}
+
+	public bool startInteractiveSignIn(IStatusWorkerHost host, bool currentlyInProgress) {
+		if (currentlyInProgress) {
+			self.cancelInteractiveSignIn(host);
+			return false;
+		}
+		string home = Environment.get("HOME", "");
+		string credPath = Environment.get("BTRDRIVE_CREDENTIALS", f"{home}/.config/btrdrive/credentials.json");
+		string clientPath = Environment.get("BTRDRIVE_CLIENT", "");
+		string tokenUrl = Environment.get("BTRDRIVE_TOKEN_URL", "https://oauth2.googleapis.com/token");
+		bool allowLocalHttp = Transport.isLoopbackHttpUrl(tokenUrl);
+		BackgroundJobExecutor? worker = self._worker;
+		if (!self._enableCommands || worker == null) {
+			host.onAuthStateUpdated(false, "", "Sign-in is disabled in preview mode.");
+			return false;
+		}
+		host.onAuthStateUpdated(true, "", "Preparing Google sign-in\u2026");
+		unsigned long long gen = self.allocateGeneration();
+		self._activeAuthGeneration = gen;
+		DriveStatusWork startWork = DriveStatusWork.forAuthStart(self._runtime, clientPath, credPath, tokenUrl, true, 53683, 300, allowLocalHttp);
+		BackgroundJobSubmit submitted = worker.submit(BackgroundJobGeneration(gen), startWork, runDriveStatusJob);
+		if (submitted.kind != BACKGROUND_JOB_SUBMITTED) {
+			self._activeAuthGeneration = 0ULL;
+			host.onAuthStateUpdated(false, "", "Could not schedule sign-in worker; try again.");
+			return false;
+		}
+		return true;
+	}
+
+	public void drain(IStatusWorkerHost host, bool showHeld) {
+		BackgroundJobExecutor? worker = self._worker;
+		if (worker == null) { return; }
+		while (true) {
+			BackgroundJobPoll polled = worker.poll();
+			if (polled.kind != BACKGROUND_JOB_POLL_READY || polled.completion == null) { break; }
+			BackgroundJobCompletion completion = polled.completion;
+			unsigned long long gen = completion.ticket.generation().value();
+			DriveStatusWork job = (DriveStatusWork)completion.work();
+			if (job.kind == DRIVE_STATUS_JOB_AUTH_START) {
+				if (gen != self._activeAuthGeneration) {
+					LoginSession? stale = job.authSession;
+					if (stale != null) { stale.stop(); }
+					continue;
+				}
+				if (completion.kind == BACKGROUND_JOB_COMPLETED && job.authSucceeded && job.authSession != null) {
+					LoginSession startedSession = job.authSession;
+					host.onAuthStateUpdated(true, job.authUrl, "Waiting for Google sign-in in your browser\u2026 Use Open Link or Copy Link if the browser did not open.");
+					unsigned long long waitGen = self.allocateGeneration();
+					self._activeAuthGeneration = waitGen;
+					BackgroundJobSubmit submitted = worker.submit(BackgroundJobGeneration(waitGen), DriveStatusWork.forAuth(self._runtime, startedSession, job.authSavePath, false, job.authWaitSeconds, job.authAllowLocalHttp), runDriveStatusJob);
+					if (submitted.kind != BACKGROUND_JOB_SUBMITTED) {
+						startedSession.stop();
+						self._activeAuthGeneration = 0ULL;
+						host.onAuthStateUpdated(false, job.authUrl, "Could not schedule sign-in completion worker; try again.");
+					}
+				} else if (completion.kind != BACKGROUND_JOB_CANCELLED) {
+					LoginSession? failedSession = job.authSession;
+					if (failedSession != null) { failedSession.stop(); }
+					self._activeAuthGeneration = 0ULL;
+					host.onAuthStateUpdated(false, "", job.authError.isEmpty() ? "Could not start Google sign-in. Try again." : job.authError);
+				}
+				continue;
+			}
+			if (job.kind == DRIVE_STATUS_JOB_AUTH) {
+				if (gen != self._activeAuthGeneration) { continue; }
+				self._activeAuthGeneration = 0ULL;
+				if (completion.kind == BACKGROUND_JOB_COMPLETED && job.authSucceeded) {
+					host.onAuthStateUpdated(false, "", "Signed in to Google Drive. Reconnecting\u2026");
+					self.triggerImmediateRefresh(showHeld);
+				} else if (completion.kind != BACKGROUND_JOB_CANCELLED) {
+					host.onAuthStateUpdated(false, "", job.authError.isEmpty() ? "Sign-in did not complete. Try again." : f"Sign-in failed: {job.authError}");
+				}
+				continue;
+			}
+			if (job.kind != DRIVE_STATUS_JOB_REFRESH) { continue; }
+			if (gen >= self._latestRefreshGeneration) { self._refreshInFlight = false; }
+			if (!self.shouldApplyRefreshGeneration(gen) || completion.kind != BACKGROUND_JOB_COMPLETED) { continue; }
+			DriveProgress? progress = job.progress;
+			if (progress != null) { host.onRefreshCompleted(progress, job.heldText, job.entries); }
+		}
+	}
+
+	public void close() {
+		BackgroundJobExecutor? worker = self._worker;
+		self._worker = null;
+		if (worker != null) { worker.close(BACKGROUND_JOBS_CANCEL_PENDING); }
+	}
+}

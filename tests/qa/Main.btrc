@@ -24,6 +24,7 @@ import ../../src/ask/AskDialog.btrc;
 import ../../src/remote/DriveApi.btrc;
 import ../../src/status/Held.btrc;
 import ../../src/status/Progress.btrc;
+import ../../src/status/StatusWidgets.btrc;
 import ../../src/status/StatusWindow.btrc;
 
 class QAAskResponder implements IAskResponder {
@@ -226,7 +227,7 @@ class DriveQADriver {
 	}
 
 	@Watchdog("btrdrive.searchHeld")
-	public void searchHeld() { self.status.heldSearchField().setQuery("report", true); }
+	public void searchHeld() { self.status.held().searchField().setQuery("report", true); }
 
 	@Watchdog("btrdrive.filterOriginHere")
 	public void filterOriginHere() { self.status.performAction(STATUS_ACTION_FILTER_HERE); }
@@ -239,12 +240,12 @@ class DriveQADriver {
 		self._filterToggle = (self._filterToggle + 1) % 3;
 		if (self._filterToggle == 0) {
 			self.status.performAction(STATUS_ACTION_FILTER_ALL);
-			self.status.heldSearchField().setQuery("report", true);
+			self.status.held().searchField().setQuery("report", true);
 		} else if (self._filterToggle == 1) {
-			self.status.heldSearchField().setQuery("report", true);
+			self.status.held().searchField().setQuery("report", true);
 			self.status.performAction(STATUS_ACTION_FILTER_HERE);
 		} else {
-			self.status.heldSearchField().setQuery("report", true);
+			self.status.held().searchField().setQuery("report", true);
 			self.status.performAction(STATUS_ACTION_FILTER_DRIVE);
 		}
 	}
@@ -263,15 +264,15 @@ class DriveQADriver {
 	}
 
 	private void replenishHeldIfLow() {
-		if (self.status.heldLocalCount() > 1 && self.status.heldRemoteCount() > 1 && self.status.heldFilteredCount() > 1) { return; }
-		string prevQuery = self.status.heldSearchQuery();
+		if (self.status.held().model().localCount > 1 && self.status.held().model().remoteCount > 1 && self.status.held().model().filteredCount() > 1) { return; }
+		string prevQuery = self.status.held().model().searchQuery;
 		var p = self.baseProgress(true, true);
 		p.held = true;
 		var fresh = self.sampleHeldEntries();
 		self.status.applyState(p, HeldList.text(fresh), fresh, false);
 		if (!prevQuery.isEmpty()) {
-			self.status.heldSearchField().setQuery(prevQuery, true);
-		} else if (!self.status.isHeldFiltered()) {
+			self.status.held().searchField().setQuery(prevQuery, true);
+		} else if (!self.status.held().model().isFiltered()) {
 			self.status.performAction(STATUS_ACTION_FILTER_HERE);
 		}
 	}
@@ -284,15 +285,15 @@ class DriveQADriver {
 
 	@Watchdog("btrdrive.restoreSelectedItem")
 	public void restoreSelectedItem() {
-		int beforeTotal = self.status.heldTotalCount();
-		string targetPath = self.status.selectedHeldPath();
+		int beforeTotal = self.status.held().model().totalCount();
+		string targetPath = self.status.held().model().selectedPath;
 		if (!self.status.restoreSelectedHeld()) { throw "restoreSelectedHeld returned false"; }
-		Vector<string> argv = self.status.lastSubmittedArgv();
+		Vector<string> argv = self.status.worker().lastSubmittedArgv();
 		if (argv.length != 5 || argv.get(0) != "btrdrive" || argv.get(1) != "keep-item" || argv.get(2) != "--runtime" || argv.get(4) != targetPath) {
 			throw f"restoreSelectedHeld submitted unexpected argv: {Strings.join(argv, " ")}";
 		}
-		if (self.status.heldTotalCount() != beforeTotal - 1) { throw "restoreSelectedHeld did not decrement total held count by 1"; }
-		if (self.status.isConflictDetailOpen() || !self.status.selectedHeldPath().isEmpty()) {
+		if (self.status.held().model().totalCount() != beforeTotal - 1) { throw "restoreSelectedHeld did not decrement total held count by 1"; }
+		if (self.status.isConflictDetailOpen() || !self.status.held().model().selectedPath.isEmpty()) {
 			throw "restoreSelectedHeld left popover open or selection dangling";
 		}
 		self.replenishHeldIfLow();
@@ -300,15 +301,15 @@ class DriveQADriver {
 
 	@Watchdog("btrdrive.approveSelectedItem")
 	public void approveSelectedItem() {
-		int beforeTotal = self.status.heldTotalCount();
-		string targetPath = self.status.selectedHeldPath();
+		int beforeTotal = self.status.held().model().totalCount();
+		string targetPath = self.status.held().model().selectedPath;
 		if (!self.status.approveSelectedHeld()) { throw "approveSelectedHeld returned false"; }
-		Vector<string> argv = self.status.lastSubmittedArgv();
+		Vector<string> argv = self.status.worker().lastSubmittedArgv();
 		if (argv.length != 5 || argv.get(0) != "btrdrive" || argv.get(1) != "allow-delete-item" || argv.get(2) != "--runtime" || argv.get(4) != targetPath) {
 			throw f"approveSelectedHeld submitted unexpected argv: {Strings.join(argv, " ")}";
 		}
-		if (self.status.heldTotalCount() != beforeTotal - 1) { throw "approveSelectedHeld did not decrement total held count by 1"; }
-		if (self.status.isConflictDetailOpen() || !self.status.selectedHeldPath().isEmpty()) {
+		if (self.status.held().model().totalCount() != beforeTotal - 1) { throw "approveSelectedHeld did not decrement total held count by 1"; }
+		if (self.status.isConflictDetailOpen() || !self.status.held().model().selectedPath.isEmpty()) {
 			throw "approveSelectedHeld left popover open or selection dangling";
 		}
 		self.replenishHeldIfLow();
@@ -531,8 +532,8 @@ class MonkeyStatusAction implements IMonkeyAction {
 
 void verifyGoalsTelemetryAndRunner(StatusWindow status, string runtimeDir, TestDir scratch, QAReport qaReport, UIMonkeyReport monkeyReport) {
 	// 1. Verify opt-in local telemetry defaults OFF and embeds TelemetrySettingsRow in Settings popover.
-	Expect.isTrue(status.telemetrySwitchView() != null, "Settings popover embeds TelemetrySettingsRow native switch");
-	Expect.isTrue(status.telemetryStatusView() != null, "Settings popover embeds TelemetrySettingsRow status line");
+	Expect.isTrue(status.settingsView().telemetrySwitchView() != null, "Settings popover embeds TelemetrySettingsRow native switch");
+	Expect.isTrue(status.settingsView().telemetryStatusView() != null, "Settings popover embeds TelemetrySettingsRow status line");
 	string envTelemetry = Environment.get("BTRC_TELEMETRY", "").trim();
 	bool envRequested = envTelemetry == "1" || envTelemetry == "true" || envTelemetry == "yes";
 	if (!envRequested) {
@@ -559,14 +560,15 @@ void verifyGoalsTelemetryAndRunner(StatusWindow status, string runtimeDir, TestD
 		"telemetry.status", "telemetry.toggle", "telemetry.sessions",
 		"telemetry.inspect", "telemetry.export",
 		"drive.status", "drive.open-folder", "drive.refresh", "drive.close",
-		"sync.set-paused", "sync.toggle-pause",
-		"kept.open-folder", "kept.copy-path", "kept.pin", "kept.unpin", "kept.toggle-section",
+		"sync.set-paused", "sync.toggle-pause", "sync.set-bandwidth-limit",
+		"kept.open-folder", "kept.copy-path", "kept.pick-folder", "kept.pin", "kept.unpin", "kept.toggle-section",
 		"held.search", "held.filter-origin", "held.clear-filter", "held.set-page",
 		"held.inspect", "held.dismiss-detail", "held.restore-item", "held.approve-item",
 		"held.restore-local", "held.allow-all",
 		"auth.sign-in", "auth.open-url", "auth.copy-url",
 		"settings.open", "settings.close",
-		"readers.decide",
+		"readers.open", "readers.close", "readers.decide",
+		"activity.open", "activity.close", "activity.clear", "activity.search",
 		"debug.open-goals", "debug.close-goals",
 		"history.undo", "history.redo", "history.list", "commands.state", "document.digest"
 	];
@@ -582,10 +584,47 @@ void verifyGoalsTelemetryAndRunner(StatusWindow status, string runtimeDir, TestD
 	string goalsListMcp = mcp.handleText("{\"jsonrpc\": \"2.0\", \"id\": 5, \"method\": \"tools/call\", \"params\": {\"name\": \"goals.list\", \"arguments\": {}}}");
 	Expect.contains(goalsListMcp, "held-deletions-audit-and-resolve", "MCP goals.list exposes BTRDrive journeys");
 
+	// 2b. Verify #19 features live: bandwidth limit undo/redo, Transfer Activity virtualized log window,
+	//     Reader Permissions window, and Pin Folder button + picker callback path normalization.
+	string setBwMcp = mcp.handleText("{\"jsonrpc\": \"2.0\", \"id\": 6, \"method\": \"tools/call\", \"params\": {\"name\": \"sync.set-bandwidth-limit\", \"arguments\": {\"mbps\": 25}}}");
+	Expect.contains(setBwMcp, "\"bandwidthLimitMb\":25", "MCP sync.set-bandwidth-limit sets 25 MB/s");
+	Expect.intEq(status.bridge().bandwidthLimitMb(), 25, "StatusWindow reflects 25 MB/s bandwidth limit");
+	Expect.isTrue(status.commands().invoke("history.undo", null, COMMAND_SOURCE_SHORTCUT).ok(), "bandwidth limit undo succeeds");
+	Expect.intEq(status.bridge().bandwidthLimitMb(), 0, "undo restored Unlimited bandwidth limit");
+	Expect.isTrue(status.commands().invoke("history.redo", null, COMMAND_SOURCE_SHORTCUT).ok(), "bandwidth limit redo succeeds");
+	Expect.intEq(status.bridge().bandwidthLimitMb(), 25, "redo reapplied 25 MB/s bandwidth limit");
+	Expect.isTrue(status.commands().invoke("history.undo", null, COMMAND_SOURCE_SHORTCUT).ok(), "restore Unlimited after test");
+
+	Expect.isTrue(status.commands().invoke("activity.open", null, COMMAND_SOURCE_MENU).ok(), "activity.open opens Transfer Activity window");
+	Expect.isTrue(status.activityLog().isOpen(), "Transfer Activity log window is visible");
+	Expect.isTrue(status.activityLog().lineCount() > 0, "Transfer Activity log recorded live state/bandwidth events");
+	var searchArgs = JSONValue.makeObject();
+	searchArgs.set("query", JSONValue.makeString("25 MB/s"));
+	var searchOutcome = status.commands().invoke("activity.search", searchArgs, COMMAND_SOURCE_BUTTON);
+	Expect.isTrue(searchOutcome.ok(), "activity.search succeeds");
+	Expect.isTrue(searchOutcome.result.get("activityMatchCount").asInt() >= 1, "activity.search matched bandwidth event");
+	Expect.isTrue(status.commands().invoke("activity.close", null, COMMAND_SOURCE_MENU).ok(), "activity.close closes Transfer Activity window");
+	Expect.isFalse(status.activityLog().isOpen(), "Transfer Activity log window closed cleanly");
+
+	Expect.isTrue(status.commands().invoke("readers.open", null, COMMAND_SOURCE_MENU).ok(), "readers.open opens Reader Permissions window");
+	Expect.isTrue(status.readersWindow().isOpen(), "Reader Permissions window is visible");
+	status.onReadersDecisionFromUi("python:/tmp/qa-indexer.py", "block");
+	Expect.intEq(status.bridge().readerPolicyCount(), 1, "Reader Permissions UI action added blocked reader via Core.Commands");
+	Expect.isTrue(status.commands().invoke("history.undo", null, COMMAND_SOURCE_SHORTCUT).ok(), "reader rule undo removes blocked reader");
+	Expect.intEq(status.bridge().readerPolicyCount(), 0, "reader policy count returned to 0 after undo");
+	Expect.isTrue(status.commands().invoke("readers.close", null, COMMAND_SOURCE_MENU).ok(), "readers.close closes Reader Permissions window");
+	Expect.isFalse(status.readersWindow().isOpen(), "Reader Permissions window closed cleanly");
+
+	Expect.isTrue(status.kept().pinButton().isVisible() || status.kept().isCollapsed(), "Pin Folder button is mounted in StatusKeptSection");
+	status.directoryPickerCompleted(status.mountDir() + "/PickedQA");
+	Expect.isTrue(status.kept().displayedPaths().contains("PickedQA"), "directoryPickerCompleted pins chosen Drive folder via Core.Commands");
+	Expect.isTrue(status.commands().invoke("history.undo", null, COMMAND_SOURCE_SHORTCUT).ok(), "undo unpins directoryPickerCompleted folder");
+	Expect.isFalse(status.kept().displayedPaths().contains("PickedQA"), "PickedQA removed cleanly after undo");
+
 	// 3. Verify Debug -> Goals & Telemetry drawer open/close and non-destructive GoalSandbox playback.
 	string beforeProgressFile = FileSystem.readText(runtimeDir + "/progress");
 	string beforeState = status.currentStateName();
-	int beforeHeld = status.heldTotalCount();
+	int beforeHeld = status.held().model().totalCount();
 
 	Expect.isTrue(status.commands().invoke("debug.open-goals", null, COMMAND_SOURCE_MENU).ok(), "debug.open-goals succeeds");
 	Expect.isTrue(status.isGoalsDrawerOpen(), "Debug -> Goals & Telemetry drawer opens cleanly");
@@ -598,16 +637,16 @@ void verifyGoalsTelemetryAndRunner(StatusWindow status, string runtimeDir, TestD
 	bool sawConflictInSandbox = false;
 	int guard = 0;
 	while (status.goalsDrawer().stepPlayback() && guard < 64) {
-		Expect.isTrue(status.isSandboxPlaybackActive(), "StatusWindow stays in non-destructive sandbox mode during playback");
-		if (status.isHeldVisible()) { sawHeldInSandbox = true; }
+		Expect.isTrue(status.bridge().isSandboxMode(), "StatusWindow stays in non-destructive sandbox mode during playback");
+		if (status.held().model().visible) { sawHeldInSandbox = true; }
 		if (status.isConflictDetailOpen()) { sawConflictInSandbox = true; }
 		guard = guard + 1;
 	}
 	Expect.isTrue(sawHeldInSandbox, "GoalsDrawer sandbox playback visibly drove StatusWindow into Held Deletions review");
 	Expect.isTrue(sawConflictInSandbox, "GoalsDrawer sandbox playback visibly opened Conflict Detail popover");
-	Expect.isFalse(status.isSandboxPlaybackActive(), "StatusWindow exits sandbox mode cleanly on playback completion");
+	Expect.isFalse(status.bridge().isSandboxMode(), "StatusWindow exits sandbox mode cleanly on playback completion");
 	Expect.strEq(status.currentStateName(), beforeState, "sandbox playback restored user Drive state untouched");
-	Expect.intEq(status.heldTotalCount(), beforeHeld, "sandbox playback restored held count untouched");
+	Expect.intEq(status.held().model().totalCount(), beforeHeld, "sandbox playback restored held count untouched");
 	Expect.strEq(FileSystem.readText(runtimeDir + "/progress"), beforeProgressFile, "sandbox playback never modified runtime progress file");
 
 	Expect.isTrue(status.commands().invoke("debug.close-goals", null, COMMAND_SOURCE_MENU).ok(), "debug.close-goals succeeds");
@@ -629,7 +668,7 @@ void verifyGoalsTelemetryAndRunner(StatusWindow status, string runtimeDir, TestD
 		status.goalsHost().registerPlaybooksOn(runner.player());
 		var runnerReport = runner.runAll(fixtureRoot);
 		Expect.intEq(runnerReport.validationIssues.length, 0, "GoalRunner report has zero validation issues");
-		Expect.intEq(runnerReport.overall.failCount, 0, "GoalRunner had zero failing journey or action checks");
+		Expect.intEq(runnerReport.overall.failCount, 0, f"GoalRunner had failing checks:\n{runnerReport.formatText()}");
 		Expect.strEq(FileSystem.readText(runtimeDir + "/progress"), beforeProgressFile, "GoalRunner across all 7 journeys never modified runtime files");
 		for gRollup in runnerReport.goals {
 			for jRollup in gRollup.children {
@@ -741,14 +780,14 @@ int main() {
 			.maxExceptions(0)
 			.maxWatchdogTrips(0))
 			.watchdog(() => wdProbe.tripCount())
-			.state("SyncedIdle", () => status.currentStateName() == "synced" && !status.isHeldVisible() && !status.isSettingsOpen() && !status.isConflictDetailOpen() && !status.isSyncSpinnerVisible() && !status.isSyncSpinnerRunning())
-			.state("SyncingActive", () => status.currentStateName() == "syncing" && !status.isHeldVisible() && !status.isSettingsOpen() && !status.isConflictDetailOpen() && status.isSyncSpinnerVisible() && status.isSyncSpinnerRunning() && status.isProgressCardVisible())
-			.state("Paused", () => status.currentStateName() == "paused" && status.isPaused() && status.pauseButton().title() == "Resume" && !status.isHeldVisible() && !status.isSettingsOpen() && !status.isConflictDetailOpen() && !status.isSyncSpinnerVisible() && !status.isSyncSpinnerRunning())
-			.state("HeldDeletionsReview", () => status.isHeldVisible() && !status.isHeldFiltered() && !status.isConflictDetailOpen() && !status.isSettingsOpen() && !status.isSyncSpinnerVisible() && status.heldTotalCount() > 0)
-			.state("HeldDeletionsFiltered", () => status.isHeldVisible() && status.isHeldFiltered() && !status.isConflictDetailOpen() && !status.isSettingsOpen() && !status.isSyncSpinnerVisible())
-			.state("ConflictDetail", () => status.isHeldVisible() && status.isConflictDetailOpen() && !status.selectedHeldPath().isEmpty() && !status.isSettingsOpen() && !status.isSyncSpinnerVisible())
-			.state("SettingsOpen", () => status.isSettingsOpen() && !status.isConflictDetailOpen() && !status.isSyncSpinnerVisible())
-			.state("OfflineError", () => (status.currentStateName() == "offline" || status.currentStateName() == "stopped" || status.isRecoveryVisible()) && !status.isHeldVisible() && !status.isSettingsOpen() && !status.isConflictDetailOpen() && !status.isSyncSpinnerVisible() && !status.isSyncSpinnerRunning())
+			.state("SyncedIdle", () => status.currentStateName() == "synced" && !status.held().model().visible && !status.isSettingsOpen() && !status.isConflictDetailOpen() && !status.header().isSpinnerVisible() && !status.header().isSpinnerRunning())
+			.state("SyncingActive", () => status.currentStateName() == "syncing" && !status.held().model().visible && !status.isSettingsOpen() && !status.isConflictDetailOpen() && status.header().isSpinnerVisible() && status.header().isSpinnerRunning() && status.isProgressCardVisible())
+			.state("Paused", () => status.currentStateName() == "paused" && status.isPaused() && status.footer().pauseButton().title() == "Resume" && !status.held().model().visible && !status.isSettingsOpen() && !status.isConflictDetailOpen() && !status.header().isSpinnerVisible() && !status.header().isSpinnerRunning())
+			.state("HeldDeletionsReview", () => status.held().model().visible && !status.held().model().isFiltered() && !status.isConflictDetailOpen() && !status.isSettingsOpen() && !status.header().isSpinnerVisible() && status.held().model().totalCount() > 0)
+			.state("HeldDeletionsFiltered", () => status.held().model().visible && status.held().model().isFiltered() && !status.isConflictDetailOpen() && !status.isSettingsOpen() && !status.header().isSpinnerVisible())
+			.state("ConflictDetail", () => status.held().model().visible && status.isConflictDetailOpen() && !status.held().model().selectedPath.isEmpty() && !status.isSettingsOpen() && !status.header().isSpinnerVisible())
+			.state("SettingsOpen", () => status.isSettingsOpen() && !status.isConflictDetailOpen() && !status.header().isSpinnerVisible())
+			.state("OfflineError", () => (status.currentStateName() == "offline" || status.currentStateName() == "stopped" || status.isRecoveryVisible()) && !status.held().model().visible && !status.isSettingsOpen() && !status.isConflictDetailOpen() && !status.header().isSpinnerVisible() && !status.header().isSpinnerRunning())
 			.initialState("SyncedIdle")
 
 		// Sync <-> Pause <-> Resume edges
@@ -796,10 +835,10 @@ int main() {
 		// Global invariants checked after EVERY step
 			.invariant("zero_watchdog_trips", () => wdProbe.tripCount() == 0)
 			.invariant("window_stays_open", () => status.window().isOpen())
-			.invariant("sync_spinner_iff_syncing", () => status.isSyncSpinnerVisible() == (status.currentStateName() == "syncing" && !status.isHeldVisible()) && status.isSyncSpinnerRunning() == status.isSyncSpinnerVisible())
-			.invariant("held_counts_consistent", () => status.heldLocalCount() + status.heldRemoteCount() == status.heldTotalCount() && status.heldFilteredCount() <= status.heldTotalCount() && status.heldFilteredCount() >= 0 && (!status.isHeldVisible() || status.heldViewportRowCount() <= status.heldFilteredCount()))
-			.invariant("held_selection_consistent", () => status.isHeldSelectionConsistent())
-			.invariant("held_craft_layout_gutter_and_clipping", () => !status.isHeldVisible() || (status.heldScrollGutterPx() >= 16.0 && !status.heldAnyCurrentClipped() && (status.heldViewportRowCount() == 0 || status.heldMinCurrentSizeClearancePx() >= 18.0)))
+			.invariant("sync_spinner_iff_syncing", () => status.header().isSpinnerVisible() == (status.currentStateName() == "syncing" && !status.held().model().visible) && status.header().isSpinnerRunning() == status.header().isSpinnerVisible())
+			.invariant("held_counts_consistent", () => status.held().model().localCount + status.held().model().remoteCount == status.held().model().totalCount() && status.held().model().filteredCount() <= status.held().model().totalCount() && status.held().model().filteredCount() >= 0 && (!status.held().model().visible || status.held().viewportRowCount() <= status.held().model().filteredCount()))
+			.invariant("held_selection_consistent", () => status.held().model().isSelectionConsistent(status.isConflictDetailOpen(), status.isSettingsOpen()))
+			.invariant("held_craft_layout_gutter_and_clipping", () => !status.held().model().visible || (status.held().scrollGutterPx() >= 16.0 && !status.held().anyCurrentClipped() && (status.held().viewportRowCount() == 0 || status.held().minCurrentSizeClearancePx() >= 18.0)))
 			.invariant("popovers_mutually_exclusive", () => !(status.isSettingsOpen() && status.isConflictDetailOpen()))
 
 		// Realistic User Journeys (5x audit cycle to verify zero RSS leak!)
@@ -819,10 +858,10 @@ int main() {
 
 		// 2. Also verify 0.0 px filter action-bar Y stability, UIMonkeyRunner.benchmarkResizeSweep (60 steps), and AskDialog live!
 		drv.openHeldReview();
-		double yBeforeFilter = status.heldActionBarY();
-		double keptYBefore = status.keptSectionY();
+		double yBeforeFilter = status.held().actionBarY();
+		double keptYBefore = status.kept().sectionY();
 		drv.searchHeld();
-		if (Math.absDouble(status.heldActionBarY() - yBeforeFilter) > 0.5 || Math.absDouble(status.keptSectionY() - keptYBefore) > 0.5) {
+		if (Math.absDouble(status.held().actionBarY() - yBeforeFilter) > 0.5 || Math.absDouble(status.kept().sectionY() - keptYBefore) > 0.5) {
 			throw "Filtering Held Deletions shifted action bar or Kept section Y position";
 		}
 		drv.clearHeldFilter();
@@ -862,16 +901,16 @@ int main() {
 		if (status.authStatusMessage().isEmpty()) { throw "StatusWindow OAuth banner missing status message"; }
 		status.cancelInteractiveSignIn();
 		if (status.isAuthInProgress() || !status.authUrl().isEmpty()) { throw "StatusWindow.cancelInteractiveSignIn did not clear auth state"; }
-		if (status.shouldApplyRefreshGeneration(0ULL)) { throw "Generation 0 must never be accepted"; }
+		if (status.worker().shouldApplyRefreshGeneration(0ULL)) { throw "Generation 0 must never be accepted"; }
 		if (status.contextScopePendingCount() > 1) { throw f"Unexpected leaked context menu scope entries: {status.contextScopePendingCount()}"; }
 		var liveScope = CallbackScope();
 		var liveStatus = StatusWindow(runtimeDir, mountDir, liveScope, true, false);
 		try {
 			liveStatus.triggerImmediateRefresh();
-			unsigned long long gen1 = liveStatus.latestRefreshGeneration();
+			unsigned long long gen1 = liveStatus.worker().latestRefreshGeneration();
 			liveStatus.triggerImmediateRefresh();
-			unsigned long long gen2 = liveStatus.latestRefreshGeneration();
-			if (gen1 == 0ULL || gen2 <= gen1 || liveStatus.shouldApplyRefreshGeneration(gen1) || !liveStatus.shouldApplyRefreshGeneration(gen2)) {
+			unsigned long long gen2 = liveStatus.worker().latestRefreshGeneration();
+			if (gen1 == 0ULL || gen2 <= gen1 || liveStatus.worker().shouldApplyRefreshGeneration(gen1) || !liveStatus.worker().shouldApplyRefreshGeneration(gen2)) {
 				throw f"Refresh generations must be strictly monotonic and reject stale tokens (gen1={gen1}, gen2={gen2})";
 			}
 		} finally {

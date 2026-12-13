@@ -1,0 +1,303 @@
+//! Kept-on-This-Computer section: heading, count/stale pills, interactive
+//! "Pin Folder…" action button, compact single-line toggle at tight held
+//! heights, empty state, and pooled kept-folder rows with native scroll thumb.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Native;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.ILabel;
+import Library.UI.Native.IPanel;
+import Library.UI.Native.IScrollView;
+
+import ../ui/Theme.btrc;
+import ./Progress.btrc;
+import ./StatusWidgets.btrc;
+
+class StatusKeptSection {
+	private ILabel _heading;
+	private StatusPill _countPill;
+	private StatusPill _stalePill;
+	private ActionButton _pinBtn;
+	private ActionButton _collapseBtn;
+	private BorderedCard _toggleCard;
+	private ILabel _toggleLabel;
+	private ILabel _toggleHint;
+	private IButton _toggleButton;
+	private BorderedCard _card;
+	private ILabel _emptyLabel;
+	private ILabel _emptySub;
+	private IScrollView _scroll;
+	private IContainer _rowsContainer;
+	private IPanel _scrollTrack;
+	private IPanel _scrollThumb;
+	private Vector<KeptRowView> _rows = [];
+	private int _pinCount = 0;
+	private double _viewportH = 0.0;
+	private double _contentH = 0.0;
+	private KeptSectionMode _mode = KEPT_MODE_LIVE;
+	private bool _collapsed = false;
+	private bool _userExpanded = false;
+	private bool _toggleHovered = false;
+	private double _sectionY = 0.0;
+	private double _cachedHeadingW = -1.0;
+	private double _cachedToggleHintW = -1.0;
+
+	public StatusKeptSection(IPanel root) {
+		string mod = DrivePlatform.primaryKeyLabel();
+		self._heading = GUI.createLabel("Kept on This Computer");
+		self._heading.setFont(13.0, true);
+		self._countPill = StatusPill("0", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), 11.0, 9.0);
+		self._stalePill = StatusPill("Last known \u00b7 Not syncing", StudioColors.redPillBorder(), StudioColors.redPillBg(), 11.0, 9.0);
+		self._stalePill.setVisible(false);
+		self._pinBtn = ActionButton("Pin Folder\u2026", f"Choose a folder inside Google Drive to keep downloaded offline ({mod}+Shift+P)", ACTION_BUTTON_SECONDARY, 11.5, 84.0, 8.0);
+		self._collapseBtn = ActionButton("Hide", "Collapse kept folders to show more held deletions", ACTION_BUTTON_SECONDARY, 11.5, 50.0, 8.0);
+		self._collapseBtn.setVisible(false);
+
+		self._toggleCard = BorderedCard(StudioColors.cardBorder(), StudioColors.card(), 6.0);
+		self._toggleLabel = GUI.createLabel("\u25b8 Kept on This Computer (0)");
+		self._toggleLabel.setFont(12.5, true);
+		self._toggleHint = GUI.createLabel("Show");
+		self._toggleHint.setFont(11.5, false);
+		self._toggleHint.setSecondary(true);
+		self._toggleButton = GUI.createButton("Kept on This Computer");
+		self._toggleButton.setBordered(false);
+		self._toggleButton.setTransparent(true);
+		self._toggleButton.setToolTip("Show kept folders on this computer");
+		self._toggleButton.setCursor(VIEW_CURSOR_POINTER);
+		self._toggleCard.inner().attach(self._toggleLabel);
+		self._toggleCard.inner().attach(self._toggleHint);
+		self._toggleCard.inner().attach(self._toggleButton);
+		self._toggleCard.setVisible(false);
+
+		self._card = BorderedCard(StudioColors.cardBorder(), StudioColors.card(), 8.0);
+		self._emptyLabel = GUI.createLabel("No folders kept offline yet");
+		self._emptyLabel.setFont(13.0, true);
+		self._emptySub = GUI.createLabel("Click Pin Folder\u2026 or pin any folder from your file manager to keep a full local copy on this computer.");
+		self._emptySub.setFont(12.0, false);
+		self._emptySub.setSecondary(true);
+		self._emptySub.setWrapping(true);
+		self._scroll = GUI.createScrollView();
+		self._rowsContainer = GUI.createContainer();
+		self._scroll.attach(self._rowsContainer);
+		self._scrollTrack = GUI.createPanel(StudioColors.scrollTrack(), 3.0);
+		self._scrollThumb = GUI.createPanel(StudioColors.scrollThumb(), 3.0);
+		self._scrollTrack.attach(self._scrollThumb);
+		self._scrollTrack.setVisible(false);
+		self._card.inner().attach(self._emptyLabel);
+		self._card.inner().attach(self._emptySub);
+		self._card.inner().attach(self._scroll);
+		self._card.inner().attach(self._scrollTrack);
+
+		root.attach(self._heading);
+		root.attach(self._countPill.view());
+		root.attach(self._stalePill.view());
+		root.attach(self._pinBtn.view());
+		root.attach(self._collapseBtn.view());
+		root.attach(self._toggleCard.outer());
+		root.attach(self._card.outer());
+	}
+
+	public void bindEvents(IStatusUiHost owner, CallbackScope actions) {
+		self._pinBtn.bindHover(actions);
+		self._collapseBtn.bindHover(actions);
+		self._toggleButton.onPointer(KeptToggleHover(owner), actions);
+		self._pinBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_PIN_FOLDER), actions);
+		self._collapseBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_KEPT), actions);
+		self._toggleButton.onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_KEPT), actions);
+		self._scroll.onOffsetChanged(KeptScrollObserver(owner), actions);
+	}
+
+	public IButton pinButton() { return self._pinBtn.button(); }
+
+	public IButton toggleButton() { return self._toggleButton; }
+
+	public int pinCount() { return self._pinCount; }
+
+	public double sectionY() { return self._sectionY; }
+
+	public bool isCollapsed() { return self._collapsed; }
+
+	public bool isUserExpanded() { return self._userExpanded; }
+
+	public void setUserExpanded(bool expanded) { self._userExpanded = expanded; }
+
+	public Vector<string> displayedPaths() {
+		Vector<string> out = [];
+		int count = self._pinCount;
+		if (count > self._rows.length) { count = self._rows.length; }
+		for (int i = 0; i < count; i++) { out.push(self._rows.get(i).pinPath()); }
+		return out;
+	}
+
+	public void setToggleHovered(bool hovered) {
+		if (self._toggleHovered == hovered) { return; }
+		self._toggleHovered = hovered;
+		self._toggleCard.setColors(StudioColors.cardBorder(), hovered ? StudioColors.rowHover() : StudioColors.card());
+	}
+
+	public void apply(DriveProgress progress, IStatusUiHost owner) {
+		string state = progress.state();
+		if (!progress.running || progress.signInRefused) { self._mode = KEPT_MODE_STALE; }
+		else if (state == "paused") { self._mode = KEPT_MODE_PAUSED; }
+		else { self._mode = KEPT_MODE_LIVE; }
+
+		bool mutedKept = self._mode != KEPT_MODE_LIVE;
+		self._card.setColors(mutedKept ? StudioColors.cardBorderDimmed() : StudioColors.cardBorder(), mutedKept ? StudioColors.cardDimmed() : StudioColors.card());
+		self._countPill.setBadge(f"{progress.pins.length}", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), true);
+		self._toggleLabel.setText(f"\u25b8 Kept on This Computer ({DriveCount.words(progress.pins.length)})");
+		self._pinBtn.setEnabled(progress.running && !progress.signInRefused);
+		if (self._mode == KEPT_MODE_STALE) {
+			self._stalePill.setBadge("Last known \u00b7 Not syncing", StudioColors.redPillBorder(), StudioColors.redPillBg());
+		} else if (self._mode == KEPT_MODE_PAUSED) {
+			self._stalePill.setBadge("Paused", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), true);
+		}
+		self.reconcileRows(progress.orderedPins(), owner, progress.current);
+		bool hasPins = progress.pins.length > 0;
+		self._emptyLabel.setVisible(!hasPins);
+		self._emptySub.setVisible(!hasPins);
+		self._scroll.setVisible(hasPins);
+	}
+
+	private void reconcileRows(Vector<DrivePin> pins, IStatusUiHost owner, string currentPath) {
+		self._pinCount = pins.length;
+		while (self._rows.length < pins.length) {
+			var row = KeptRowView(owner);
+			self._rowsContainer.attach(row.view());
+			row.bindEvents();
+			self._rows.push(row);
+		}
+		for (int index = 0; index < pins.length; index++) {
+			KeptRowView row = self._rows.get(index);
+			row.setVisible(true);
+			row.update(pins.get(index), self._mode, currentPath, index > 0);
+		}
+		for (int index = pins.length; index < self._rows.length; index++) {
+			self._rows.get(index).setVisible(false);
+		}
+		while (self._rows.length > pins.length && self._rows.length > 16) {
+			int last = self._rows.length - 1;
+			KeptRowView removed = self._rows.get(last);
+			self._rows.remove(last);
+			self._rowsContainer.detach(removed.view());
+			removed.closeDetached();
+		}
+		self._contentH = (double)pins.length * 52.0;
+	}
+
+	public bool prepareCollapse(bool compactHeld) {
+		if (!compactHeld) { self._userExpanded = false; }
+		self._collapsed = compactHeld && !self._userExpanded;
+		return self._collapsed;
+	}
+
+	public double arrange(double pad, double y, double width, double contentW, double footY, double footGapAbove, double maxKeptInnerH, bool compact, bool compactHeld) {
+		self._sectionY = y;
+		if (self._collapsed) {
+			self._heading.setVisible(false);
+			self._countPill.setVisible(false);
+			self._stalePill.setVisible(false);
+			self._pinBtn.setVisible(false);
+			self._collapseBtn.setVisible(false);
+			self._card.setVisible(false);
+			self._toggleCard.setVisible(true);
+			self._toggleCard.arrange(pad, y, contentW, 26.0);
+			double tInnerW = Math.maxDouble(120.0, contentW - 2.0);
+			if (self._cachedToggleHintW < 0.0) { self._cachedToggleHintW = Math.ceilDouble(self._toggleHint.fittingWidth()); }
+			double hintW = self._cachedToggleHintW;
+			self._toggleHint.arrange(tInnerW - 12.0 - hintW, 4.0, hintW, 16.0);
+			self._toggleLabel.arrange(12.0, 4.0, Math.maxDouble(80.0, tInnerW - 24.0 - hintW - 8.0), 16.0);
+			self._toggleButton.arrange(0.0, 0.0, tInnerW, 24.0);
+			return y + 26.0;
+		}
+		self._toggleCard.setVisible(false);
+		self._heading.setVisible(true);
+		self._countPill.setVisible(true);
+		self._card.setVisible(true);
+		bool showKeptPill = self._mode != KEPT_MODE_LIVE;
+		bool showCollapse = compactHeld && self._userExpanded;
+		bool showPinBtn = !showCollapse && !showKeptPill;
+		self._stalePill.setVisible(showKeptPill && !showCollapse);
+		self._collapseBtn.setVisible(showCollapse);
+		self._pinBtn.setVisible(showPinBtn);
+
+		if (self._cachedHeadingW < 0.0) { self._cachedHeadingW = Math.ceilDouble(self._heading.fittingWidth()); }
+		double keptHeadW = self._cachedHeadingW;
+		self._heading.arrange(pad, y + 2.0, keptHeadW, 18.0);
+		double countPillW = self._countPill.fittingWidth(7.0, 26.0);
+		self._countPill.arrange(pad + keptHeadW + 8.0, y + 1.0, countPillW, 20.0);
+		if (showCollapse) {
+			double colW = self._collapseBtn.fittingWidth();
+			self._collapseBtn.arrange(width - pad - colW, y, colW, 22.0);
+		} else if (showKeptPill) {
+			double staleMin = self._mode == KEPT_MODE_PAUSED ? 62.0 : 120.0;
+			double staleW = self._stalePill.fittingWidth(9.0, staleMin);
+			self._stalePill.arrange(width - pad - staleW, y + 1.0, staleW, 20.0);
+		} else {
+			double pinW = self._pinBtn.fittingWidth();
+			self._pinBtn.arrange(width - pad - pinW, y, pinW, 22.0);
+		}
+		y += 22.0 + (compact ? 6.0 : 8.0);
+
+		int pinCount = self._pinCount;
+		double availKeptH = Math.maxDouble(54.0, footY - footGapAbove - y);
+		double keptInnerH = Math.minDouble(maxKeptInnerH, Math.maxDouble(52.0, availKeptH - 2.0));
+		if (pinCount > 0) {
+			int fitKept = (int)Math.floorDouble(keptInnerH / 52.0);
+			if (fitKept < 1) { fitKept = 1; }
+			if (fitKept > pinCount) { fitKept = pinCount; }
+			keptInnerH = (double)fitKept * 52.0;
+		} else {
+			keptInnerH = Math.minDouble(Math.maxDouble(74.0, availKeptH - 2.0), 104.0);
+		}
+		self._viewportH = keptInnerH;
+		self._card.arrange(pad, y, contentW, keptInnerH + 2.0);
+		double keptInnerW = Math.maxDouble(120.0, contentW - 2.0);
+
+		if (pinCount == 0) {
+			double subW = Math.maxDouble(80.0, keptInnerW - 28.0);
+			double subH = PathFormat.measureWrappedHeight(self._emptySub, subW, 16.0);
+			double blockH = 18.0 + 5.0 + subH;
+			double topY = Math.floorDouble((keptInnerH - blockH) / 2.0);
+			self._emptyLabel.arrange(14.0, topY, subW, 18.0);
+			self._emptySub.arrange(14.0, topY + 23.0, subW, subH);
+			self._scrollTrack.setVisible(false);
+		} else {
+			bool keptOverflows = self._contentH > self._viewportH + 0.5;
+			double rowW = keptOverflows ? Math.maxDouble(120.0, keptInnerW - 14.0) : keptInnerW;
+			self._scroll.arrange(0.0, 0.0, keptInnerW, self._viewportH);
+			double contentH = Math.maxDouble(self._viewportH, self._contentH);
+			self._scroll.setContentSize(keptInnerW, contentH);
+			self._rowsContainer.arrange(0.0, 0.0, keptInnerW, contentH);
+			for (int index = 0; index < pinCount && index < self._rows.length; index++) {
+				self._rows.get(index).arrange((double)index * 52.0, rowW);
+			}
+			self._scrollTrack.setVisible(keptOverflows);
+			if (keptOverflows) {
+				self._scrollTrack.arrange(keptInnerW - 9.0, 2.0, 6.0, Math.maxDouble(16.0, self._viewportH - 4.0));
+				self.updateScrollThumb();
+			}
+		}
+		return y + keptInnerH + 2.0;
+	}
+
+	public void updateScrollThumb() {
+		if (self._contentH <= self._viewportH + 0.5) { return; }
+		double trackH = Math.maxDouble(16.0, self._viewportH - 4.0);
+		double ratio = self._viewportH / self._contentH;
+		double thumbH = Math.maxDouble(22.0, Math.floorDouble(trackH * ratio));
+		double maxOffset = Math.maxDouble(1.0, self._contentH - self._viewportH);
+		double progress = Math.maxDouble(0.0, Math.minDouble(1.0, self._scroll.scrollOffset() / maxOffset));
+		double thumbY = Math.floorDouble((trackH - thumbH) * progress);
+		self._scrollThumb.arrange(0.0, thumbY, 6.0, thumbH);
+	}
+
+	public void close(bool windowOpen) {
+		for row in self._rows {
+			if (windowOpen) { row.setVisible(false); }
+			row.scope().cancel();
+		}
+	}
+}
