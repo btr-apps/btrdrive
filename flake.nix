@@ -2,8 +2,8 @@
   description = "btrdrive: Google Drive at a mount point, every file in place, downloaded when opened";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    btrc = { url = "github:btr-apps/btrc"; inputs.nixpkgs.follows = "nixpkgs"; };
+    btrc.url = "github:btr-apps/btrc";
+    nixpkgs.follows = "btrc/nixpkgs";
   };
 
   outputs = { self, nixpkgs, btrc }@inputs:
@@ -34,8 +34,16 @@
         profile-sync = import ./tests/profile { inherit inputs system; };  # a measurement: where a sync's processor time goes
       });
 
-      devShells = each (system: {
-        default = (pkgsFor system).mkShell { packages = [ btrc.packages.${system}.btrcpy (pkgsFor system).pkg-config ]; };
+      devShells = nixpkgs.lib.genAttrs (systems ++ [ "aarch64-darwin" ]) (system: {
+        default = (pkgsFor system).mkShell {
+          packages = [
+            btrc.packages.${system}.btrc-build-shell
+            btrc.packages.${system}.btrc-format-shell
+            btrc.packages.${system}.btrcpy
+            btrc.packages.${system}.btrc-native-plan
+            (pkgsFor system).pkg-config
+          ];
+        };
       });
     };
 }

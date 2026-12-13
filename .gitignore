@@ -1,4 +1,5 @@
 tests/testkit
+tests/btrc.lock
 **/.btrc-cache/
 result
 result-*

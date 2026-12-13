@@ -51,10 +51,10 @@ Credentials are stored with mode `0600` in `~/.config/btrdrive`. On hosts with a
 ## Build and test
 
 ```sh
-btrc-build unit   # unit-* flake checks
-btrc-build vm     # NixOS VM scenarios (needs KVM)
-btrc-build qa     # status window QA suite
-btrc-build lint   # nix flake check --no-build
+btrc-build task unit   # unit-* flake checks
+btrc-build task vm     # NixOS VM scenarios (needs KVM)
+btrc-build task qa     # status window QA suite
+btrc-build task lint   # nix flake check --no-build
 ```
 
 All tests run against the in-memory `btrdrive-fake`, never against the live Google Drive. The mount, engine, and NixOS module target `x86_64-linux` and `aarch64-linux`; the status window and the store primitives also build on macOS.

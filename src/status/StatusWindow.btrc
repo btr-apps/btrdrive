@@ -918,6 +918,585 @@ class KeptRowView {
 	}
 }
 
+// Semantic status header: status indicator/spinner, headline, status pill, Settings button, and subtitle.
+class StatusHeaderView {
+	private IPanel _statusDot;
+	private IProgressIndicator _syncSpinner;
+	private ILabel _headline;
+	private StatusPill _statusPill;
+	private ActionButton _settingsButton;
+	private ILabel _detail;
+	private double _settingsAnchorX = 0.0;
+	private double _settingsAnchorY = 0.0;
+	private string _cachedDetailText = "";
+	private double _cachedDetailW = -1.0;
+	private double _cachedDetailH = 18.0;
+
+	public StatusHeaderView() {
+		string mod = DrivePlatform.primaryKeyLabel();
+		self._statusDot = GUI.createPanel(StudioColors.green(), 5.0);
+		self._syncSpinner = GUI.createProgressIndicator();
+		self._syncSpinner.setColor(StudioColors.blue());
+		self._syncSpinner.setVisible(false);
+		self._headline = GUI.createLabel("Up to date");
+		self._headline.setFont(18.0, true);
+		self._statusPill = StatusPill("Synced", StudioColors.greenPillBorder(), StudioColors.greenPillBg(), 11.0, 10.0);
+		self._settingsButton = ActionButton.forSymbol(SYMBOL_GEAR, f"Google Drive Settings ({mod}+,)", "Settings");
+		self._detail = GUI.createLabel("");
+		self._detail.setFont(13.0, false);
+		self._detail.setSecondary(true);
+		self._detail.setWrapping(true);
+	}
+
+	public void attachTo(IPanel root) {
+		root.attach(self._statusDot);
+		root.attach(self._syncSpinner);
+		root.attach(self._headline);
+		root.attach(self._statusPill.view());
+		root.attach(self._settingsButton.view());
+		root.attach(self._detail);
+	}
+
+	public void bindEvents(StatusWindow owner, CallbackScope actions) {
+		self._settingsButton.bindHover(actions);
+		self._settingsButton.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_SETTINGS), actions);
+	}
+
+	public IButton settingsButton() { return self._settingsButton.button(); }
+
+	public double settingsAnchorX() { return self._settingsAnchorX; }
+
+	public double settingsAnchorY() { return self._settingsAnchorY; }
+
+	public bool isSpinnerVisible() { return self._syncSpinner.isVisible(); }
+
+	public bool isSpinnerRunning() { return self._syncSpinner.isRunning(); }
+
+	public void stopSpinner() { self._syncSpinner.setRunning(false); }
+
+	public double measureDetailHeight(double contentW) { return PathFormat.measureWrappedHeight(self._detail, contentW, 18.0); }
+
+	public void apply(DriveProgress progress, int heldCount) {
+		string state = progress.state();
+		int totalPins = progress.pins.length;
+		int offlinePins = 0;
+		for pin in progress.pins {
+			if (!pin.here) { offlinePins++; }
+		}
+		int onlinePins = totalPins - offlinePins;
+
+		string headline = progress.headline();
+		bool spinning = state == "syncing";
+		self._syncSpinner.setVisible(spinning);
+		self._syncSpinner.setRunning(spinning);
+		self._statusDot.setVisible(!spinning);
+
+		if (state == "synced") {
+			if (offlinePins > 0) {
+				headline = onlinePins > 0 ? "Partially Synced" : (offlinePins == 1 ? "Volume Offline" : "Volumes Offline");
+				self._statusDot.setFill(StudioColors.amber());
+				self._statusPill.setBadge(f"{DriveCount.words(offlinePins)} offline", StudioColors.amberPillBorder(), StudioColors.amberPillBg());
+			} else {
+				self._statusDot.setFill(StudioColors.green());
+				self._statusPill.setBadge("Synced", StudioColors.greenPillBorder(), StudioColors.greenPillBg());
+			}
+		} else if (state == "syncing") {
+			self._statusDot.setFill(StudioColors.blue());
+			string pill = progress.starting ? "Starting" : "Syncing";
+			self._statusPill.setBadge(pill, StudioColors.bluePillBorder(), StudioColors.bluePillBg());
+		} else if (state == "paused") {
+			self._statusDot.setFill(StudioColors.muted());
+			self._statusPill.setBadge("Paused", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), true);
+		} else if (state == "offline") {
+			self._statusDot.setFill(StudioColors.muted());
+			self._statusPill.setBadge("Offline", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), true);
+		} else if (state == "stopped") {
+			self._statusDot.setFill(StudioColors.red());
+			self._statusPill.setBadge("Stopped", StudioColors.redPillBorder(), StudioColors.redPillBg());
+		} else if (progress.signInRefused) {
+			self._statusDot.setFill(StudioColors.red());
+			self._statusPill.setBadge("Action needed", StudioColors.redPillBorder(), StudioColors.redPillBg());
+		} else {
+			self._statusDot.setFill(StudioColors.amber());
+			if (progress.held) {
+				string badge = heldCount > 0 ? f"{DriveCount.words(heldCount)} held" : "Review needed";
+				self._statusPill.setBadge(badge, StudioColors.amberPillBorder(), StudioColors.amberPillBg());
+			} else if (progress.diskFull) {
+				self._statusPill.setBadge("Disk full", StudioColors.amberPillBorder(), StudioColors.amberPillBg());
+			} else if (progress.driveFull) {
+				self._statusPill.setBadge("Drive full", StudioColors.amberPillBorder(), StudioColors.amberPillBg());
+			} else {
+				self._statusPill.setBadge("Volume offline", StudioColors.amberPillBorder(), StudioColors.amberPillBg());
+			}
+		}
+		self._headline.setText(headline);
+
+		// Truthful subtitle copy: never claim "Everything is up to date" when any volume is offline,
+		// and cleanly separate cause (subtitle) from recovery action (banner) on sign-in refused.
+		string detail = progress.detail();
+		if (state == "synced") {
+			if (totalPins == 0) {
+				if (progress.cacheLimit > 0LL) { detail = f"Files stream on demand when opened and free up space beyond {DriveSize.words(progress.cacheLimit)}."; }
+				else { detail = "Files stream on demand when opened."; }
+			} else if (offlinePins > 0) {
+				if (onlinePins > 0) {
+					detail = f"{DriveCount.words(onlinePins)} of {DriveCount.words(totalPins)} kept folders are up to date. {DriveCount.words(offlinePins)} {offlinePins == 1 ? "volume is" : "volumes are"} offline.";
+				} else {
+					detail = offlinePins == 1 ? "Your kept folder lives on an offline volume. Reconnect it to resume syncing." : f"All {DriveCount.words(offlinePins)} kept folders live on offline volumes. Reconnect them to resume syncing.";
+				}
+			} else {
+				detail = "Everything in your kept folders is up to date on this computer.";
+			}
+		} else if (progress.signInRefused) {
+			detail = "Google Drive rejected your saved sign-in. Local files remain readable.";
+		} else if (state == "paused" && !detail.isEmpty()) {
+			detail = f"Downloads paused \u00b7 {detail}";
+		}
+		self._detail.setText(detail);
+	}
+
+	public double arrange(double pad, double y, double width, double contentW, bool compact, bool compactHeld) {
+		double gearW = 26.0;
+		self._settingsAnchorX = width - pad - gearW;
+		self._settingsAnchorY = y;
+		self._settingsButton.arrange(self._settingsAnchorX, y, gearW, 26.0);
+		double pillW = self._statusPill.fittingWidth(10.0, 62.0);
+		self._statusPill.arrange(self._settingsAnchorX - 8.0 - pillW, y + 2.0, pillW, 22.0);
+
+		double headlineX = pad;
+		if (self._syncSpinner.isVisible()) {
+			self._syncSpinner.arrange(pad, y + 5.0, 16.0, 16.0);
+			headlineX = pad + 24.0;
+		} else {
+			self._statusDot.arrange(pad, y + 8.0, 10.0, 10.0);
+			headlineX = pad + 18.0;
+		}
+		self._headline.arrange(headlineX, y, Math.maxDouble(100.0, self._settingsAnchorX - 8.0 - pillW - 10.0 - headlineX), 24.0);
+		y += 24.0 + (compactHeld ? 3.0 : (compact ? 4.0 : 6.0));
+
+		string detailTxt = self._detail.text();
+		if (detailTxt != self._cachedDetailText || Math.absDouble(contentW - self._cachedDetailW) >= 16.0) {
+			self._cachedDetailText = detailTxt;
+			self._cachedDetailW = contentW;
+			self._cachedDetailH = PathFormat.measureWrappedHeight(self._detail, contentW, 18.0);
+		}
+		double detailH = self._cachedDetailH;
+		self._detail.arrange(pad, y, contentW, detailH);
+		return y + detailH;
+	}
+}
+
+// Dynamic syncing/paused progress bar card with active file readout.
+class StatusProgressCard {
+	private BorderedCard _card;
+	private IPanel _track;
+	private IPanel _fill;
+	private ILabel _pct;
+	private ILabel _currentFile;
+	private IButton _currentFileTip;
+
+	public StatusProgressCard() {
+		self._card = BorderedCard(StudioColors.cardBorder(), StudioColors.card(), 8.0);
+		self._track = GUI.createPanel(StudioColors.track(), 3.0);
+		self._fill = GUI.createPanel(StudioColors.blue(), 3.0);
+		self._track.attach(self._fill);
+		self._pct = GUI.createLabel("0%");
+		self._pct.setFont(12.0, true);
+		self._currentFile = GUI.createLabel("");
+		self._currentFile.setFont(12.0, false);
+		self._currentFile.setSecondary(true);
+		self._currentFileTip = GUI.createButton("");
+		self._currentFileTip.setBordered(false);
+		self._currentFileTip.setTransparent(true);
+		self._currentFileTip.setToolTip("Current file being transferred");
+		self._currentFileTip.setCursor(VIEW_CURSOR_DEFAULT);
+		self._card.inner().attach(self._track);
+		self._card.inner().attach(self._pct);
+		self._card.inner().attach(self._currentFile);
+		self._card.inner().attach(self._currentFileTip);
+		self._card.setVisible(false);
+	}
+
+	public IView view() { return self._card.outer(); }
+
+	public void setVisible(bool visible) { self._card.setVisible(visible); }
+
+	public void update(DriveProgress progress, bool paused, int percent, string currentPath) {
+		self._fill.setFill(paused ? StudioColors.pausedBar() : StudioColors.blue());
+		self._pct.setText(percent >= 0 ? f"{percent}%" : (paused ? "Paused" : "\u2026"));
+		self._pct.setSecondary(paused);
+		bool hasCurrent = !currentPath.isEmpty();
+		self._currentFile.setVisible(hasCurrent);
+		self._currentFileTip.setVisible(hasCurrent);
+		if (hasCurrent) {
+			string verb = paused ? "Paused" : (progress.files == 0 && progress.sending > 0 ? "Uploading" : "Downloading");
+			self._currentFile.setText(f"{verb}: {currentPath}");
+			self._currentFileTip.setToolTip(currentPath);
+		}
+	}
+
+	public double idealHeight(string currentPath) { return !currentPath.isEmpty() ? 64.0 : 42.0; }
+
+	public double arrange(double pad, double y, double contentW, int percent, string currentPath) {
+		bool hasCurrent = !currentPath.isEmpty();
+		double progH = hasCurrent ? 64.0 : 42.0;
+		self._card.arrange(pad, y, contentW, progH);
+		double innerW = Math.maxDouble(120.0, contentW - 2.0);
+		double pctW = 46.0;
+		double trackX = 12.0;
+		double trackW = Math.maxDouble(80.0, innerW - 24.0 - pctW - 8.0);
+		self._track.arrange(trackX, 17.0, trackW, 6.0);
+		double frac = percent >= 0 ? (double)percent / 100.0 : 0.25;
+		if (frac < 0.0) { frac = 0.0; }
+		if (frac > 1.0) { frac = 1.0; }
+		double fillW = frac > 0.0 ? Math.maxDouble(6.0, Math.floorDouble(trackW * frac)) : 0.0;
+		self._fill.arrange(0.0, 0.0, fillW, 6.0);
+		double pctTextW = Math.minDouble(pctW, Math.ceilDouble(self._pct.fittingWidth()));
+		self._pct.arrange(innerW - 12.0 - pctTextW, 12.0, pctTextW, 16.0);
+		if (hasCurrent) {
+			self._currentFile.arrange(12.0, 36.0, Math.maxDouble(80.0, innerW - 24.0), 16.0);
+			self._currentFileTip.arrange(12.0, 34.0, Math.maxDouble(80.0, innerW - 24.0), 20.0);
+		}
+		return progH;
+	}
+}
+
+// Dynamic recovery banner for Sign-in Required / Engine Stopped and interactive OAuth link strip.
+class StatusRecoveryBanner {
+	private BorderedCard _card;
+	private ILabel _text;
+	private ActionButton _button;
+	private IPanel _authUrlDivider;
+	private ILabel _authUrlLabel;
+	private ActionButton _authOpenUrlBtn;
+	private ActionButton _authCopyUrlBtn;
+
+	public StatusRecoveryBanner() {
+		self._card = BorderedCard(StudioColors.redBannerBorder(), StudioColors.redBannerBg(), 8.0);
+		self._text = GUI.createLabel("");
+		self._text.setFont(12.5, false);
+		self._text.setWrapping(true);
+		self._button = ActionButton("Sign In\u2026", "Sign in to Google Drive in your browser", ACTION_BUTTON_PRIMARY, 13.0, 92.0, 14.0);
+		self._authUrlDivider = GUI.createPanel(StudioColors.divider(), 0.0);
+		self._authUrlLabel = GUI.createLabel("");
+		self._authUrlLabel.setFont(11.0, false);
+		self._authUrlLabel.setSecondary(true);
+		self._authOpenUrlBtn = ActionButton("Open Link", "Open the Google sign-in page in your default browser", ACTION_BUTTON_SECONDARY, 11.5, 76.0, 10.0);
+		self._authCopyUrlBtn = ActionButton("Copy Link", "Copy the Google sign-in URL to your clipboard", ACTION_BUTTON_SECONDARY, 11.5, 76.0, 10.0);
+		self._authUrlDivider.setVisible(false);
+		self._authUrlLabel.setVisible(false);
+		self._authOpenUrlBtn.setVisible(false);
+		self._authCopyUrlBtn.setVisible(false);
+		self._card.inner().attach(self._text);
+		self._card.inner().attach(self._button.view());
+		self._card.inner().attach(self._authUrlDivider);
+		self._card.inner().attach(self._authUrlLabel);
+		self._card.inner().attach(self._authOpenUrlBtn.view());
+		self._card.inner().attach(self._authCopyUrlBtn.view());
+		self._card.setVisible(false);
+	}
+
+	public IView view() { return self._card.outer(); }
+
+	public IButton button() { return self._button.button(); }
+
+	public void setVisible(bool visible) { self._card.setVisible(visible); }
+
+	public void bindEvents(StatusWindow owner, CallbackScope actions) {
+		self._button.bindHover(actions);
+		self._authOpenUrlBtn.bindHover(actions);
+		self._authCopyUrlBtn.bindHover(actions);
+		self._button.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_SIGN_IN), actions);
+		self._authOpenUrlBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_OPEN_AUTH_URL), actions);
+		self._authCopyUrlBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_COPY_AUTH_URL), actions);
+	}
+
+	public void refresh(bool showRecovery, bool isSignIn, bool authInProgress, string authUrl, string authStatusMessage) {
+		bool showAuthStrip = isSignIn && !authUrl.isEmpty();
+		self._authUrlDivider.setVisible(showAuthStrip);
+		self._authUrlLabel.setVisible(showAuthStrip);
+		self._authOpenUrlBtn.setVisible(showAuthStrip);
+		self._authCopyUrlBtn.setVisible(showAuthStrip);
+		if (showAuthStrip) {
+			self._authUrlLabel.setText(authUrl);
+			self._authOpenUrlBtn.setToolTip(f"Open in browser: {authUrl}");
+			self._authCopyUrlBtn.setToolTip(f"Copy sign-in URL: {authUrl}");
+		}
+		if (showRecovery) {
+			if (isSignIn) {
+				if (!authStatusMessage.isEmpty()) {
+					self._text.setText(authStatusMessage);
+				} else {
+					self._text.setText("Sign in again in your browser to resume syncing.");
+				}
+				if (authInProgress) {
+					self._button.setTitle("Cancel Sign-In");
+					self._button.setToolTip("Cancel waiting for browser sign-in");
+					self._button.setStyle(ACTION_BUTTON_SECONDARY);
+				} else {
+					self._button.setTitle("Sign In\u2026");
+					self._button.setToolTip("Open your browser to sign in to Google Drive again");
+					self._button.setStyle(ACTION_BUTTON_PRIMARY);
+				}
+			} else {
+				self._text.setText("The background sync service is stopped. Start the service or reopen Google Drive, then check status.");
+				self._button.setTitle("Check Status");
+				self._button.setToolTip("Check sync engine status now");
+				self._button.setStyle(ACTION_BUTTON_SECONDARY);
+			}
+		}
+	}
+
+	public double idealHeight(double contentW, bool isSignIn, string authUrl) {
+		double btnW = self._button.fittingWidth();
+		double textW = Math.maxDouble(140.0, contentW - 26.0 - btnW - 12.0);
+		double textH = PathFormat.measureWrappedHeight(self._text, textW, 18.0);
+		double topRowH = Math.maxDouble(52.0, textH + 22.0);
+		bool showAuthStrip = isSignIn && !authUrl.isEmpty();
+		return showAuthStrip ? (topRowH + 1.0 + 38.0 + 2.0) : Math.maxDouble(54.0, textH + 24.0);
+	}
+
+	public double arrange(double pad, double y, double contentW, bool isSignIn, string authUrl) {
+		double btnW = self._button.fittingWidth();
+		double innerW = Math.maxDouble(120.0, contentW - 2.0);
+		double textW = Math.maxDouble(140.0, innerW - 24.0 - btnW - 12.0);
+		double textH = PathFormat.measureWrappedHeight(self._text, textW, 18.0);
+		bool showAuthStrip = isSignIn && !authUrl.isEmpty();
+		double topInnerH = Math.maxDouble(52.0, textH + 22.0);
+		double bannerH = showAuthStrip ? (topInnerH + 1.0 + 38.0 + 2.0) : Math.maxDouble(54.0, textH + 24.0);
+		self._card.arrange(pad, y, contentW, bannerH);
+		double headerAreaH = showAuthStrip ? topInnerH : (bannerH - 2.0);
+		self._text.arrange(12.0, Math.floorDouble((headerAreaH - textH) / 2.0), textW, textH);
+		self._button.arrange(innerW - 12.0 - btnW, Math.floorDouble((headerAreaH - 30.0) / 2.0), btnW, 30.0);
+		if (showAuthStrip) {
+			self._authUrlDivider.arrange(12.0, topInnerH, Math.maxDouble(40.0, innerW - 24.0), 1.0);
+			double stripY = topInnerH + 1.0;
+			double copyW = self._authCopyUrlBtn.fittingWidth();
+			double openW = self._authOpenUrlBtn.fittingWidth();
+			double copyX = innerW - 12.0 - copyW;
+			double openX = copyX - 6.0 - openW;
+			self._authCopyUrlBtn.arrange(copyX, stripY + 6.0, copyW, 26.0);
+			self._authOpenUrlBtn.arrange(openX, stripY + 6.0, openW, 26.0);
+			double urlW = Math.maxDouble(60.0, openX - 20.0);
+			self._authUrlLabel.arrange(12.0, stripY + 11.0, urlW, 16.0);
+		}
+		return bannerH;
+	}
+}
+
+// Anchored Drive Settings popover (stdlib Popover).
+class StatusSettingsPopover {
+	private Popover _popover;
+	private IContainer _content;
+	private ILabel _title;
+	private ILabel _mountInfo;
+	private ILabel _cacheInfo;
+	private ILabel _stateInfo;
+	private ActionButton _pauseBtn;
+	private ActionButton _refreshBtn;
+	private ActionButton _doneBtn;
+
+	public StatusSettingsPopover(string mount, CallbackScope actions) {
+		self._popover = Popover(actions, 324.0, 212.0);
+		self._popover.setStyle(StudioColors.card(), StudioColors.cardBorder(), 10.0);
+		self._popover.card().setDarkAppearance(true);
+		self._content = GUI.createContainer();
+		self._title = GUI.createLabel("Drive Settings");
+		self._title.setFont(14.0, true);
+		self._mountInfo = GUI.createLabel(f"Mount: {mount}");
+		self._mountInfo.setFont(12.0, false);
+		self._mountInfo.setSecondary(true);
+		self._cacheInfo = GUI.createLabel("Cloud cache: Unlimited");
+		self._cacheInfo.setFont(12.0, false);
+		self._cacheInfo.setSecondary(true);
+		self._stateInfo = GUI.createLabel("Status: Up to date");
+		self._stateInfo.setFont(12.0, false);
+		self._stateInfo.setSecondary(true);
+		self._pauseBtn = ActionButton("Pause Downloads", "Pause or resume kept-folder downloads", ACTION_BUTTON_SECONDARY, 12.0, 132.0, 12.0);
+		self._refreshBtn = ActionButton("Refresh Now", "Check Drive sync status immediately", ACTION_BUTTON_SECONDARY, 12.0, 96.0, 12.0);
+		self._doneBtn = ActionButton("Done", "Close settings (Esc)", ACTION_BUTTON_PRIMARY, 12.0, 68.0, 12.0);
+		self._content.attach(self._title);
+		self._content.attach(self._mountInfo);
+		self._content.attach(self._cacheInfo);
+		self._content.attach(self._stateInfo);
+		self._content.attach(self._pauseBtn.view());
+		self._content.attach(self._refreshBtn.view());
+		self._content.attach(self._doneBtn.view());
+		self._popover.setContent(self._content, 14.0);
+		self.layout();
+	}
+
+	private void layout() {
+		double innerW = 296.0;
+		self._title.arrange(0.0, 0.0, innerW, 20.0);
+		self._mountInfo.arrange(0.0, 28.0, innerW, 17.0);
+		self._cacheInfo.arrange(0.0, 50.0, innerW, 17.0);
+		self._stateInfo.arrange(0.0, 72.0, innerW, 17.0);
+		self._pauseBtn.arrange(0.0, 104.0, 144.0, 28.0);
+		self._refreshBtn.arrange(152.0, 104.0, 144.0, 28.0);
+		double doneW = self._doneBtn.fittingWidth();
+		self._doneBtn.arrange(innerW - doneW, 148.0, doneW, 28.0);
+	}
+
+	public Popover popover() { return self._popover; }
+
+	public IView overlay() { return self._popover.overlay(); }
+
+	public bool isVisible() { return self._popover.isVisible(); }
+
+	public void dismiss() { self._popover.dismiss(); }
+
+	public void setHostSize(double width, double height) { self._popover.setHostSize(width, height); }
+
+	public bool handleKey(AppKeyboardEvent event) { return self._popover.handleKey(event); }
+
+	public void bindEvents(StatusWindow owner, CallbackScope actions) {
+		self._pauseBtn.bindHover(actions);
+		self._refreshBtn.bindHover(actions);
+		self._doneBtn.bindHover(actions);
+		self._pauseBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_PAUSE), actions);
+		self._refreshBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_REFRESH), actions);
+		self._doneBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_DISMISS_SETTINGS), actions);
+		self._popover.onDismissed(SettingsPopoverDismissHandler(owner), actions);
+	}
+
+	public void refresh(string mount, DriveProgress progress, bool canPause) {
+		self._mountInfo.setText(f"Folder: {mount}");
+		string cacheText = progress.cacheLimit > 0LL ? f"Cloud cache limit: {DriveSize.words(progress.cacheLimit)}" : "Cloud cache: Unlimited";
+		self._cacheInfo.setText(cacheText);
+		self._stateInfo.setText(f"Engine: {progress.headline()} \u00b7 {DriveCount.words(progress.pins.length)} kept");
+		self._pauseBtn.setTitle(progress.paused ? "Resume Downloads" : "Pause Downloads");
+		self._pauseBtn.setEnabled(canPause);
+	}
+
+	public void showAt(double hostW, double hostH, double anchorX, double anchorY) {
+		self._popover.setHostSize(hostW, hostH);
+		self._popover.showAt(anchorX, anchorY, 28.0, 28.0, POPOVER_BOTTOM, 6.0);
+	}
+}
+
+// Anchored Conflict / Held Item Detail popover (stdlib Popover).
+class StatusConflictPopover {
+	private Popover _popover;
+	private IContainer _content;
+	private ILabel _title;
+	private StatusPill _originPill;
+	private StatusPill _statePill;
+	private ILabel _pathLabel;
+	private ILabel _prevLabel;
+	private ILabel _currLabel;
+	private ILabel _noteLabel;
+	private ActionButton _restoreBtn;
+	private ActionButton _approveBtn;
+	private ActionButton _dismissBtn;
+
+	public StatusConflictPopover(CallbackScope actions) {
+		self._popover = Popover(actions, 396.0, 232.0);
+		self._popover.setStyle(StudioColors.card(), StudioColors.cardBorder(), 10.0);
+		self._popover.card().setDarkAppearance(true);
+		self._content = GUI.createContainer();
+		self._title = GUI.createLabel("Conflict Detail");
+		self._title.setFont(14.0, true);
+		self._originPill = StatusPill("Here", StudioColors.bluePillBorder(), StudioColors.bluePillBg(), 10.5, 9.0);
+		self._statePill = StatusPill("Replaced", StudioColors.amberPillBorder(), StudioColors.amberPillBg(), 10.5, 9.0);
+		self._pathLabel = GUI.createLabel("");
+		self._pathLabel.setFont(12.5, true);
+		self._pathLabel.setWrapping(true);
+		self._prevLabel = GUI.createLabel("");
+		self._prevLabel.setFont(12.0, false);
+		self._prevLabel.setSecondary(true);
+		self._currLabel = GUI.createLabel("");
+		self._currLabel.setFont(12.0, false);
+		self._currLabel.setSecondary(true);
+		self._noteLabel = GUI.createLabel("");
+		self._noteLabel.setFont(11.5, false);
+		self._noteLabel.setSecondary(true);
+		self._noteLabel.setWrapping(true);
+		self._restoreBtn = ActionButton("Restore Item", "Restore only this item from the surviving side", ACTION_BUTTON_PRIMARY, 12.0, 102.0, 12.0);
+		self._approveBtn = ActionButton("Allow Deletion\u2026", "Confirm before deleting only this held item", ACTION_BUTTON_DESTRUCTIVE, 12.0, 118.0, 12.0);
+		self._dismissBtn = ActionButton("Close", "Close item detail (Esc)", ACTION_BUTTON_SECONDARY, 12.0, 64.0, 10.0);
+		self._content.attach(self._title);
+		self._content.attach(self._originPill.view());
+		self._content.attach(self._statePill.view());
+		self._content.attach(self._pathLabel);
+		self._content.attach(self._prevLabel);
+		self._content.attach(self._currLabel);
+		self._content.attach(self._noteLabel);
+		self._content.attach(self._restoreBtn.view());
+		self._content.attach(self._approveBtn.view());
+		self._content.attach(self._dismissBtn.view());
+		self._popover.setContent(self._content, 14.0);
+		self.layout();
+	}
+
+	private void layout() {
+		double innerW = 368.0;
+		self._title.arrange(0.0, 0.0, 190.0, 20.0);
+		double stateW = self._statePill.fittingWidth(8.0, 62.0);
+		double originW = self._originPill.fittingWidth(8.0, 48.0);
+		self._statePill.arrange(innerW - stateW, 0.0, stateW, 20.0);
+		self._originPill.arrange(innerW - stateW - 6.0 - originW, 0.0, originW, 20.0);
+		self._pathLabel.arrange(0.0, 28.0, innerW, 34.0);
+		self._prevLabel.arrange(0.0, 68.0, innerW, 17.0);
+		self._currLabel.arrange(0.0, 88.0, innerW, 17.0);
+		self._noteLabel.arrange(0.0, 112.0, innerW, 34.0);
+		double dismissW = self._dismissBtn.fittingWidth();
+		double approveW = self._approveBtn.fittingWidth();
+		double restoreW = self._restoreBtn.fittingWidth();
+		self._dismissBtn.arrange(0.0, 166.0, dismissW, 30.0);
+		self._approveBtn.arrange(innerW - approveW, 166.0, approveW, 30.0);
+		self._restoreBtn.arrange(innerW - approveW - 8.0 - restoreW, 166.0, restoreW, 30.0);
+	}
+
+	public Popover popover() { return self._popover; }
+
+	public IView overlay() { return self._popover.overlay(); }
+
+	public bool isVisible() { return self._popover.isVisible(); }
+
+	public void dismiss() { self._popover.dismiss(); }
+
+	public void setHostSize(double width, double height) { self._popover.setHostSize(width, height); }
+
+	public bool handleKey(AppKeyboardEvent event) { return self._popover.handleKey(event); }
+
+	public void bindEvents(StatusWindow owner, CallbackScope actions) {
+		self._restoreBtn.bindHover(actions);
+		self._approveBtn.bindHover(actions);
+		self._dismissBtn.bindHover(actions);
+		self._restoreBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_RESTORE_SELECTED), actions);
+		self._approveBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_APPROVE_SELECTED), actions);
+		self._dismissBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_DISMISS_CONFLICT), actions);
+		self._popover.onDismissed(ConflictPopoverDismissHandler(owner), actions);
+	}
+
+	public void showEntry(HeldEntry target, double anchorX, double anchorY, double hostW, double hostH) {
+		self._title.setText(target.isReplaced() ? "Conflict Detail" : "Held Deletion Detail");
+		if (target.isLocal()) { self._originPill.setBadge("Here", StudioColors.bluePillBorder(), StudioColors.bluePillBg()); }
+		else { self._originPill.setBadge("Drive", StudioColors.amberPillBorder(), StudioColors.amberPillBg()); }
+		if (target.isReplaced()) { self._statePill.setBadge("Replaced", StudioColors.amberPillBorder(), StudioColors.amberPillBg()); }
+		else { self._statePill.setBadge("Deleted", StudioColors.redPillBorder(), StudioColors.redPillBg()); }
+
+		self._pathLabel.setText(target.path);
+		string prevSize = target.wasHolds().isEmpty() ? "" : f" \u00b7 {target.wasHolds()}";
+		string prevWhen = target.wasWhen().isEmpty() ? "Unknown time" : target.wasWhen();
+		self._prevLabel.setText(f"Previous: {prevWhen}{prevSize}");
+		string currSize = target.nowHolds().isEmpty() ? "" : f" \u00b7 {target.nowHolds()}";
+		self._currLabel.setText(f"Current: {target.currentLabel(false)}{currSize}");
+		if (target.isReplaced()) {
+			self._noteLabel.setText("A newer version replaced this entry while deletions were held. Restore keeps the previous version; Allow Deletion accepts the change.");
+		} else {
+			self._noteLabel.setText(target.originTip() + ".");
+		}
+		self._restoreBtn.setEnabled(true);
+		self._approveBtn.setEnabled(true);
+		self.layout();
+
+		self._popover.setHostSize(hostW, hostH);
+		self._popover.showAt(anchorX, anchorY, 180.0, 28.0, POPOVER_BOTTOM, 8.0);
+	}
+}
+
 // The Drive status window: live sync status, progress visuals, held-deletions review with safe recovery,
 // structured kept-folder cards with interactive actions, native menu bar, and responsive dark-studio layout.
 class StatusWindow implements IApplicationWork {
@@ -928,41 +1507,21 @@ class StatusWindow implements IApplicationWork {
 	private IWindow _window;
 	private IPanel _root;
 
-	// Header section
-	private IPanel _statusDot;
-	private IProgressIndicator _syncSpinner;
-	private ILabel _headline;
-	private StatusPill _statusPill;
-	private ActionButton _settingsButton;
-	private double _settingsAnchorX = 0.0;
-	private double _settingsAnchorY = 0.0;
-	private ILabel _detail;
-
-	// Dynamic syncing/paused progress card
-	private BorderedCard _progressCard;
-	private IPanel _progressTrack;
-	private IPanel _progressFill;
-	private ILabel _progressPct;
-	private ILabel _currentFile;
-	private IButton _currentFileTip;
+	// Extracted sub-views: header, progress card, recovery banner, and anchored popovers
+	private StatusHeaderView _header;
+	private StatusProgressCard _progressCard;
 	private bool _showProgress = false;
 	private int _progressPercent = -1;
 	private bool _progressPaused = false;
 	private string _currentPath = "";
-
-	// Dynamic recovery banner (Sign-in Required / Engine Stopped + interactive OAuth URL banner)
-	private BorderedCard _recoveryCard;
-	private ILabel _recoveryText;
-	private ActionButton _recoveryButton;
-	private IPanel _authUrlDivider;
-	private ILabel _authUrlLabel;
-	private ActionButton _authOpenUrlBtn;
-	private ActionButton _authCopyUrlBtn;
+	private StatusRecoveryBanner _recoveryBanner;
 	private bool _showRecovery = false;
 	private bool _recoveryIsSignIn = false;
 	private bool _authInProgress = false;
 	private string _authUrl = "";
 	private string _authStatusMessage = "";
+	private StatusSettingsPopover _settingsPopover;
+	private StatusConflictPopover _conflictPopover;
 
 	// Dynamic held deletions panel (framed card + SearchField + origin filter + fixed 5-col header + pooled 28 px rows + pagination + safe actions)
 	private ILabel _heldHeading;
@@ -1021,9 +1580,6 @@ class StatusWindow implements IApplicationWork {
 	private double _cachedColSizeW = -1.0;
 	private double _cachedKeptHeadingW = -1.0;
 	private double _cachedKeptToggleHintW = -1.0;
-	private string _cachedDetailText = "";
-	private double _cachedDetailW = -1.0;
-	private double _cachedDetailH = 18.0;
 	private string _cachedFootText = "";
 	private double _cachedFootW = -1.0;
 	private double _cachedFootH = 16.0;
@@ -1037,31 +1593,6 @@ class StatusWindow implements IApplicationWork {
 	private bool _showHeld = false;
 	private bool _heldClearedNotice = false;
 	private string _listedHeldText = "\n";
-
-	// Anchored Drive Settings Popover (stdlib Popover)
-	private Popover _settingsPopover;
-	private IContainer _settingsContent;
-	private ILabel _settingsTitle;
-	private ILabel _settingsMountInfo;
-	private ILabel _settingsCacheInfo;
-	private ILabel _settingsStateInfo;
-	private ActionButton _settingsPauseBtn;
-	private ActionButton _settingsRefreshBtn;
-	private ActionButton _settingsDoneBtn;
-
-	// Anchored Conflict / Held Item Detail Popover (stdlib Popover)
-	private Popover _conflictPopover;
-	private IContainer _conflictContent;
-	private ILabel _conflictTitle;
-	private StatusPill _conflictOriginPill;
-	private StatusPill _conflictStatePill;
-	private ILabel _conflictPathLabel;
-	private ILabel _conflictPrevLabel;
-	private ILabel _conflictCurrLabel;
-	private ILabel _conflictNoteLabel;
-	private ActionButton _conflictRestoreBtn;
-	private ActionButton _conflictApproveBtn;
-	private ActionButton _conflictDismissBtn;
 
 	// Kept folders section
 	private ILabel _keptHeading;
@@ -1141,73 +1672,14 @@ class StatusWindow implements IApplicationWork {
 		self._root = GUI.createPanel(StudioColors.base(), 0.0);
 		self._root.setDarkAppearance(true);
 
-		// Header
+		// Header, progress card, and recovery banner
 		string mod = DrivePlatform.primaryKeyLabel();
-		self._statusDot = GUI.createPanel(StudioColors.green(), 5.0);
-		self._syncSpinner = GUI.createProgressIndicator();
-		self._syncSpinner.setColor(StudioColors.blue());
-		self._syncSpinner.setVisible(false);
-		self._headline = GUI.createLabel("Up to date");
-		self._headline.setFont(18.0, true);
-		self._statusPill = StatusPill("Synced", StudioColors.greenPillBorder(), StudioColors.greenPillBg(), 11.0, 10.0);
-		self._settingsButton = ActionButton.forSymbol(SYMBOL_GEAR, f"Google Drive Settings ({mod}+,)", "Settings");
-		self._detail = GUI.createLabel("");
-		self._detail.setFont(13.0, false);
-		self._detail.setSecondary(true);
-		self._detail.setWrapping(true);
-		self._root.attach(self._statusDot);
-		self._root.attach(self._syncSpinner);
-		self._root.attach(self._headline);
-		self._root.attach(self._statusPill.view());
-		self._root.attach(self._settingsButton.view());
-		self._root.attach(self._detail);
-
-		// Progress card
-		self._progressCard = BorderedCard(StudioColors.cardBorder(), StudioColors.card(), 8.0);
-		self._progressTrack = GUI.createPanel(StudioColors.track(), 3.0);
-		self._progressFill = GUI.createPanel(StudioColors.blue(), 3.0);
-		self._progressTrack.attach(self._progressFill);
-		self._progressPct = GUI.createLabel("0%");
-		self._progressPct.setFont(12.0, true);
-		self._currentFile = GUI.createLabel("");
-		self._currentFile.setFont(12.0, false);
-		self._currentFile.setSecondary(true);
-		self._currentFileTip = GUI.createButton("");
-		self._currentFileTip.setBordered(false);
-		self._currentFileTip.setTransparent(true);
-		self._currentFileTip.setToolTip("Current file being transferred");
-		self._currentFileTip.setCursor(VIEW_CURSOR_DEFAULT);
-		self._progressCard.inner().attach(self._progressTrack);
-		self._progressCard.inner().attach(self._progressPct);
-		self._progressCard.inner().attach(self._currentFile);
-		self._progressCard.inner().attach(self._currentFileTip);
-		self._progressCard.setVisible(false);
-		self._root.attach(self._progressCard.outer());
-
-		// Recovery banner + interactive clickable/copyable OAuth URL strip
-		self._recoveryCard = BorderedCard(StudioColors.redBannerBorder(), StudioColors.redBannerBg(), 8.0);
-		self._recoveryText = GUI.createLabel("");
-		self._recoveryText.setFont(12.5, false);
-		self._recoveryText.setWrapping(true);
-		self._recoveryButton = ActionButton("Sign In\u2026", "Sign in to Google Drive in your browser", ACTION_BUTTON_PRIMARY, 13.0, 92.0, 14.0);
-		self._authUrlDivider = GUI.createPanel(StudioColors.divider(), 0.0);
-		self._authUrlLabel = GUI.createLabel("");
-		self._authUrlLabel.setFont(11.0, false);
-		self._authUrlLabel.setSecondary(true);
-		self._authOpenUrlBtn = ActionButton("Open Link", "Open the Google sign-in page in your default browser", ACTION_BUTTON_SECONDARY, 11.5, 76.0, 10.0);
-		self._authCopyUrlBtn = ActionButton("Copy Link", "Copy the Google sign-in URL to your clipboard", ACTION_BUTTON_SECONDARY, 11.5, 76.0, 10.0);
-		self._authUrlDivider.setVisible(false);
-		self._authUrlLabel.setVisible(false);
-		self._authOpenUrlBtn.setVisible(false);
-		self._authCopyUrlBtn.setVisible(false);
-		self._recoveryCard.inner().attach(self._recoveryText);
-		self._recoveryCard.inner().attach(self._recoveryButton.view());
-		self._recoveryCard.inner().attach(self._authUrlDivider);
-		self._recoveryCard.inner().attach(self._authUrlLabel);
-		self._recoveryCard.inner().attach(self._authOpenUrlBtn.view());
-		self._recoveryCard.inner().attach(self._authCopyUrlBtn.view());
-		self._recoveryCard.setVisible(false);
-		self._root.attach(self._recoveryCard.outer());
+		self._header = StatusHeaderView();
+		self._header.attachTo(self._root);
+		self._progressCard = StatusProgressCard();
+		self._root.attach(self._progressCard.view());
+		self._recoveryBanner = StatusRecoveryBanner();
+		self._root.attach(self._recoveryBanner.view());
 
 		// Held deletions panel
 		self._heldHeading = GUI.createLabel("Held Deletions");
@@ -1367,88 +1839,18 @@ class StatusWindow implements IApplicationWork {
 		self._root.attach(self._pauseButton.view());
 		self._root.attach(self._closeButton.view());
 
-		// Anchored Settings Popover (attached last so it renders above all cards)
-		self._settingsPopover = Popover(actions, 324.0, 212.0);
-		self._settingsPopover.setStyle(StudioColors.card(), StudioColors.cardBorder(), 10.0);
-		self._settingsPopover.card().setDarkAppearance(true);
-		self._settingsContent = GUI.createContainer();
-		self._settingsTitle = GUI.createLabel("Drive Settings");
-		self._settingsTitle.setFont(14.0, true);
-		self._settingsMountInfo = GUI.createLabel(f"Mount: {mount}");
-		self._settingsMountInfo.setFont(12.0, false);
-		self._settingsMountInfo.setSecondary(true);
-		self._settingsCacheInfo = GUI.createLabel("Cloud cache: Unlimited");
-		self._settingsCacheInfo.setFont(12.0, false);
-		self._settingsCacheInfo.setSecondary(true);
-		self._settingsStateInfo = GUI.createLabel("Status: Up to date");
-		self._settingsStateInfo.setFont(12.0, false);
-		self._settingsStateInfo.setSecondary(true);
-		self._settingsPauseBtn = ActionButton("Pause Downloads", "Pause or resume kept-folder downloads", ACTION_BUTTON_SECONDARY, 12.0, 132.0, 12.0);
-		self._settingsRefreshBtn = ActionButton("Refresh Now", "Check Drive sync status immediately", ACTION_BUTTON_SECONDARY, 12.0, 96.0, 12.0);
-		self._settingsDoneBtn = ActionButton("Done", "Close settings (Esc)", ACTION_BUTTON_PRIMARY, 12.0, 68.0, 12.0);
-		self._settingsContent.attach(self._settingsTitle);
-		self._settingsContent.attach(self._settingsMountInfo);
-		self._settingsContent.attach(self._settingsCacheInfo);
-		self._settingsContent.attach(self._settingsStateInfo);
-		self._settingsContent.attach(self._settingsPauseBtn.view());
-		self._settingsContent.attach(self._settingsRefreshBtn.view());
-		self._settingsContent.attach(self._settingsDoneBtn.view());
-		self._settingsPopover.setContent(self._settingsContent, 14.0);
-		self.layoutSettingsPopover();
-
-		// Anchored Conflict / Held Item Detail Popover
-		self._conflictPopover = Popover(actions, 396.0, 232.0);
-		self._conflictPopover.setStyle(StudioColors.card(), StudioColors.cardBorder(), 10.0);
-		self._conflictPopover.card().setDarkAppearance(true);
-		self._conflictContent = GUI.createContainer();
-		self._conflictTitle = GUI.createLabel("Conflict Detail");
-		self._conflictTitle.setFont(14.0, true);
-		self._conflictOriginPill = StatusPill("Here", StudioColors.bluePillBorder(), StudioColors.bluePillBg(), 10.5, 9.0);
-		self._conflictStatePill = StatusPill("Replaced", StudioColors.amberPillBorder(), StudioColors.amberPillBg(), 10.5, 9.0);
-		self._conflictPathLabel = GUI.createLabel("");
-		self._conflictPathLabel.setFont(12.5, true);
-		self._conflictPathLabel.setWrapping(true);
-		self._conflictPrevLabel = GUI.createLabel("");
-		self._conflictPrevLabel.setFont(12.0, false);
-		self._conflictPrevLabel.setSecondary(true);
-		self._conflictCurrLabel = GUI.createLabel("");
-		self._conflictCurrLabel.setFont(12.0, false);
-		self._conflictCurrLabel.setSecondary(true);
-		self._conflictNoteLabel = GUI.createLabel("");
-		self._conflictNoteLabel.setFont(11.5, false);
-		self._conflictNoteLabel.setSecondary(true);
-		self._conflictNoteLabel.setWrapping(true);
-		self._conflictRestoreBtn = ActionButton("Restore Item", "Restore only this item from the surviving side", ACTION_BUTTON_PRIMARY, 12.0, 102.0, 12.0);
-		self._conflictApproveBtn = ActionButton("Allow Deletion\u2026", "Confirm before deleting only this held item", ACTION_BUTTON_DESTRUCTIVE, 12.0, 118.0, 12.0);
-		self._conflictDismissBtn = ActionButton("Close", "Close item detail (Esc)", ACTION_BUTTON_SECONDARY, 12.0, 64.0, 10.0);
-		self._conflictContent.attach(self._conflictTitle);
-		self._conflictContent.attach(self._conflictOriginPill.view());
-		self._conflictContent.attach(self._conflictStatePill.view());
-		self._conflictContent.attach(self._conflictPathLabel);
-		self._conflictContent.attach(self._conflictPrevLabel);
-		self._conflictContent.attach(self._conflictCurrLabel);
-		self._conflictContent.attach(self._conflictNoteLabel);
-		self._conflictContent.attach(self._conflictRestoreBtn.view());
-		self._conflictContent.attach(self._conflictApproveBtn.view());
-		self._conflictContent.attach(self._conflictDismissBtn.view());
-		self._conflictPopover.setContent(self._conflictContent, 14.0);
-		self.layoutConflictPopover();
-
+		// Anchored Settings & Conflict Detail Popovers (attached last so they render above all cards)
+		self._settingsPopover = StatusSettingsPopover(mount, actions);
+		self._conflictPopover = StatusConflictPopover(actions);
 		self._root.attach(self._settingsPopover.overlay());
 		self._root.attach(self._conflictPopover.overlay());
 
 		// Attach root to window BEFORE subscribing pointer/scroll events!
 		self._window.attachRoot(self._root);
-		self._settingsButton.bindHover(actions);
-		self._settingsPauseBtn.bindHover(actions);
-		self._settingsRefreshBtn.bindHover(actions);
-		self._settingsDoneBtn.bindHover(actions);
-		self._conflictRestoreBtn.bindHover(actions);
-		self._conflictApproveBtn.bindHover(actions);
-		self._conflictDismissBtn.bindHover(actions);
-		self._recoveryButton.bindHover(actions);
-		self._authOpenUrlBtn.bindHover(actions);
-		self._authCopyUrlBtn.bindHover(actions);
+		self._header.bindEvents(self, actions);
+		self._settingsPopover.bindEvents(self, actions);
+		self._conflictPopover.bindEvents(self, actions);
+		self._recoveryBanner.bindEvents(self, actions);
 		self._filterAll.bindHover(actions);
 		self._filterHere.bindHover(actions);
 		self._filterDrive.bindHover(actions);
@@ -1462,20 +1864,7 @@ class StatusWindow implements IApplicationWork {
 		self._pauseButton.bindHover(actions);
 		self._closeButton.bindHover(actions);
 
-		self._settingsButton.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_TOGGLE_SETTINGS), actions);
-		self._settingsPauseBtn.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_TOGGLE_PAUSE), actions);
-		self._settingsRefreshBtn.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_REFRESH), actions);
-		self._settingsDoneBtn.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_DISMISS_SETTINGS), actions);
-		self._conflictRestoreBtn.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_RESTORE_SELECTED), actions);
-		self._conflictApproveBtn.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_APPROVE_SELECTED), actions);
-		self._conflictDismissBtn.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_DISMISS_CONFLICT), actions);
-		self._settingsPopover.onDismissed(SettingsPopoverDismissHandler(self), actions);
-		self._conflictPopover.onDismissed(ConflictPopoverDismissHandler(self), actions);
 		self._heldSearch.onSearch(HeldSearchHandler(self), actions);
-
-		self._recoveryButton.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_SIGN_IN), actions);
-		self._authOpenUrlBtn.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_OPEN_AUTH_URL), actions);
-		self._authCopyUrlBtn.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_COPY_AUTH_URL), actions);
 		self._filterAll.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_FILTER_ALL), actions);
 		self._filterHere.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_FILTER_HERE), actions);
 		self._filterDrive.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_FILTER_DRIVE), actions);
@@ -1548,7 +1937,7 @@ class StatusWindow implements IApplicationWork {
 
 	public IButton closeButton() { return self._closeButton.button(); }
 
-	public IButton recoveryButton() { return self._recoveryButton.button(); }
+	public IButton recoveryButton() { return self._recoveryBanner.button(); }
 
 	public IButton keepLocalButton() { return self._keepLocal.button(); }
 
@@ -1566,17 +1955,17 @@ class StatusWindow implements IApplicationWork {
 
 	public IButton keptToggleButton() { return self._keptToggleButton; }
 
-	public IButton settingsButton() { return self._settingsButton.button(); }
+	public IButton settingsButton() { return self._header.settingsButton(); }
 
 	public SearchField heldSearchField() { return self._heldSearch; }
 
-	public Popover settingsPopover() { return self._settingsPopover; }
+	public Popover settingsPopover() { return self._settingsPopover.popover(); }
 
-	public Popover conflictPopover() { return self._conflictPopover; }
+	public Popover conflictPopover() { return self._conflictPopover.popover(); }
 
-	public bool isSyncSpinnerVisible() { return self._syncSpinner.isVisible(); }
+	public bool isSyncSpinnerVisible() { return self._header.isSpinnerVisible(); }
 
-	public bool isSyncSpinnerRunning() { return self._syncSpinner.isRunning(); }
+	public bool isSyncSpinnerRunning() { return self._header.isSpinnerRunning(); }
 
 	public bool isProgressCardVisible() { return self._showProgress; }
 
@@ -1767,41 +2156,7 @@ class StatusWindow implements IApplicationWork {
 		if (submitted.kind != BACKGROUND_JOB_SUBMITTED) { self._refreshInFlight = false; }
 	}
 
-	private void refreshRecoveryBanner() {
-		bool showAuthStrip = self._recoveryIsSignIn && !self._authUrl.isEmpty();
-		self._authUrlDivider.setVisible(showAuthStrip);
-		self._authUrlLabel.setVisible(showAuthStrip);
-		self._authOpenUrlBtn.setVisible(showAuthStrip);
-		self._authCopyUrlBtn.setVisible(showAuthStrip);
-		if (showAuthStrip) {
-			self._authUrlLabel.setText(self._authUrl);
-			self._authOpenUrlBtn.setToolTip(f"Open in browser: {self._authUrl}");
-			self._authCopyUrlBtn.setToolTip(f"Copy sign-in URL: {self._authUrl}");
-		}
-		if (self._showRecovery) {
-			if (self._recoveryIsSignIn) {
-				if (!self._authStatusMessage.isEmpty()) {
-					self._recoveryText.setText(self._authStatusMessage);
-				} else {
-					self._recoveryText.setText("Sign in again in your browser to resume syncing.");
-				}
-				if (self._authInProgress) {
-					self._recoveryButton.setTitle("Cancel Sign-In");
-					self._recoveryButton.setToolTip("Cancel waiting for browser sign-in");
-					self._recoveryButton.setStyle(ACTION_BUTTON_SECONDARY);
-				} else {
-					self._recoveryButton.setTitle("Sign In\u2026");
-					self._recoveryButton.setToolTip("Open your browser to sign in to Google Drive again");
-					self._recoveryButton.setStyle(ACTION_BUTTON_PRIMARY);
-				}
-			} else {
-				self._recoveryText.setText("The background sync service is stopped. Start the service or reopen Google Drive, then check status.");
-				self._recoveryButton.setTitle("Check Status");
-				self._recoveryButton.setToolTip("Check sync engine status now");
-				self._recoveryButton.setStyle(ACTION_BUTTON_SECONDARY);
-			}
-		}
-	}
+	private void refreshRecoveryBanner() { self._recoveryBanner.refresh(self._showRecovery, self._recoveryIsSignIn, self._authInProgress, self._authUrl, self._authStatusMessage); }
 
 	public void cancelInteractiveSignIn() {
 		if (!self._authInProgress) { return; }
@@ -1961,33 +2316,12 @@ class StatusWindow implements IApplicationWork {
 		return true;
 	}
 
-	private void layoutSettingsPopover() {
-		double innerW = 296.0;
-		self._settingsTitle.arrange(0.0, 0.0, innerW, 20.0);
-		self._settingsMountInfo.arrange(0.0, 28.0, innerW, 17.0);
-		self._settingsCacheInfo.arrange(0.0, 50.0, innerW, 17.0);
-		self._settingsStateInfo.arrange(0.0, 72.0, innerW, 17.0);
-		self._settingsPauseBtn.arrange(0.0, 104.0, 144.0, 28.0);
-		self._settingsRefreshBtn.arrange(152.0, 104.0, 144.0, 28.0);
-		double doneW = self._settingsDoneBtn.fittingWidth();
-		self._settingsDoneBtn.arrange(innerW - doneW, 148.0, doneW, 28.0);
-	}
-
-	private void refreshSettingsPopoverContent() {
-		self._settingsMountInfo.setText(f"Folder: {self._mount}");
-		string cacheText = self._current.cacheLimit > 0LL ? f"Cloud cache limit: {DriveSize.words(self._current.cacheLimit)}" : "Cloud cache: Unlimited";
-		self._settingsCacheInfo.setText(cacheText);
-		self._settingsStateInfo.setText(f"Engine: {self._current.headline()} \u00b7 {DriveCount.words(self._current.pins.length)} kept");
-		bool canPause = self.canTogglePause(self._current);
-		self._settingsPauseBtn.setTitle(self._current.paused ? "Resume Downloads" : "Pause Downloads");
-		self._settingsPauseBtn.setEnabled(canPause);
-	}
+	private void refreshSettingsPopoverContent() { self._settingsPopover.refresh(self._mount, self._current, self.canTogglePause(self._current)); }
 
 	public void openSettings() {
 		self.dismissConflictDetail();
 		self.refreshSettingsPopoverContent();
-		self._settingsPopover.setHostSize(self._windowW, self._windowH);
-		self._settingsPopover.showAt(self._settingsAnchorX, self._settingsAnchorY, 28.0, 28.0, POPOVER_BOTTOM, 6.0);
+		self._settingsPopover.showAt(self._windowW, self._windowH, self._header.settingsAnchorX(), self._header.settingsAnchorY());
 	}
 
 	public void closeSettings() { self._settingsPopover.dismiss(); }
@@ -1998,25 +2332,6 @@ class StatusWindow implements IApplicationWork {
 	}
 
 	public void onSettingsDismissed() {}
-
-	private void layoutConflictPopover() {
-		double innerW = 368.0;
-		self._conflictTitle.arrange(0.0, 0.0, 190.0, 20.0);
-		double stateW = self._conflictStatePill.fittingWidth(8.0, 62.0);
-		double originW = self._conflictOriginPill.fittingWidth(8.0, 48.0);
-		self._conflictStatePill.arrange(innerW - stateW, 0.0, stateW, 20.0);
-		self._conflictOriginPill.arrange(innerW - stateW - 6.0 - originW, 0.0, originW, 20.0);
-		self._conflictPathLabel.arrange(0.0, 28.0, innerW, 34.0);
-		self._conflictPrevLabel.arrange(0.0, 68.0, innerW, 17.0);
-		self._conflictCurrLabel.arrange(0.0, 88.0, innerW, 17.0);
-		self._conflictNoteLabel.arrange(0.0, 112.0, innerW, 34.0);
-		double dismissW = self._conflictDismissBtn.fittingWidth();
-		double approveW = self._conflictApproveBtn.fittingWidth();
-		double restoreW = self._conflictRestoreBtn.fittingWidth();
-		self._conflictDismissBtn.arrange(0.0, 166.0, dismissW, 30.0);
-		self._conflictApproveBtn.arrange(innerW - approveW, 166.0, approveW, 30.0);
-		self._conflictRestoreBtn.arrange(innerW - approveW - 8.0 - restoreW, 166.0, restoreW, 30.0);
-	}
 
 	public void onConflictDismissed() {
 		if (!self._selectedHeldPath.isEmpty()) {
@@ -2083,32 +2398,10 @@ class StatusWindow implements IApplicationWork {
 		self._selectedHeldPath = target.path;
 		self.syncHeldRowSelectionVisuals();
 
-		self._conflictTitle.setText(target.isReplaced() ? "Conflict Detail" : "Held Deletion Detail");
-		if (target.isLocal()) { self._conflictOriginPill.setBadge("Here", StudioColors.bluePillBorder(), StudioColors.bluePillBg()); }
-		else { self._conflictOriginPill.setBadge("Drive", StudioColors.amberPillBorder(), StudioColors.amberPillBg()); }
-		if (target.isReplaced()) { self._conflictStatePill.setBadge("Replaced", StudioColors.amberPillBorder(), StudioColors.amberPillBg()); }
-		else { self._conflictStatePill.setBadge("Deleted", StudioColors.redPillBorder(), StudioColors.redPillBg()); }
-
-		self._conflictPathLabel.setText(target.path);
-		string prevSize = target.wasHolds().isEmpty() ? "" : f" \u00b7 {target.wasHolds()}";
-		string prevWhen = target.wasWhen().isEmpty() ? "Unknown time" : target.wasWhen();
-		self._conflictPrevLabel.setText(f"Previous: {prevWhen}{prevSize}");
-		string currSize = target.nowHolds().isEmpty() ? "" : f" \u00b7 {target.nowHolds()}";
-		self._conflictCurrLabel.setText(f"Current: {target.currentLabel(false)}{currSize}");
-		if (target.isReplaced()) {
-			self._conflictNoteLabel.setText("A newer version replaced this entry while deletions were held. Restore keeps the previous version; Allow Deletion accepts the change.");
-		} else {
-			self._conflictNoteLabel.setText(target.originTip() + ".");
-		}
-		self._conflictRestoreBtn.setEnabled(true);
-		self._conflictApproveBtn.setEnabled(true);
-		self.layoutConflictPopover();
-
 		double rowOffset = (double)((matchIndex % 50) + 1) * 28.0;
 		double anchorY = Math.minDouble(self._windowH - 60.0, self._heldCardY + 29.0 + rowOffset);
 		double anchorX = Math.maxDouble(24.0, (self._windowW - 396.0) * 0.5);
-		self._conflictPopover.setHostSize(self._windowW, self._windowH);
-		self._conflictPopover.showAt(anchorX, anchorY, 180.0, 28.0, POPOVER_BOTTOM, 8.0);
+		self._conflictPopover.showEntry(target, anchorX, anchorY, self._windowW, self._windowH);
 		return true;
 	}
 
@@ -2489,84 +2782,7 @@ class StatusWindow implements IApplicationWork {
 		self._keptContentH = (double)pins.length * 52.0;
 	}
 
-	private void applyHeaderSemantics(DriveProgress progress) {
-		string state = progress.state();
-		int totalPins = progress.pins.length;
-		int offlinePins = 0;
-		for pin in progress.pins {
-			if (!pin.here) { offlinePins++; }
-		}
-		int onlinePins = totalPins - offlinePins;
-
-		string headline = progress.headline();
-		bool spinning = state == "syncing";
-		self._syncSpinner.setVisible(spinning);
-		self._syncSpinner.setRunning(spinning);
-		self._statusDot.setVisible(!spinning);
-
-		if (state == "synced") {
-			if (offlinePins > 0) {
-				headline = onlinePins > 0 ? "Partially Synced" : (offlinePins == 1 ? "Volume Offline" : "Volumes Offline");
-				self._statusDot.setFill(StudioColors.amber());
-				self._statusPill.setBadge(f"{DriveCount.words(offlinePins)} offline", StudioColors.amberPillBorder(), StudioColors.amberPillBg());
-			} else {
-				self._statusDot.setFill(StudioColors.green());
-				self._statusPill.setBadge("Synced", StudioColors.greenPillBorder(), StudioColors.greenPillBg());
-			}
-		} else if (state == "syncing") {
-			self._statusDot.setFill(StudioColors.blue());
-			string pill = progress.starting ? "Starting" : "Syncing";
-			self._statusPill.setBadge(pill, StudioColors.bluePillBorder(), StudioColors.bluePillBg());
-		} else if (state == "paused") {
-			self._statusDot.setFill(StudioColors.muted());
-			self._statusPill.setBadge("Paused", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), true);
-		} else if (state == "offline") {
-			self._statusDot.setFill(StudioColors.muted());
-			self._statusPill.setBadge("Offline", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), true);
-		} else if (state == "stopped") {
-			self._statusDot.setFill(StudioColors.red());
-			self._statusPill.setBadge("Stopped", StudioColors.redPillBorder(), StudioColors.redPillBg());
-		} else if (progress.signInRefused) {
-			self._statusDot.setFill(StudioColors.red());
-			self._statusPill.setBadge("Action needed", StudioColors.redPillBorder(), StudioColors.redPillBg());
-		} else {
-			self._statusDot.setFill(StudioColors.amber());
-			if (progress.held) {
-				string badge = self._heldEntries.length > 0 ? f"{DriveCount.words(self._heldEntries.length)} held" : "Review needed";
-				self._statusPill.setBadge(badge, StudioColors.amberPillBorder(), StudioColors.amberPillBg());
-			} else if (progress.diskFull) {
-				self._statusPill.setBadge("Disk full", StudioColors.amberPillBorder(), StudioColors.amberPillBg());
-			} else if (progress.driveFull) {
-				self._statusPill.setBadge("Drive full", StudioColors.amberPillBorder(), StudioColors.amberPillBg());
-			} else {
-				self._statusPill.setBadge("Volume offline", StudioColors.amberPillBorder(), StudioColors.amberPillBg());
-			}
-		}
-		self._headline.setText(headline);
-
-		// Truthful subtitle copy: never claim "Everything is up to date" when any volume is offline,
-		// and cleanly separate cause (subtitle) from recovery action (banner) on sign-in refused.
-		string detail = progress.detail();
-		if (state == "synced") {
-			if (totalPins == 0) {
-				if (progress.cacheLimit > 0LL) { detail = f"Files stream on demand when opened and free up space beyond {DriveSize.words(progress.cacheLimit)}."; }
-				else { detail = "Files stream on demand when opened."; }
-			} else if (offlinePins > 0) {
-				if (onlinePins > 0) {
-					detail = f"{DriveCount.words(onlinePins)} of {DriveCount.words(totalPins)} kept folders are up to date. {DriveCount.words(offlinePins)} {offlinePins == 1 ? "volume is" : "volumes are"} offline.";
-				} else {
-					detail = offlinePins == 1 ? "Your kept folder lives on an offline volume. Reconnect it to resume syncing." : f"All {DriveCount.words(offlinePins)} kept folders live on offline volumes. Reconnect them to resume syncing.";
-				}
-			} else {
-				detail = "Everything in your kept folders is up to date on this computer.";
-			}
-		} else if (progress.signInRefused) {
-			detail = "Google Drive rejected your saved sign-in. Local files remain readable.";
-		} else if (state == "paused" && !detail.isEmpty()) {
-			detail = f"Downloads paused \u00b7 {detail}";
-		}
-		self._detail.setText(detail);
-	}
+	private void applyHeaderSemantics(DriveProgress progress) { self._header.apply(progress, self._heldEntries.length); }
 
 	// Updates every control and layout section dynamically without reopening the window.
 	public void applyState(DriveProgress progress, string heldText, Vector<HeldEntry> entries, bool allowAutoFit = true) {
@@ -2628,19 +2844,7 @@ class StatusWindow implements IApplicationWork {
 		self._progressPercent = progress.downloadPercent();
 		self._currentPath = progress.current;
 		self._progressCard.setVisible(self._showProgress);
-		if (self._showProgress) {
-			self._progressFill.setFill(self._progressPaused ? StudioColors.pausedBar() : StudioColors.blue());
-			self._progressPct.setText(self._progressPercent >= 0 ? f"{self._progressPercent}%" : (self._progressPaused ? "Paused" : "\u2026"));
-			self._progressPct.setSecondary(self._progressPaused);
-			bool hasCurrent = !self._currentPath.isEmpty();
-			self._currentFile.setVisible(hasCurrent);
-			self._currentFileTip.setVisible(hasCurrent);
-			if (hasCurrent) {
-				string verb = self._progressPaused ? "Paused" : (progress.files == 0 && progress.sending > 0 ? "Uploading" : "Downloading");
-				self._currentFile.setText(f"{verb}: {self._currentPath}");
-				self._currentFileTip.setToolTip(self._currentPath);
-			}
-		}
+		if (self._showProgress) { self._progressCard.update(progress, self._progressPaused, self._progressPercent, self._currentPath); }
 
 		// Recovery banner for Sign-in Required and Engine Stopped
 		self._showRecovery = !progress.running || progress.signInRefused;
@@ -2649,7 +2853,7 @@ class StatusWindow implements IApplicationWork {
 			self._authUrl = "";
 			self._authStatusMessage = "";
 		}
-		self._recoveryCard.setVisible(self._showRecovery);
+		self._recoveryBanner.setVisible(self._showRecovery);
 		self.refreshRecoveryBanner();
 
 		// Kept folders card: honest muted styling on Paused as well as Stopped / Sign-in Required
@@ -2763,25 +2967,13 @@ class StatusWindow implements IApplicationWork {
 
 		// Header row + wrapped subtitle
 		y += 26.0 + 6.0;
-		y += PathFormat.measureWrappedHeight(self._detail, contentW, 18.0);
+		y += self._header.measureDetailHeight(contentW);
 
 		// Progress card
-		if (self._showProgress) {
-			bool hasCurrent = !self._currentPath.isEmpty();
-			double progH = hasCurrent ? 64.0 : 42.0;
-			y += 12.0 + progH;
-		}
+		if (self._showProgress) { y += 12.0 + self._progressCard.idealHeight(self._currentPath); }
 
 		// Recovery banner (+ interactive OAuth URL strip when signing in)
-		if (self._showRecovery) {
-			double btnW = self._recoveryButton.fittingWidth();
-			double textW = Math.maxDouble(140.0, contentW - 26.0 - btnW - 12.0);
-			double textH = PathFormat.measureWrappedHeight(self._recoveryText, textW, 18.0);
-			double topRowH = Math.maxDouble(52.0, textH + 22.0);
-			bool showAuthStrip = self._recoveryIsSignIn && !self._authUrl.isEmpty();
-			double bannerH = showAuthStrip ? (topRowH + 1.0 + 38.0 + 2.0) : Math.maxDouble(54.0, textH + 24.0);
-			y += 12.0 + bannerH;
-		}
+		if (self._showRecovery) { y += 12.0 + self._recoveryBanner.idealHeight(contentW, self._recoveryIsSignIn, self._authUrl); }
 
 		// Held deletions panel (always anchored to unfiltered total so filtering never shifts window height)
 		if (self._showHeld) {
@@ -2822,86 +3014,18 @@ class StatusWindow implements IApplicationWork {
 		double y = pad;
 
 		// 1. Semantic Status Header (status indicator + headline + status pill + Settings gear)
-		double gearW = 26.0;
-		self._settingsAnchorX = width - pad - gearW;
-		self._settingsAnchorY = y;
-		self._settingsButton.arrange(self._settingsAnchorX, y, gearW, 26.0);
-		double pillW = self._statusPill.fittingWidth(10.0, 62.0);
-		self._statusPill.arrange(self._settingsAnchorX - 8.0 - pillW, y + 2.0, pillW, 22.0);
-
-		double headlineX = pad;
-		if (self._syncSpinner.isVisible()) {
-			self._syncSpinner.arrange(pad, y + 5.0, 16.0, 16.0);
-			headlineX = pad + 24.0;
-		} else {
-			self._statusDot.arrange(pad, y + 8.0, 10.0, 10.0);
-			headlineX = pad + 18.0;
-		}
-		self._headline.arrange(headlineX, y, Math.maxDouble(100.0, self._settingsAnchorX - 8.0 - pillW - 10.0 - headlineX), 24.0);
-		y += 24.0 + (compactHeld ? 3.0 : (compact ? 4.0 : 6.0));
-
-		string detailTxt = self._detail.text();
-		if (detailTxt != self._cachedDetailText || Math.absDouble(contentW - self._cachedDetailW) >= 16.0) {
-			self._cachedDetailText = detailTxt;
-			self._cachedDetailW = contentW;
-			self._cachedDetailH = PathFormat.measureWrappedHeight(self._detail, contentW, 18.0);
-		}
-		double detailH = self._cachedDetailH;
-		self._detail.arrange(pad, y, contentW, detailH);
-		y += detailH;
+		y = self._header.arrange(pad, y, width, contentW, compact, compactHeld);
 
 		// 2. Syncing / Paused Progress Strip
 		if (self._showProgress) {
 			y += compact ? 10.0 : 12.0;
-			bool hasCurrent = !self._currentPath.isEmpty();
-			double progH = hasCurrent ? 64.0 : 42.0;
-			self._progressCard.arrange(pad, y, contentW, progH);
-			double innerW = Math.maxDouble(120.0, contentW - 2.0);
-			double pctW = 46.0;
-			double trackX = 12.0;
-			double trackW = Math.maxDouble(80.0, innerW - 24.0 - pctW - 8.0);
-			self._progressTrack.arrange(trackX, 17.0, trackW, 6.0);
-			double frac = self._progressPercent >= 0 ? (double)self._progressPercent / 100.0 : 0.25;
-			if (frac < 0.0) { frac = 0.0; }
-			if (frac > 1.0) { frac = 1.0; }
-			double fillW = frac > 0.0 ? Math.maxDouble(6.0, Math.floorDouble(trackW * frac)) : 0.0;
-			self._progressFill.arrange(0.0, 0.0, fillW, 6.0);
-			double pctTextW = Math.minDouble(pctW, Math.ceilDouble(self._progressPct.fittingWidth()));
-			self._progressPct.arrange(innerW - 12.0 - pctTextW, 12.0, pctTextW, 16.0);
-			if (hasCurrent) {
-				self._currentFile.arrange(12.0, 36.0, Math.maxDouble(80.0, innerW - 24.0), 16.0);
-				self._currentFileTip.arrange(12.0, 34.0, Math.maxDouble(80.0, innerW - 24.0), 20.0);
-			}
-			y += progH;
+			y += self._progressCard.arrange(pad, y, contentW, self._progressPercent, self._currentPath);
 		}
 
 		// 2b. Recovery Banner (+ interactive OAuth URL strip when signing in)
 		if (self._showRecovery) {
 			y += compact ? 10.0 : 12.0;
-			double btnW = self._recoveryButton.fittingWidth();
-			double innerW = Math.maxDouble(120.0, contentW - 2.0);
-			double textW = Math.maxDouble(140.0, innerW - 24.0 - btnW - 12.0);
-			double textH = PathFormat.measureWrappedHeight(self._recoveryText, textW, 18.0);
-			bool showAuthStrip = self._recoveryIsSignIn && !self._authUrl.isEmpty();
-			double topInnerH = Math.maxDouble(52.0, textH + 22.0);
-			double bannerH = showAuthStrip ? (topInnerH + 1.0 + 38.0 + 2.0) : Math.maxDouble(54.0, textH + 24.0);
-			self._recoveryCard.arrange(pad, y, contentW, bannerH);
-			double headerAreaH = showAuthStrip ? topInnerH : (bannerH - 2.0);
-			self._recoveryText.arrange(12.0, Math.floorDouble((headerAreaH - textH) / 2.0), textW, textH);
-			self._recoveryButton.arrange(innerW - 12.0 - btnW, Math.floorDouble((headerAreaH - 30.0) / 2.0), btnW, 30.0);
-			if (showAuthStrip) {
-				self._authUrlDivider.arrange(12.0, topInnerH, Math.maxDouble(40.0, innerW - 24.0), 1.0);
-				double stripY = topInnerH + 1.0;
-				double copyW = self._authCopyUrlBtn.fittingWidth();
-				double openW = self._authOpenUrlBtn.fittingWidth();
-				double copyX = innerW - 12.0 - copyW;
-				double openX = copyX - 6.0 - openW;
-				self._authCopyUrlBtn.arrange(copyX, stripY + 6.0, copyW, 26.0);
-				self._authOpenUrlBtn.arrange(openX, stripY + 6.0, openW, 26.0);
-				double urlW = Math.maxDouble(60.0, openX - 20.0);
-				self._authUrlLabel.arrange(12.0, stripY + 11.0, urlW, 16.0);
-			}
-			y += bannerH;
+			y += self._recoveryBanner.arrange(pad, y, contentW, self._recoveryIsSignIn, self._authUrl);
 		}
 
 		// Collapse Kept on This Computer into a single-line toggle at compact held heights (< 540 px)
@@ -3256,7 +3380,7 @@ class StatusWindow implements IApplicationWork {
 		self._settingsPopover.dismiss();
 		self._conflictPopover.dismiss();
 		self._contextScope.cancel();
-		self._syncSpinner.setRunning(false);
+		self._header.stopSpinner();
 		for row in self._keptRows {
 			row.setVisible(false);
 			row.scope().cancel();

@@ -2,36 +2,34 @@
   "nodes": {
     "btrc": {
       "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
+        "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1796789880,
-        "narHash": "sha256-rAefpnwrR+ktZKaIT/mJyNRYGNlzlbvfyvaQQ2QbTHo=",
-        "owner": "schiffy91",
+        "lastModified": 1797158292,
+        "narHash": "sha256-J/gQ5mASrPRc782r/ZQpLvQ58sG3bxZGJY3RHfGaAa4=",
+        "owner": "btr-apps",
         "repo": "btrc",
-        "rev": "de03d787c80a073a9133a8c0fa17473ed488bb07",
+        "rev": "f487862fb35bb8e91cc24cd4c6da25348ae618b8",
         "type": "github"
       },
       "original": {
-        "owner": "schiffy91",
+        "owner": "btr-apps",
         "repo": "btrc",
         "type": "github"
       }
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1796087880,
-        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "lastModified": 1796171705,
+        "narHash": "sha256-I9pn9wdXH4dhwQGMhbLLtUeVp1t4Rh1Y9s1PMA6SPaY=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "rev": "38ecf12a383071a988ae94e929e06447d74a34e4",
         "type": "github"
       },
       "original": {
         "owner": "NixOS",
-        "ref": "nixos-unstable",
+        "ref": "nixpkgs-26.05-darwin",
         "repo": "nixpkgs",
         "type": "github"
       }
@@ -39,7 +37,10 @@
     "root": {
       "inputs": {
         "btrc": "btrc",
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": [
+          "btrc",
+          "nixpkgs"
+        ]
       }
     }
   },

@@ -113,7 +113,7 @@ class TrayScenario {
 
         print("Escape closes it, and the program ends");
         self.machine.sendKey("esc");
-        self.machine.waitUntil("! pgrep -x .drive-status-w && ! pgrep -x btrdrive-status", 30);
+        self.machine.waitUntil("! pgrep -x .btrdrive-statu && ! pgrep -x btrdrive-status", 30);
         Check.that(self.machine.succeed("journalctl --no-pager | grep -c -E 'btrdrive-status.*(dumped core|terminated abnormally)' || true").trim() == "0", "without a crash");
 
         print("Many deletions at once wait for a yes: the tray says so and the window lists them");
@@ -136,7 +136,7 @@ class TrayScenario {
         self.machine.waitUntil(f"! test -e {self.drive.mount}/Archive", 30);
         Check.that(true, "after the yes the folder is gone here too");
         self.machine.sendKey("esc");
-        self.machine.waitUntil("! pgrep -x .drive-status-w && ! pgrep -x btrdrive-status", 30);
+        self.machine.waitUntil("! pgrep -x .btrdrive-statu && ! pgrep -x btrdrive-status", 30);
 
         print("A full Drive asks for attention in the tray and the status window");
         self.drive.control("quota?bytes=1");
@@ -170,7 +170,7 @@ class TrayScenario {
         self.drive.control("revoke?accept=refresh-ok");
         self.shows("synced", "Up to date", "once the sign-in is accepted again it returns to up to date");
         self.machine.sendKey("esc");
-        self.machine.waitUntil("! pgrep -x .drive-status-w && ! pgrep -x btrdrive-status", 30);
+        self.machine.waitUntil("! pgrep -x .btrdrive-statu && ! pgrep -x btrdrive-status", 30);
 
         print("The Drive out of reach, then the engine gone");
         self.drive.stop("btrdrive-fake");
