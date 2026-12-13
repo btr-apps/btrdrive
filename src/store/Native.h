@@ -32,43 +32,43 @@
 // Native filesystem, durability, process-identity, and Unicode NFC primitives
 // shared across Linux and macOS.
 
-typedef struct DriveBufferStorage {
+typedef struct BtrDriveBufferStorage {
 	unsigned char *bytes;
 	size_t length;
-} *DriveBufferHandle;
+} *BtrDriveBufferHandle;
 
-typedef struct DriveTextStorage {
+typedef struct BtrDriveTextStorage {
 	char *text;
-} *DriveTextHandle;
+} *BtrDriveTextHandle;
 
-static inline void driveBufferRelease(DriveBufferHandle handle) {
+static inline void btrdriveBufferRelease(BtrDriveBufferHandle handle) {
 	if (!handle) { return; }
 	free(handle->bytes);
 	free(handle);
 }
 
-static inline const unsigned char *driveBufferBytes(DriveBufferHandle handle) {
+static inline const unsigned char *btrdriveBufferBytes(BtrDriveBufferHandle handle) {
 	static const unsigned char empty = 0;
 	if (!handle || !handle->bytes) { return &empty; }
 	return handle->bytes;
 }
 
-static inline int driveBufferLength(DriveBufferHandle handle) {
+static inline int btrdriveBufferLength(BtrDriveBufferHandle handle) {
 	return handle && handle->bytes ? (int)handle->length : 0;
 }
 
-static inline void driveTextRelease(DriveTextHandle handle) {
+static inline void btrdriveTextRelease(BtrDriveTextHandle handle) {
 	if (!handle) { return; }
 	free(handle->text);
 	free(handle);
 }
 
-static inline const char *driveTextValue(DriveTextHandle handle) {
+static inline const char *btrdriveTextValue(BtrDriveTextHandle handle) {
 	return (handle && handle->text) ? handle->text : "";
 }
 
-static inline DriveTextHandle driveTextAdopt(char* owned) {
-	DriveTextHandle handle = (DriveTextHandle)calloc(1, sizeof(*handle));
+static inline BtrDriveTextHandle btrdriveTextAdopt(char* owned) {
+	BtrDriveTextHandle handle = (BtrDriveTextHandle)calloc(1, sizeof(*handle));
 	if (!handle) {
 		free(owned);
 		return NULL;
@@ -77,15 +77,15 @@ static inline DriveTextHandle driveTextAdopt(char* owned) {
 	return handle;
 }
 
-static inline DriveTextHandle driveTextCopy(const char* src, size_t len) {
+static inline BtrDriveTextHandle btrdriveTextCopy(const char* src, size_t len) {
 	char* copy = (char*)malloc(len + 1u);
 	if (!copy) { return NULL; }
 	if (len > 0u) { memcpy(copy, src, len); }
 	copy[len] = '\0';
-	return driveTextAdopt(copy);
+	return btrdriveTextAdopt(copy);
 }
 
-static inline int driveFsyncFd(int descriptor) {
+static inline int btrdriveFsyncFd(int descriptor) {
 	if (descriptor < 0) {
 		errno = EBADF;
 		return -1;
@@ -96,26 +96,26 @@ static inline int driveFsyncFd(int descriptor) {
 	return fsync(descriptor);
 }
 
-static inline int driveSyncDir(const char* dirPath) {
+static inline int btrdriveSyncDir(const char* dirPath) {
 	if (!dirPath || dirPath[0] == '\0') { return -1; }
 	int descriptor = open(dirPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (descriptor < 0) { return -1; }
-	int result = driveFsyncFd(descriptor);
+	int result = btrdriveFsyncFd(descriptor);
 	close(descriptor);
 	return result;
 }
 
-static inline int driveSyncParentOf(const char* path) {
+static inline int btrdriveSyncParentOf(const char* path) {
 	if (!path || path[0] == '\0') { return -1; }
 	const char* slash = strrchr(path, '/');
-	if (!slash) { return driveSyncDir("."); }
-	if (slash == path) { return driveSyncDir("/"); }
+	if (!slash) { return btrdriveSyncDir("."); }
+	if (slash == path) { return btrdriveSyncDir("/"); }
 	size_t dirLen = (size_t)(slash - path);
 	char* dir = (char*)malloc(dirLen + 1u);
 	if (!dir) { return -1; }
 	memcpy(dir, path, dirLen);
 	dir[dirLen] = '\0';
-	int result = driveSyncDir(dir);
+	int result = btrdriveSyncDir(dir);
 	free(dir);
 	return result;
 }
@@ -123,7 +123,7 @@ static inline int driveSyncParentOf(const char* path) {
 // Atomic durable write: creates a unique sibling temp file with explicit mode
 // (fchmod before writing), writes all bytes, flushes with F_FULLFSYNC/fsync,
 // closes, renames into place, and fsyncs the parent directory.
-static inline int driveWriteAtomicDurable(const char* path, const char* content, int mode) {
+static inline int btrdriveWriteAtomicDurable(const char* path, const char* content, int mode) {
 	if (!path || path[0] == '\0') {
 		errno = EINVAL;
 		return -1;
@@ -212,7 +212,7 @@ static inline int driveWriteAtomicDurable(const char* path, const char* content,
 		done += (size_t)wrote;
 	}
 
-	if (driveFsyncFd(fd) != 0) {
+	if (btrdriveFsyncFd(fd) != 0) {
 		int saved = errno;
 		close(fd);
 		unlink(tmpPath);
@@ -237,7 +237,7 @@ static inline int driveWriteAtomicDurable(const char* path, const char* content,
 		errno = saved;
 		return -1;
 	}
-	int dirRc = driveSyncDir(dir);
+	int dirRc = btrdriveSyncDir(dir);
 	int saved = errno;
 	free(tmpPath);
 	free(dir);
@@ -245,37 +245,37 @@ static inline int driveWriteAtomicDurable(const char* path, const char* content,
 	return dirRc == 0 ? 0 : -1;
 }
 
-static inline int driveRemoveDurable(const char* path) {
+static inline int btrdriveRemoveDurable(const char* path) {
 	if (!path || path[0] == '\0') { return -1; }
 	if (unlink(path) != 0) {
 		if (errno == ENOENT) { return 0; }
 		return -1;
 	}
-	(void)driveSyncParentOf(path);
+	(void)btrdriveSyncParentOf(path);
 	return 0;
 }
 
-static inline long long driveStatSize(int descriptor) {
+static inline long long btrdriveStatSize(int descriptor) {
 	struct stat status;
 	return fstat(descriptor, &status) == 0 ? (long long)status.st_size : -1LL;
 }
 
-static inline long long driveStatBlocks(int descriptor) {
+static inline long long btrdriveStatBlocks(int descriptor) {
 	struct stat status;
 	return fstat(descriptor, &status) == 0 ? (long long)status.st_blocks : -1LL;
 }
 
-static inline int driveStatLinks(int descriptor) {
+static inline int btrdriveStatLinks(int descriptor) {
 	struct stat status;
 	return fstat(descriptor, &status) == 0 ? (int)status.st_nlink : 0;
 }
 
-static inline long long driveStatNumber(int descriptor) {
+static inline long long btrdriveStatNumber(int descriptor) {
 	struct stat status;
 	return fstat(descriptor, &status) == 0 ? (long long)status.st_ino : -1LL;
 }
 
-static inline long long driveStatModifiedMs(int descriptor) {
+static inline long long btrdriveStatModifiedMs(int descriptor) {
 	struct stat status;
 	if (fstat(descriptor, &status) != 0) { return -1LL; }
 #if defined(__APPLE__)
@@ -285,7 +285,7 @@ static inline long long driveStatModifiedMs(int descriptor) {
 #endif
 }
 
-static inline long long driveStatAccessedSec(int descriptor) {
+static inline long long btrdriveStatAccessedSec(int descriptor) {
 	struct stat status;
 	if (fstat(descriptor, &status) != 0) { return -1LL; }
 #if defined(__APPLE__)
@@ -297,18 +297,18 @@ static inline long long driveStatAccessedSec(int descriptor) {
 
 // Open without following a final symbolic link; `mode` 0 a directory or file
 // to look at, 1 a file to read and write, 2 the same, created if missing.
-static inline int driveOpen(const char* path, int mode) {
+static inline int btrdriveOpen(const char* path, int mode) {
 	int flags = O_CLOEXEC | O_NOFOLLOW | (mode == 0 ? O_RDONLY : O_RDWR) | (mode == 2 ? O_CREAT : 0);
 	return open(path, flags, 0644);
 }
 
-static inline int driveOpenAt(int directory, const char* name, int mode) {
+static inline int btrdriveOpenAt(int directory, const char* name, int mode) {
 	int flags = O_CLOEXEC | O_NOFOLLOW | (mode == 0 ? O_RDONLY : O_RDWR) | (mode == 2 ? O_CREAT : 0);
 	return openat(directory, name, flags, 0644);
 }
 
 // Open the file a path descriptor names, for real.
-static inline int driveReopen(int descriptor, int writeFlag) {
+static inline int btrdriveReopen(int descriptor, int writeFlag) {
 #if defined(__APPLE__)
 	char pathBuf[MAXPATHLEN];
 	if (fcntl(descriptor, F_GETPATH, pathBuf) != 0) { return -1; }
@@ -321,7 +321,7 @@ static inline int driveReopen(int descriptor, int writeFlag) {
 }
 
 // The same, with the flags the caller asked for (append, truncate, write only).
-static inline int driveReopenFlags(int descriptor, int flags) {
+static inline int btrdriveReopenFlags(int descriptor, int flags) {
 #if defined(__APPLE__)
 	char pathBuf[MAXPATHLEN];
 	if (fcntl(descriptor, F_GETPATH, pathBuf) != 0) { return -1; }
@@ -333,12 +333,12 @@ static inline int driveReopenFlags(int descriptor, int flags) {
 #endif
 }
 
-static inline void driveCloseDescriptor(int descriptor) {
+static inline void btrdriveCloseDescriptor(int descriptor) {
 	if (descriptor >= 0) { close(descriptor); }
 }
 
 // Add one line to the end of a file, creating it (0600) and syncing; 0, or -1.
-static inline int driveAppend(const char* path, const char* line) {
+static inline int btrdriveAppend(const char* path, const char* line) {
 	int descriptor = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
 	if (descriptor < 0) { return -1; }
 	size_t length = strlen(line);
@@ -353,19 +353,19 @@ static inline int driveAppend(const char* path, const char* line) {
 		}
 		done += (size_t)wrote;
 	}
-	if (!failed && driveFsyncFd(descriptor) != 0) { failed = 1; }
+	if (!failed && btrdriveFsyncFd(descriptor) != 0) { failed = 1; }
 	close(descriptor);
 	return failed ? -1 : 0;
 }
 
 // Read up to `size` bytes at `offset`. Returns NULL (with errno set) on I/O error,
 // never masking pread errors as EOF. Genuine EOF returns a valid handle with length < size (or 0).
-static inline DriveBufferHandle driveReadAtBytes(int descriptor, int size, long long offset) {
+static inline BtrDriveBufferHandle btrdriveReadAtBytes(int descriptor, int size, long long offset) {
 	if (descriptor < 0 || size < 0 || offset < 0LL) {
 		errno = descriptor < 0 ? EBADF : EINVAL;
 		return NULL;
 	}
-	DriveBufferHandle handle = (DriveBufferHandle)calloc(1, sizeof(*handle));
+	BtrDriveBufferHandle handle = (BtrDriveBufferHandle)calloc(1, sizeof(*handle));
 	if (!handle) { return NULL; }
 	if (size == 0) { return handle; }
 	handle->bytes = (unsigned char*)malloc((size_t)size);
@@ -391,45 +391,45 @@ static inline DriveBufferHandle driveReadAtBytes(int descriptor, int size, long 
 	return handle;
 }
 
-static inline DriveTextHandle driveAttributeText(int descriptor, const char* name) {
-	if (descriptor < 0 || !name) { return driveTextCopy("", 0u); }
+static inline BtrDriveTextHandle btrdriveAttributeText(int descriptor, const char* name) {
+	if (descriptor < 0 || !name) { return btrdriveTextCopy("", 0u); }
 	char stackBuf[1024];
 #if defined(__APPLE__)
 	ssize_t length = fgetxattr(descriptor, name, stackBuf, sizeof(stackBuf) - 1u, 0, 0);
 	if (length < 0 && errno == ERANGE) {
 		ssize_t needed = fgetxattr(descriptor, name, NULL, 0, 0, 0);
-		if (needed <= 0) { return driveTextCopy("", 0u); }
+		if (needed <= 0) { return btrdriveTextCopy("", 0u); }
 		char* big = (char*)malloc((size_t)needed + 1u);
 		if (!big) { return NULL; }
 		length = fgetxattr(descriptor, name, big, (size_t)needed, 0, 0);
 		if (length < 0) {
 			free(big);
-			return driveTextCopy("", 0u);
+			return btrdriveTextCopy("", 0u);
 		}
 		big[length] = '\0';
-		return driveTextAdopt(big);
+		return btrdriveTextAdopt(big);
 	}
 #else
 	ssize_t length = fgetxattr(descriptor, name, stackBuf, sizeof(stackBuf) - 1u);
 	if (length < 0 && errno == ERANGE) {
 		ssize_t needed = fgetxattr(descriptor, name, NULL, 0);
-		if (needed <= 0) { return driveTextCopy("", 0u); }
+		if (needed <= 0) { return btrdriveTextCopy("", 0u); }
 		char* big = (char*)malloc((size_t)needed + 1u);
 		if (!big) { return NULL; }
 		length = fgetxattr(descriptor, name, big, (size_t)needed);
 		if (length < 0) {
 			free(big);
-			return driveTextCopy("", 0u);
+			return btrdriveTextCopy("", 0u);
 		}
 		big[length] = '\0';
-		return driveTextAdopt(big);
+		return btrdriveTextAdopt(big);
 	}
 #endif
-	if (length > 0) { return driveTextCopy(stackBuf, (size_t)length); }
-	return driveTextCopy("", 0u);
+	if (length > 0) { return btrdriveTextCopy(stackBuf, (size_t)length); }
+	return btrdriveTextCopy("", 0u);
 }
 
-static inline int driveSetAttribute(int descriptor, const char* name, const char* value) {
+static inline int btrdriveSetAttribute(int descriptor, const char* name, const char* value) {
 #if defined(__APPLE__)
 	return fsetxattr(descriptor, name, value, strlen(value), 0, 0) != 0 ? -errno : 0;
 #else
@@ -437,7 +437,7 @@ static inline int driveSetAttribute(int descriptor, const char* name, const char
 #endif
 }
 
-static inline int driveRemoveAttribute(int descriptor, const char* name) {
+static inline int btrdriveRemoveAttribute(int descriptor, const char* name) {
 #if defined(__APPLE__)
 	return fremovexattr(descriptor, name, 0) != 0 ? -errno : 0;
 #else
@@ -445,10 +445,10 @@ static inline int driveRemoveAttribute(int descriptor, const char* name) {
 #endif
 }
 
-static inline int driveResize(int descriptor, long size) { return ftruncate(descriptor, (off_t)size); }
+static inline int btrdriveResize(int descriptor, long size) { return ftruncate(descriptor, (off_t)size); }
 
 // A moment as this machine's clock shows it, to the minute.
-static inline DriveTextHandle driveFormatLocalTime(long long seconds) {
+static inline BtrDriveTextHandle btrdriveFormatLocalTime(long long seconds) {
 	char buf[64];
 	buf[0] = '\0';
 	time_t moment = (time_t)seconds;
@@ -456,31 +456,31 @@ static inline DriveTextHandle driveFormatLocalTime(long long seconds) {
 	if (localtime_r(&moment, &parts) != NULL) {
 		strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", &parts);
 	}
-	return driveTextCopy(buf, strlen(buf));
+	return btrdriveTextCopy(buf, strlen(buf));
 }
 
-static inline long long driveNowSeconds(void) {
+static inline long long btrdriveNowSeconds(void) {
 	return (long long)time(NULL);
 }
 
-static inline int driveLastErrno(void) {
+static inline int btrdriveLastErrno(void) {
 	return errno;
 }
 
-static inline bool driveOpenTruncating(int flags) {
+static inline bool btrdriveOpenTruncating(int flags) {
 	return (flags & O_TRUNC) != 0;
 }
 
-static inline bool driveOpenWriting(int flags) {
+static inline bool btrdriveOpenWriting(int flags) {
 	return (flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC) != 0;
 }
 
-static inline int driveErrnoRofs(void) { return EROFS; }
-static inline int driveErrnoBusy(void) { return EBUSY; }
-static inline int driveErrnoNxio(void) { return ENXIO; }
+static inline int btrdriveErrnoRofs(void) { return EROFS; }
+static inline int btrdriveErrnoBusy(void) { return EBUSY; }
+static inline int btrdriveErrnoNxio(void) { return ENXIO; }
 
 // Set the modification time and leave the access time alone.
-static inline int driveSetModified(int descriptor, long seconds, long nanoseconds) {
+static inline int btrdriveSetModified(int descriptor, long seconds, long nanoseconds) {
 	struct timespec times[2];
 	times[0].tv_sec = 0;
 	times[0].tv_nsec = UTIME_OMIT;
@@ -490,7 +490,7 @@ static inline int driveSetModified(int descriptor, long seconds, long nanosecond
 }
 
 // Set the access time and leave the modification time alone.
-static inline int driveSetAccessed(int descriptor, long seconds) {
+static inline int btrdriveSetAccessed(int descriptor, long seconds) {
 	struct timespec times[2];
 	times[0].tv_sec = (time_t)seconds;
 	times[0].tv_nsec = 0;
@@ -500,7 +500,7 @@ static inline int driveSetAccessed(int descriptor, long seconds) {
 }
 
 // Give back all of a file's blocks and mark it not downloaded, only when nothing else has it open.
-static inline int driveEvict(int descriptor) {
+static inline int btrdriveEvict(int descriptor) {
 	struct stat status;
 #if defined(__linux__)
 	sigset_t sigioSet;
@@ -538,7 +538,7 @@ static inline int driveEvict(int descriptor) {
 }
 
 // Make `target` share `source`'s blocks, where the filesystem can: 0, or -1 with errno.
-static inline int driveClone(int target, int source) {
+static inline int btrdriveClone(int target, int source) {
 #if defined(__linux__) && defined(FICLONE)
 	return ioctl(target, FICLONE, source);
 #else
@@ -550,14 +550,14 @@ static inline int driveClone(int target, int source) {
 }
 
 // Let the file's owner write to it. 0, or -1.
-static inline int driveOwnerWritable(const char* path) {
+static inline int btrdriveOwnerWritable(const char* path) {
 	struct stat status;
 	if (stat(path, &status) != 0) { return -1; }
 	return (status.st_mode & S_IWUSR) != 0 ? 0 : chmod(path, (status.st_mode & 07777) | S_IWUSR);
 }
 
 // Take a lock that lasts as long as this process: the descriptor, or -1 when another process holds it.
-static inline int driveLock(const char* path) {
+static inline int btrdriveLock(const char* path) {
 	int descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
 	if (descriptor < 0) { return -1; }
 	if (flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
@@ -568,27 +568,27 @@ static inline int driveLock(const char* path) {
 }
 
 // Write everything the filesystem holding `path` has pending to its disk. 0, or -1.
-static inline int driveSyncVolume(const char* path) {
+static inline int btrdriveSyncVolume(const char* path) {
 	int descriptor = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (descriptor < 0) { return -1; }
 #if defined(__linux__)
 	int result = syncfs(descriptor);
 #else
-	int result = driveFsyncFd(descriptor);
+	int result = btrdriveFsyncFd(descriptor);
 #endif
 	close(descriptor);
 	return result;
 }
 
 // Bytes free for an ordinary user on the filesystem holding `path`, or -1.
-static inline long driveFreeBytes(const char* path) {
+static inline long btrdriveFreeBytes(const char* path) {
 	struct statvfs status;
 	if (statvfs(path, &status) != 0) { return -1; }
 	return (long)((unsigned long long)status.f_bavail * (unsigned long long)status.f_frsize);
 }
 
 // Give back the disk blocks of a range; the file keeps its size and reads there find a hole again.
-static inline int driveRelease(int descriptor, long offset, long length) {
+static inline int btrdriveRelease(int descriptor, long offset, long length) {
 #if defined(__linux__)
 	return fallocate(descriptor, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)offset, (off_t)length);
 #elif defined(__APPLE__) && defined(F_PUNCHHOLE)
@@ -608,13 +608,13 @@ static inline int driveRelease(int descriptor, long offset, long length) {
 
 // Where the next data (`hole` 0) or hole (1) starts at or after `offset`:
 // the offset, or -1 when there is none before the end.
-static inline long driveSeek(int descriptor, long offset, int hole) {
+static inline long btrdriveSeek(int descriptor, long offset, int hole) {
 	off_t found = lseek(descriptor, (off_t)offset, hole ? SEEK_HOLE : SEEK_DATA);
 	return found < 0 ? -1 : (long)found;
 }
 
 // Copy `length` bytes from `sourceOffset` in `source` to `targetOffset` in `target`.
-static inline int driveCopyRange(int target, long targetOffset, int source, long sourceOffset, long length) {
+static inline int btrdriveCopyRange(int target, long targetOffset, int source, long sourceOffset, long length) {
 	unsigned char buffer[65536];
 	long done = 0;
 	while (done < length) {
@@ -643,20 +643,20 @@ static inline int driveCopyRange(int target, long targetOffset, int source, long
 }
 
 // Copy `length` bytes from the start of `source` to `offset` in `target`.
-static inline int driveCopyInto(int target, long offset, int source, long length) {
-	return driveCopyRange(target, offset, source, 0L, length);
+static inline int btrdriveCopyInto(int target, long offset, int source, long length) {
+	return btrdriveCopyRange(target, offset, source, 0L, length);
 }
 
 // Read a file to full EOF, growing the buffer dynamically (never truncating at 8192 bytes).
 // Returns NULL (preserving errno) on open or read error instead of masking errors as EOF.
-static inline DriveBufferHandle driveReadAllBytes(const char* path) {
+static inline BtrDriveBufferHandle btrdriveReadAllBytes(const char* path) {
 	if (!path) {
 		errno = EINVAL;
 		return NULL;
 	}
 	int descriptor = open(path, O_RDONLY | O_CLOEXEC);
 	if (descriptor < 0) { return NULL; }
-	DriveBufferHandle handle = (DriveBufferHandle)calloc(1, sizeof(*handle));
+	BtrDriveBufferHandle handle = (BtrDriveBufferHandle)calloc(1, sizeof(*handle));
 	if (!handle) {
 		close(descriptor);
 		return NULL;
@@ -710,34 +710,34 @@ static inline DriveBufferHandle driveReadAllBytes(const char* path) {
 }
 
 // Executable path for a process id: `proc_pidpath()` on macOS, `/proc/<pid>/exe` on Linux.
-static inline DriveTextHandle driveProcessPath(int pid) {
-	if (pid <= 0) { return driveTextCopy("", 0u); }
+static inline BtrDriveTextHandle btrdriveProcessPath(int pid) {
+	if (pid <= 0) { return btrdriveTextCopy("", 0u); }
 #if defined(__APPLE__)
 	char pathBuf[PROC_PIDPATHINFO_MAXSIZE];
 	int length = proc_pidpath(pid, pathBuf, (uint32_t)sizeof(pathBuf));
-	if (length <= 0) { return driveTextCopy("", 0u); }
-	return driveTextCopy(pathBuf, (size_t)length);
+	if (length <= 0) { return btrdriveTextCopy("", 0u); }
+	return btrdriveTextCopy(pathBuf, (size_t)length);
 #elif defined(__linux__)
 	char linkPath[64];
 	char pathBuf[4096];
 	if (snprintf(linkPath, sizeof(linkPath), "/proc/%d/exe", pid) >= (int)sizeof(linkPath)) {
-		return driveTextCopy("", 0u);
+		return btrdriveTextCopy("", 0u);
 	}
 	ssize_t length = readlink(linkPath, pathBuf, sizeof(pathBuf) - 1u);
-	if (length <= 0) { return driveTextCopy("", 0u); }
-	return driveTextCopy(pathBuf, (size_t)length);
+	if (length <= 0) { return btrdriveTextCopy("", 0u); }
+	return btrdriveTextCopy(pathBuf, (size_t)length);
 #else
-	return driveTextCopy("", 0u);
+	return btrdriveTextCopy("", 0u);
 #endif
 }
 
 // Process argv bytes separated by NUL bytes (matching `/proc/<pid>/cmdline`).
-static inline DriveBufferHandle driveProcessArguments(int pid) {
+static inline BtrDriveBufferHandle btrdriveProcessArguments(int pid) {
 	if (pid <= 0) { return NULL; }
 #if defined(__linux__)
 	char path[64];
 	if (snprintf(path, sizeof(path), "/proc/%d/cmdline", pid) >= (int)sizeof(path)) { return NULL; }
-	return driveReadAllBytes(path);
+	return btrdriveReadAllBytes(path);
 #elif defined(__APPLE__)
 	int mib[3] = { CTL_KERN, KERN_PROCARGS2, pid };
 	size_t size = 0u;
@@ -769,7 +769,7 @@ static inline DriveBufferHandle driveProcessArguments(int pid) {
 		}
 	}
 	size_t argLen = pos > argStart ? (pos - argStart) : 0u;
-	DriveBufferHandle handle = (DriveBufferHandle)calloc(1, sizeof(*handle));
+	BtrDriveBufferHandle handle = (BtrDriveBufferHandle)calloc(1, sizeof(*handle));
 	if (!handle) {
 		free(raw);
 		return NULL;
@@ -791,18 +791,18 @@ static inline DriveBufferHandle driveProcessArguments(int pid) {
 #endif
 }
 
-static inline DriveTextHandle driveNormalizeNfc(const char* text) {
-	char* normalized = driveUnicodeNormalizeNfc(text);
+static inline BtrDriveTextHandle btrdriveNormalizeNfc(const char* text) {
+	char* normalized = btrdriveUnicodeNormalizeNfc(text);
 	if (!normalized) { return NULL; }
-	return driveTextAdopt(normalized);
+	return btrdriveTextAdopt(normalized);
 }
 
 // A directory's entries with their kinds, as the directory itself gives them: for each, one character (d
 // a folder, l a link, f anything else), the name and a zero byte.
-static inline DriveBufferHandle driveListKinds(const char* path, int foldersOnly) {
+static inline BtrDriveBufferHandle btrdriveListKinds(const char* path, int foldersOnly) {
 	DIR* directory = opendir(path);
 	if (!directory) { return NULL; }
-	DriveBufferHandle handle = (DriveBufferHandle)calloc(1, sizeof(*handle));
+	BtrDriveBufferHandle handle = (BtrDriveBufferHandle)calloc(1, sizeof(*handle));
 	size_t capacity = 0u;
 	struct dirent* entry;
 	while (handle && (entry = readdir(directory)) != NULL) {
@@ -835,7 +835,7 @@ static inline DriveBufferHandle driveListKinds(const char* path, int foldersOnly
 }
 
 // How many entries a directory has; -1 when it cannot be read.
-static inline long long driveCountEntries(const char* path) {
+static inline long long btrdriveCountEntries(const char* path) {
 	DIR* directory = opendir(path);
 	if (!directory) { return -1; }
 	long long count = 0;
@@ -849,12 +849,12 @@ static inline long long driveCountEntries(const char* path) {
 	return count;
 }
 
-static inline int driveLink(const char* existing, const char* created) { return link(existing, created); }
+static inline int btrdriveLink(const char* existing, const char* created) { return link(existing, created); }
 
-static inline int driveRename(const char* from, const char* to) { return rename(from, to); }
+static inline int btrdriveRename(const char* from, const char* to) { return rename(from, to); }
 
-static inline int driveRemove(const char* path) { return unlink(path); }
+static inline int btrdriveRemove(const char* path) { return unlink(path); }
 
-static inline int driveRemoveDirectory(const char* path) { return rmdir(path); }
+static inline int btrdriveRemoveDirectory(const char* path) { return rmdir(path); }
 
-static inline int driveSynchronize(int descriptor) { return driveFsyncFd(descriptor); }
+static inline int btrdriveSynchronize(int descriptor) { return btrdriveFsyncFd(descriptor); }

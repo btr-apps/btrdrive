@@ -1,5 +1,5 @@
 manifest-version = 1
 [package]
-name = "drive_dialog_tests"
+name = "btrdrive_dialog_tests"
 [dependencies]
 testkit = { path = "../testkit" }

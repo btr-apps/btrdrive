@@ -249,7 +249,7 @@ class Uploader {
         int back = 0;
         for id in chain {
             int outcome = 0;
-            try { outcome = self.returned(id, pending); } catch (string error) { Console.error(f"drive: {error}"); }
+            try { outcome = self.returned(id, pending); } catch (string error) { Console.error(f"btrdrive: {error}"); }
             if (outcome == 0) {
                 self.remember();
                 return back > 0 ? back : -1;
@@ -273,7 +273,7 @@ class Uploader {
         string targetId = self.findHeldRemovalId(targetPath);
         if (targetId.isEmpty()) { return 0; }
         bool done = false;
-        try { done = self.remove(targetId); } catch (string error) { Console.error(f"drive: {error}"); }
+        try { done = self.remove(targetId); } catch (string error) { Console.error(f"btrdrive: {error}"); }
         self.follow();
         if (!done) { return -1; }
         self.removals.removeAll(targetId);
@@ -298,7 +298,7 @@ class Uploader {
             Vector<string> waiting = [];
             for id in self.removals {
                 int outcome = 0;
-                try { outcome = self.returned(id, pending); } catch (string error) { Console.error(f"drive: {error}"); }
+                try { outcome = self.returned(id, pending); } catch (string error) { Console.error(f"btrdrive: {error}"); }
                 if (outcome == 0) {
                     waiting.push(id);
                     continue;
@@ -421,19 +421,19 @@ class Uploader {
             return false;
         }
         if (failure.kind == DRIVE_FULL) {
-            if (!self.driveFull()) { Console.error(f"drive: {what}: {failure.describe()}"); }
+            if (!self.driveFull()) { Console.error(f"btrdrive: {what}: {failure.describe()}"); }
             self.fullUntil = MonotonicClock.milliseconds() + (long long)self.fullSeconds * 1000LL;
             return false;
         }
         string reason = failure.describe();
         if (path.isEmpty()) {
-            Console.error(f"drive: {what}: {reason}");
+            Console.error(f"btrdrive: {what}: {reason}");
             return false;
         }
         long long now = MonotonicClock.milliseconds();
         if (self.refused.has(path)) {
             UploadRefusal previous = self.refused.get(path);
-            if (previous.reason != reason) { Console.error(f"drive: {what}: {reason}"); }
+            if (previous.reason != reason) { Console.error(f"btrdrive: {what}: {reason}"); }
             previous.reason = reason;
             previous.shape = shape;
             int shift = previous.attempts < 9 ? previous.attempts : 9;
@@ -442,7 +442,7 @@ class Uploader {
             previous.attempts++;
             previous.until = now + pause;
         } else {
-            Console.error(f"drive: {what}: {reason}");
+            Console.error(f"btrdrive: {what}: {reason}");
             long long pause = (long long)self.refusalSeconds * 1000LL;
             if (pause > 3600000LL) { pause = 3600000LL; }
             self.refused.put(path, UploadRefusal(reason, shape, now + pause));
@@ -648,7 +648,7 @@ class Uploader {
         self.doubted.remove(path);
         if (opened != null && opened.attribute("id") == sent.id) { return; }
         if (opened == null || !opened.attribute("id").isEmpty()) {
-            if (self.api.trash(sent.id) == null) { Console.error(f"drive: {path} changed here while it was being sent, and the copy that arrived on the Drive could not be trashed"); }
+            if (self.api.trash(sent.id) == null) { Console.error(f"btrdrive: {path} changed here while it was being sent, and the copy that arrived on the Drive could not be trashed"); }
             return;
         }
         StoreFile held = opened;
@@ -859,7 +859,7 @@ class Uploader {
         int totalDeletions = self.recentDeletions.length + self.removals.length;
         if (self.removals.length > 0) {
             if (!self.allowed && Planner.tooManyDeletions(totalDeletions, self.store.entryCount() + totalDeletions, self.deleteLimit, self.deletePercent)) {
-                if (!self.braked) { Console.error(f"drive: {self.removals.length} deletions ({totalDeletions} in the last {self.deleteWindowSeconds} s) are waiting for 'drive resume'"); }
+                if (!self.braked) { Console.error(f"btrdrive: {self.removals.length} deletions ({totalDeletions} in the last {self.deleteWindowSeconds} s) are waiting for 'btrdrive resume'"); }
                 self.braked = true;
             } else {
                 while (self.tried < self.removals.length) {
@@ -868,7 +868,7 @@ class Uploader {
                         return;
                     }
                     bool done = false;
-                    try { done = self.remove(self.removals.get(self.tried)); } catch (string error) { Console.error(f"drive: {error}"); }
+                    try { done = self.remove(self.removals.get(self.tried)); } catch (string error) { Console.error(f"btrdrive: {error}"); }
                     self.follow();
                     worked++;
                     if (done) { self.removals.remove(self.tried); } else { self.tried++; }
@@ -896,7 +896,7 @@ class Uploader {
             string path = self.paths.pop();
             self.listed.remove(path);
             bool done = false;
-            try { done = self.sync(path); } catch (string error) { Console.error(f"drive: {error}"); }
+            try { done = self.sync(path); } catch (string error) { Console.error(f"btrdrive: {error}"); }
             if (!done) { self.later.push(path); }
             self.follow();
         }

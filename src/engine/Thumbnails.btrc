@@ -200,7 +200,7 @@ class Thumbnails {
                 out.appendBytes(self.textChunk("Thumb::URI", uri));
                 out.appendBytes(self.textChunk("Thumb::MTime", f"{mtimeSecs}"));
                 out.appendBytes(self.textChunk("Thumb::Size", f"{fileSize}"));
-                out.appendBytes(self.textChunk("Software", "drive"));
+                out.appendBytes(self.textChunk("Software", "btrdrive"));
                 inserted = true;
             }
             pos = chunkEnd;
@@ -209,7 +209,7 @@ class Thumbnails {
         return inserted ? out : Bytes();
     }
 
-    // Whether a cached PNG in `~/.cache/thumbnails` was written by `drive` (so we never remove one Dolphin made from local content).
+    // Whether a cached PNG in `~/.cache/thumbnails` was written by `btrdrive` (so we never remove one Dolphin made from local content).
     class bool isDriveThumbnail(Bytes png) {
         if (!Thumbnails.isPng(png)) { return false; }
         int pos = 8;
@@ -223,7 +223,7 @@ class Thumbnails {
                 if (nul >= pos + 8 && nul < pos + 8 + len) {
                     string key = png.slice(pos + 8, nul).toStringLossy();
                     string val = png.slice(nul + 1, pos + 8 + len).toStringLossy();
-                    if (key == "Software" && val == "drive") { return true; }
+                    if (key == "Software" && val == "btrdrive") { return true; }
                 }
             }
             pos = pos + 12 + len;

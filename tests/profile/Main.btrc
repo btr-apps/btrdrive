@@ -47,21 +47,21 @@ class ProfileScenario {
         string started = self.seconds();
         self.drive.startEngine("--quiet 1 --pin Pinned", f"perf record -e cpu-clock -F 499 -o {self.samples} --");
         self.drive.startDoor();
-        self.machine.waitUntil(f"drive status --runtime {self.drive.runtime} | grep -q ' 0 to download' && test \"$(find {self.drive.store}/tree/Pinned -type f | wc -l)\" = {self.files}", 900);
+        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download' && test \"$(find {self.drive.store}/tree/Pinned -type f | wc -l)\" = {self.files}", 900);
         string downloaded = self.seconds();
         result.set("downloadSeconds", JSONValue.makeString(self.between(started, downloaded)));
         result.set("downloadRequests", JSONValue.makeString(self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/log?clear=1' | wc -l").trim()));
 
         print(f"{self.writes} files are written through the mount and sent");
         self.machine.succeed(f"mkdir {self.drive.mount}/Pinned/written && for n in $(seq 1 {self.writes}); do cp {self.drive.source}/small {self.drive.mount}/Pinned/written/new-$n || exit 1; done", 600);
-        self.machine.waitUntil(f"drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send' && test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.drive.store}/tree/Pinned/written/new-{self.writes} 2>/dev/null)\"", 900);
+        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send' && test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.drive.store}/tree/Pinned/written/new-{self.writes} 2>/dev/null)\"", 900);
         result.set("uploadSeconds", JSONValue.makeString(self.between(downloaded, self.seconds())));
         result.set("uploadRequests", JSONValue.makeString(self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/log?clear=1' | wc -l").trim()));
 
         print("The engine is asked to stop, so that perf writes what it sampled");
-        result.set("engineCpuSeconds", JSONValue.makeString(self.machine.succeed("awk '{ printf \"%.1f\", $1 / 1e9 }' <<< \"$(systemctl show -p CPUUsageNSec --value drive-engine.service)\"").trim()));
-        self.machine.succeed("systemctl kill --signal=INT drive-engine.service");
-        self.machine.waitUntil("! systemctl is-active --quiet drive-engine.service", 120);
+        result.set("engineCpuSeconds", JSONValue.makeString(self.machine.succeed("awk '{ printf \"%.1f\", $1 / 1e9 }' <<< \"$(systemctl show -p CPUUsageNSec --value btrdrive-engine.service)\"").trim()));
+        self.machine.succeed("systemctl kill --signal=INT btrdrive-engine.service");
+        self.machine.waitUntil("! systemctl is-active --quiet btrdrive-engine.service", 120);
         return result;
     }
 

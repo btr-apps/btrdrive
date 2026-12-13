@@ -27,11 +27,11 @@ class DialogScenario {
             string id = self.drive.folder("root", folder);
             for (int number = 1; number <= 6; number++) { self.drive.put(id, f"f{number}.bin", "photo"); }
         }
-        self.machine.succeed(f"install -d -o fixture {self.drive.store} {self.drive.runtime} && chown fixture /var/lib/drive-test/credentials.json");
-        string as = f"--uid=fixture --setenv=DRIVE_RUNTIME={self.drive.runtime} -p AmbientCapabilities=CAP_SYS_ADMIN";
-        self.machine.succeed(f"systemd-run --unit drive-door --collect {as} drive door --store {self.drive.store} --mount {self.mount} --runtime {self.drive.runtime} --allow-others");
+        self.machine.succeed(f"install -d -o fixture {self.drive.store} {self.drive.runtime} && chown fixture /var/lib/btrdrive-test/credentials.json");
+        string as = f"--uid=fixture --setenv=BTRDRIVE_RUNTIME={self.drive.runtime} -p AmbientCapabilities=CAP_SYS_ADMIN";
+        self.machine.succeed(f"systemd-run --unit btrdrive-door --collect {as} btrdrive door --store {self.drive.store} --mount {self.mount} --runtime {self.drive.runtime} --allow-others");
         self.machine.waitUntil(f"mountpoint -q {self.mount}");
-        self.machine.succeed(f"systemd-run --unit drive-engine --collect {as} drive engine --store {self.drive.store} --runtime {self.drive.runtime} --credentials /var/lib/drive-test/credentials.json --api {self.drive.fake} --chunk 65536 --follow 1 --budget-files 3 --ask /run/current-system/sw/bin/drive-ask-session --ask-seconds 120");
+        self.machine.succeed(f"systemd-run --unit btrdrive-engine --collect {as} btrdrive engine --store {self.drive.store} --runtime {self.drive.runtime} --credentials /var/lib/btrdrive-test/credentials.json --api {self.drive.fake} --chunk 65536 --follow 1 --budget-files 3 --ask /run/current-system/sw/bin/btrdrive-ask-session --ask-seconds 120");
         self.drive.connected();
         self.machine.waitUntil(f"test -e {self.mount}/Five/f6.bin && test -S /run/user/1000/wayland-0 && su - fixture -c 'XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show-environment' | grep -q WAYLAND_DISPLAY");
     }
@@ -42,7 +42,7 @@ class DialogScenario {
         try {
             screen.waitForText(f"{script}.py", self.lab.artifact(f"asked-{script}.ppm"), 120);
         } catch (string error) {
-            print(self.machine.succeed(f"cat /tmp/{script}.out; drive status --runtime {self.drive.runtime}; drive readers --runtime {self.drive.runtime}; journalctl -u drive-engine.service --no-pager | tail -15; journalctl _UID=1000 --no-pager | grep -v 'pam_unix\\|Started Session' | tail -40 || true"));
+            print(self.machine.succeed(f"cat /tmp/{script}.out; btrdrive status --runtime {self.drive.runtime}; btrdrive readers --runtime {self.drive.runtime}; journalctl -u btrdrive-engine.service --no-pager | tail -15; journalctl _UID=1000 --no-pager | grep -v 'pam_unix\\|Started Session' | tail -40 || true"));
             throw error;
         }
         screen.waitForText("Always Allow", self.lab.artifact(f"asked-{script}.ppm"), 30);
@@ -59,13 +59,13 @@ class DialogScenario {
         self.machine.sendKey("ret");
         self.machine.waitUntil("grep -q 'read 6' /tmp/backup.out");
         Check.that(true, "Allow once lets the waiting reads finish");
-        self.machine.waitUntil("! pgrep -x drive-ask");
+        self.machine.waitUntil("! pgrep -x btrdrive-ask");
 
         print("Block refuses the program, now and afterwards");
         self.crawl("index", "Two");
         self.asks(screen, "index");
         self.machine.sendKey("d");  // bare D must be ignored to prevent accidental permanent block
-        Check.that(self.machine.succeed("pgrep -x drive-ask || true").trim() != "", "bare D does not dismiss or block");
+        Check.that(self.machine.succeed("pgrep -x btrdrive-ask || true").trim() != "", "bare D does not dismiss or block");
         self.machine.sendKey("ctrl-shift-d");
         self.machine.waitUntil("grep -q 'Operation not permitted' /tmp/index.out");
         Check.that(self.machine.fail(f"su - fixture -c 'python3 /tmp/index.py {self.mount}/Three/f1.bin' 2>&1").contains("Operation not permitted"), "a blocked program is refused without another question");
@@ -75,10 +75,10 @@ class DialogScenario {
         self.crawl("thumbs", "Three");
         self.asks(screen, "thumbs");
         self.machine.sendKey("a");  // bare A must be ignored to prevent accidental permanent allow
-        Check.that(self.machine.succeed("pgrep -x drive-ask || true").trim() != "", "bare A does not dismiss or allow");
+        Check.that(self.machine.succeed("pgrep -x btrdrive-ask || true").trim() != "", "bare A does not dismiss or allow");
         self.machine.sendKey("ctrl-shift-a");
         self.machine.waitUntil("grep -q 'read 6' /tmp/thumbs.out");
-        self.machine.waitUntil("! pgrep -x drive-ask");
+        self.machine.waitUntil("! pgrep -x btrdrive-ask");
         Check.equal(self.machine.succeed(f"su - fixture -c 'python3 /tmp/thumbs.py {self.mount}/Four/f*.bin'").trim(), "read 6", "the program reads on without being asked again");
 
         print("With no desktop session to show it in, the program is stopped at once");

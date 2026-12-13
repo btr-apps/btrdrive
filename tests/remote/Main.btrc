@@ -296,7 +296,7 @@ class RemoteContract {
         Check.that(rcloneFull != null && rcloneFull.clientId == "rclone-id" && rcloneFull.clientSecret == "rclone-secret" && rcloneFull.refreshToken == "refresh-ok", "--rclone with a token still loads");
         Check.that(DriveCredentials.fromRclone(rcloneFile, "clientonly") == null, "Drive.api still refuses an rclone remote without a refresh token");
         DriveCredentials? rcloneClient = DriveCredentials.fromRclone(rcloneFile, "clientonly", false);
-        Check.that(rcloneClient != null && rcloneClient.clientId == "only-id" && rcloneClient.clientSecret == "only-secret", "drive auth --rclone accepts a client-only rclone remote");
+        Check.that(rcloneClient != null && rcloneClient.clientId == "only-id" && rcloneClient.clientSecret == "only-secret", "btrdrive auth --rclone accepts a client-only rclone remote");
 
         // Full PKCE sign-in against FakeDrive using the Google desktop client JSON (no rclone).
         if (fromConsole == null) { throw "FAIL: expected desktop OAuth client from Google JSON"; }
@@ -470,7 +470,7 @@ class RemoteContract {
 int main(Vector<string> given) {
     try {
         CLIArgs args = CLIArgs.from(given);
-        string usage = "usage: drive-remote-contract PORT SCRATCH CURL-ARGUMENTS";
+        string usage = "usage: btrdrive-remote-contract PORT SCRATCH CURL-ARGUMENTS";
         RemoteContract(args.require(0, usage), args.require(1, usage), args.require(2, usage)).run();
         print("PASS: the Drive API client");
         return 0;

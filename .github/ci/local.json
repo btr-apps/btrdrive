@@ -6,11 +6,11 @@
     },
     "unit": {
       "platform": "linux-x86_64",
-      "run": "ci/checks.sh unit"
+      "run": ".github/ci/checks.sh unit"
     },
     "vm": {
       "platform": "linux-x86_64",
-      "run": "ci/checks.sh vm"
+      "run": ".github/ci/checks.sh vm"
     }
   }
 }

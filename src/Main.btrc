@@ -48,10 +48,10 @@ class Drive {
         string home = Environment.get("HOME", "");
         DriveCredentials? credentials = null;
         if (options.has("--rclone")) { credentials = DriveCredentials.fromRclone(options.option("--rclone", ""), options.option("--remote", "gdrive")); }
-        else { credentials = DriveCredentials.load(options.option("--credentials", f"{home}/.config/drive/credentials.json")); }
+        else { credentials = DriveCredentials.load(options.option("--credentials", f"{home}/.config/btrdrive/credentials.json")); }
         if (credentials == null) { throw "No Drive sign-in found (see --credentials and --rclone)"; }
         DriveApi api = DriveApi(Drive.transport(options), credentials);
-        if (!options.has("--rclone")) { api.signInFile = options.option("--credentials", f"{home}/.config/drive/credentials.json"); }
+        if (!options.has("--rclone")) { api.signInFile = options.option("--credentials", f"{home}/.config/btrdrive/credentials.json"); }
         if (options.has("--api")) {
             api.apiBase = options.option("--api", "");
             api.tokenUrl = api.apiBase + "/token";
@@ -106,7 +106,7 @@ class Drive {
             if (page == null) { throw f"The change feed stopped: {Drive.why(api)}"; }
             Console.log(f"from {start}: {page.changes.length} changes, resume at {page.resume.isEmpty() ? page.next : page.resume}");
         } else {
-            throw "usage: drive remote root|list [--pages N]|changes [--from POSITION]";
+            throw "usage: btrdrive remote root|list [--pages N]|changes [--from POSITION]";
         }
         Console.log(f"took {MonotonicClock.milliseconds() - started} ms");
     }
@@ -123,7 +123,7 @@ class Drive {
     class void door(CLICommandLine options) {
         string store = options.option("--store", "");
         string directory = options.option("--mount", "");
-        if (store.isEmpty() || directory.isEmpty()) { throw "usage: drive door --store DIR --mount DIR [--runtime DIR] [--allow-others]"; }
+        if (store.isEmpty() || directory.isEmpty()) { throw "usage: btrdrive door --store DIR --mount DIR [--runtime DIR] [--allow-others]"; }
         string runtimeDir = Drive.runtime(options);
         FileSystem.mkdirp(runtimeDir, 0o700);
         FileSystem.chmod(runtimeDir, 0o700);
@@ -139,7 +139,7 @@ class Drive {
         }
         door.volumes.loadFollowed();
         UserspaceOptions mounting = UserspaceOptions();
-        mounting.name = "drive";
+        mounting.name = "btrdrive";
         mounting.passthrough = true;
         mounting.allowOthers = options.has("--allow-others");
         UserspaceMount mount = Userspace.mount(door, directory, mounting);
@@ -151,7 +151,7 @@ class Drive {
     // Bring a store in line with the Drive once: all of it the first time, what changed after that.
     class void mirror(CLICommandLine options) {
         string path = options.option("--store", "");
-        if (path.isEmpty()) { throw "usage: drive mirror --store DIR"; }
+        if (path.isEmpty()) { throw "usage: btrdrive mirror --store DIR"; }
         Store store = Store(path);
         store.scan();
         Mirror mirror = Mirror(Drive.api(options), store);
@@ -164,7 +164,7 @@ class Drive {
     // The part that talks to the Drive.
     class void engine(CLICommandLine options) {
         string store = options.option("--store", "");
-        if (store.isEmpty()) { throw "usage: drive engine --store DIR [--runtime DIR] [--chunk BYTES] [--follow SECONDS]"; }
+        if (store.isEmpty()) { throw "usage: btrdrive engine --store DIR [--runtime DIR] [--chunk BYTES] [--follow SECONDS]"; }
         DriveApi api = Drive.api(options);
         api.waits = false;  // the engine has one thread: a Drive that says "later" must not put the mount and the commands to sleep
         Engine engine = Engine(api, Store(store), Drive.runtime(options) + "/door.sock");
@@ -218,7 +218,7 @@ class Drive {
     // prompt), --rclone FILE, or an existing credentials file.
     class void auth(CLICommandLine options) {
         string home = Environment.get("HOME", "");
-        string path = options.option("--credentials", f"{home}/.config/drive/credentials.json");
+        string path = options.option("--credentials", f"{home}/.config/btrdrive/credentials.json");
         DriveCredentials? client = null;
         if (options.has("--client")) {
             client = DriveCredentials.fromClientFile(options.option("--client", ""));
@@ -256,7 +256,7 @@ class Drive {
     class void push(CLICommandLine options) {
         DriveApi api = Drive.api(options);
         string home = Environment.get("HOME", "");
-        DriveCredentials? credentials = options.has("--rclone") ? DriveCredentials.fromRclone(options.option("--rclone", ""), options.option("--remote", "gdrive")) : DriveCredentials.load(options.option("--credentials", f"{home}/.config/drive/credentials.json"));
+        DriveCredentials? credentials = options.has("--rclone") ? DriveCredentials.fromRclone(options.option("--rclone", ""), options.option("--remote", "gdrive")) : DriveCredentials.load(options.option("--credentials", f"{home}/.config/btrdrive/credentials.json"));
         if (credentials == null) { throw "No Drive sign-in found"; }
         string project = options.option("--project", credentials.clientId.substring(0, credentials.clientId.indexOf("-")));
         Push push = Push(api, project, options.option("--machine", Drive.machine()));
@@ -273,12 +273,12 @@ class Drive {
             long long renew = 0LL;
             while (true) {
                 if (MonotonicClock.milliseconds() >= renew) {
-                    try { Console.error(f"drive: {push.watchAll()} folders watched"); } catch (string error) { Console.error(f"drive: {error}"); }
+                    try { Console.error(f"btrdrive: {push.watchAll()} folders watched"); } catch (string error) { Console.error(f"btrdrive: {error}"); }
                     renew = MonotonicClock.milliseconds() + 21600000LL;
                 }
                 int arrived = push.pull(options.has("--quiet"));
                 if (arrived < 0) {
-                    Console.error(f"drive: cannot wait for events: {Drive.why(api)}");
+                    Console.error(f"btrdrive: cannot wait for events: {Drive.why(api)}");
                     Timer.sleepMillis(30000);
                 } else if (arrived > 0) {
                     Channel? engine = Channel.connect(Drive.runtime(options) + "/engine.sock");
@@ -297,7 +297,7 @@ class Drive {
             }
             Console.log(f"{total} events");
         } else {
-            throw "usage: drive push prepare|watch [--folder ID]|watch-all|watching|pull [--seconds N]|listen";
+            throw "usage: btrdrive push prepare|watch [--folder ID]|watch-all|watching|pull [--seconds N]|listen";
         }
     }
 
@@ -356,7 +356,7 @@ class Drive {
         return f"{Drive.padded(path, widest)}  {Drive.padded(was, 16)}  {Drive.padded(now, 16)}  {Drive.padded(size, 12, true)}  {Drive.padded(nowSize, 12, true)}  {where}";
     }
 
-    // The deletions waiting for `drive resume`: what each entry is where it still exists, and what took its place.
+    // The deletions waiting for `btrdrive resume`: what each entry is where it still exists, and what took its place.
     class void held(CLICommandLine options) {
         string answer = Drive.asked(options, "held", 300);  // the engine reads the Drive's change feed on to its end
         if (!answer.startsWith("ok")) { throw answer.isEmpty() ? "The engine did not answer in time" : answer; }
@@ -371,10 +371,10 @@ class Drive {
         }
         Console.log(Drive.row("path", widest, "modified", "now modified", "size", "now size", "deleted"));
         for entry in entries { Console.log(Drive.row(entry.path, widest, entry.wasWhen(), entry.nowWhen(), entry.wasHolds(), entry.nowHolds(), entry.source == "here" ? "here" : "on the Drive")); }
-        Console.log(f"{entries.length} waiting; `drive resume` lets them through, `drive keep` puts back what was deleted here.");
+        Console.log(f"{entries.length} waiting; `btrdrive resume` lets them through, `btrdrive keep` puts back what was deleted here.");
     }
 
-    // Put back what was deleted here and is waiting: the opposite of `drive resume` for those.
+    // Put back what was deleted here and is waiting: the opposite of `btrdrive resume` for those.
     class void putBack(CLICommandLine options) {
         string answer = Drive.asked(options, "keep", 600);
         if (!answer.startsWith("ok ")) {
@@ -388,7 +388,7 @@ class Drive {
     class void keepItem(CLICommandLine options) {
         string rawPath = Drive.treePath(options, options.operand(1, ""));
         string path = Volumes.cleanRelativePath(rawPath);
-        if (path.isEmpty()) { throw "usage: drive keep-item PATH   (relative path in the Drive, or under the mount)"; }
+        if (path.isEmpty()) { throw "usage: btrdrive keep-item PATH   (relative path in the Drive, or under the mount)"; }
         string answer = Drive.asked(options, f"keep-item\t{path}", 600);
         if (!answer.startsWith("ok ")) { throw answer.isEmpty() ? "The engine did not answer." : answer; }
         Console.log(f"Restored {path} ({answer.substring(3, answer.length - 3)} {answer.substring(3, answer.length - 3) == "1" ? "entry" : "entries"}).");
@@ -398,7 +398,7 @@ class Drive {
     class void allowDeleteItem(CLICommandLine options) {
         string rawPath = Drive.treePath(options, options.operand(1, ""));
         string path = Volumes.cleanRelativePath(rawPath);
-        if (path.isEmpty()) { throw "usage: drive allow-delete-item PATH   (relative path in the Drive, or under the mount)"; }
+        if (path.isEmpty()) { throw "usage: btrdrive allow-delete-item PATH   (relative path in the Drive, or under the mount)"; }
         string answer = Drive.asked(options, f"allow-delete-item\t{path}", 600);
         if (!answer.startsWith("ok ")) { throw answer.isEmpty() ? "The engine did not answer." : answer; }
         Console.log(f"Allowed deletion of {path}.");
@@ -413,7 +413,7 @@ class Drive {
 
     // A folder as its path in the Drive, given as that or as a path under the mount.
     class string treePath(CLICommandLine options, string given) {
-        string mount = options.option("--mount", Environment.get("DRIVE_MOUNT", Environment.get("HOME", "") + "/Drive"));
+        string mount = options.option("--mount", Environment.get("BTRDRIVE_MOUNT", Environment.get("HOME", "") + "/Drive"));
         string path = given;
         while (path.length > 1 && path.endsWith("/")) { path = path.substring(0, path.length - 1); }
         if (path == mount) { return ""; }
@@ -423,7 +423,7 @@ class Drive {
 
     class void pin(CLICommandLine options, string command) {
         string path = Drive.treePath(options, options.operand(1, ""));
-        if (path.isEmpty()) { throw f"usage: drive {command} FOLDER   (its path in the Drive, or under the mount)"; }
+        if (path.isEmpty()) { throw f"usage: btrdrive {command} FOLDER   (its path in the Drive, or under the mount)"; }
         string answer = Drive.asked(options, f"{command}\t{path}", command == "place" ? 3600 : 60);
         if (answer != "ok") { throw answer; }
         Console.log(command == "pin" ? f"{path} is kept downloaded" : command == "unpin" ? f"{path} is no longer kept downloaded" : f"{path} is on its volume");
@@ -481,7 +481,7 @@ class Drive {
     class void adopt(CLICommandLine options) {
         string source = options.operand(1, "");
         string target = Drive.treePath(options, options.operand(2, ""));
-        if (source.isEmpty() || !FileSystem.isDir(source) || options.operand(2, "").isEmpty()) { throw "usage: drive adopt LOCAL-FOLDER DRIVE-FOLDER [--upload-new | --check] [--match-times]"; }
+        if (source.isEmpty() || !FileSystem.isDir(source) || options.operand(2, "").isEmpty()) { throw "usage: btrdrive adopt LOCAL-FOLDER DRIVE-FOLDER [--upload-new | --check] [--match-times]"; }
         while (source.length > 1 && source.endsWith("/")) { source = source.substring(0, source.length - 1); }
         Vector<int> counts = [0, 0, 0, 0, 0];
         Vector<string> left = [];
@@ -543,7 +543,7 @@ class Drive {
         }
     }
 
-    // `drive verify`: the store's own bookkeeping. `drive verify FOLDER`: read every downloaded file under a folder
+    // `btrdrive verify`: the store's own bookkeeping. `btrdrive verify FOLDER`: read every downloaded file under a folder
     // and compare it with the checksum the Drive gives for it. Nothing is changed.
     class void verify(CLICommandLine options) {
         string folder = Drive.treePath(options, options.operand(1, ""));
@@ -551,7 +551,7 @@ class Drive {
             Console.log(Drive.asked(options, "verify", 3600));
             return;
         }
-        string mount = options.option("--mount", Environment.get("DRIVE_MOUNT", Environment.get("HOME", "") + "/Drive"));
+        string mount = options.option("--mount", Environment.get("BTRDRIVE_MOUNT", Environment.get("HOME", "") + "/Drive"));
         Vector<int> counts = [0, 0, 0];
         Vector<string> batch = [];
         Drive.auditBelow(options, mount, folder, batch, counts);
@@ -567,7 +567,7 @@ class Drive {
             return;
         }
         string key = options.operand(2, "");
-        if (key.isEmpty()) { throw "usage: drive readers [allow|block|once|forget READER]"; }
+        if (key.isEmpty()) { throw "usage: btrdrive readers [allow|block|once|forget READER]"; }
         Drive.ask(options, f"answer {decision} {key}");
     }
 
@@ -595,7 +595,7 @@ class Drive {
         else if (command == "evict") { Drive.ask(options, "evict"); }
         else if (command == "verify") { Drive.verify(options); }
         else if (command == "adopt") { Drive.adopt(options); }
-        else { Console.log("usage: drive auth|door|engine|remote ... [--credentials FILE | --client FILE | --client-id ID [--client-secret-file FILE] | --rclone FILE [--remote NAME]] [--api URL]"); }
+        else { Console.log("usage: btrdrive auth|door|engine|remote ... [--credentials FILE | --client FILE | --client-id ID [--client-secret-file FILE] | --rclone FILE [--remote NAME]] [--api URL]"); }
         return 0;
     }
 }
@@ -604,7 +604,7 @@ int main(Vector<string> given) {
     try {
         return Drive.run(CLIArgs.from(given));
     } catch (string error) {
-        Console.error(f"drive: {error}");
+        Console.error(f"btrdrive: {error}");
         return 1;
     }
     return 1;

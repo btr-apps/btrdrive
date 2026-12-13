@@ -4,11 +4,11 @@ import testkit.Lab;
 class DriveFixture {
     public Guest machine;
     public string fake = "http://127.0.0.1:18475";
-    public string store = "/var/lib/drive-test/store";
+    public string store = "/var/lib/btrdrive-test/store";
     public string mount = "/mnt/drive";
-    public string source = "/var/lib/drive-test/source";
-    public string runtime = "/run/drive-test";
-    public string unit = "drive";  // the engine is <unit>-engine, the door <unit>-door
+    public string source = "/var/lib/btrdrive-test/source";
+    public string runtime = "/run/btrdrive-test";
+    public string unit = "btrdrive";  // the engine is <unit>-engine, the door <unit>-door
 
     public DriveFixture(Guest machine) { self.machine = machine; }
 
@@ -25,7 +25,7 @@ class DriveFixture {
     public string state(string path) { return self.machine.succeed(f"getfattr --absolute-names -n user.drive.state --only-values {self.store}/tree/{path}"); }
 
     // What the fake Drive holds under a name: one line per entry, "id parent size sha256 trashed".
-    public string remote(string name) { return self.machine.succeed(f"curl -sS -X POST '{self.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py '{name}'"); }
+    public string remote(string name) { return self.machine.succeed(f"curl -sS -X POST '{self.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py '{name}'"); }
 
     public bool onDrive(string name, string sha) { return self.remote(name).contains(f" {sha} False"); }
 
@@ -42,29 +42,29 @@ class DriveFixture {
     public void prepare() {
         self.machine.waitForUnit("multi-user.target");
         self.machine.succeed(f"mkdir -p {self.source} {self.mount} {self.runtime}");
-        self.machine.succeed("printf 'import json, sys\nfor e in json.load(sys.stdin):\n    if e[\"name\"] == sys.argv[1]:\n        print(e[\"id\"], (e.get(\"parents\") or [\"-\"])[0], e.get(\"size\", \"-\"), e.get(\"sha256Checksum\", \"-\"), e[\"trashed\"])\n' > /var/lib/drive-test/entries.py");
-        self.machine.succeed("echo '{\"client_id\":\"c\",\"client_secret\":\"s\",\"refresh_token\":\"refresh-ok\"}' > /var/lib/drive-test/credentials.json");
+        self.machine.succeed("printf 'import json, sys\nfor e in json.load(sys.stdin):\n    if e[\"name\"] == sys.argv[1]:\n        print(e[\"id\"], (e.get(\"parents\") or [\"-\"])[0], e.get(\"size\", \"-\"), e.get(\"sha256Checksum\", \"-\"), e[\"trashed\"])\n' > /var/lib/btrdrive-test/entries.py");
+        self.machine.succeed("echo '{\"client_id\":\"c\",\"client_secret\":\"s\",\"refresh_token\":\"refresh-ok\"}' > /var/lib/btrdrive-test/credentials.json");
     }
 
     public void startFake() {
-        self.machine.succeed("systemd-run --unit drive-fake --collect drive-fake 18475");
+        self.machine.succeed("systemd-run --unit btrdrive-fake --collect btrdrive-fake 18475");
         self.machine.waitUntil(f"curl -sS -X POST '{self.fake}/__control/log' >/dev/null");
     }
 
     public void startEngine(string extra = "", string under = "") {  // `under`: a program to run the engine under, as strace is; it is given the engine by its full path
-        self.machine.succeed(f"systemd-run --unit {self.unit}-engine --collect {under} {under.isEmpty() ? "drive" : "/run/current-system/sw/bin/drive"} engine --store {self.store} --runtime {self.runtime} --credentials /var/lib/drive-test/credentials.json --api {self.fake} --chunk 65536 --follow 1 {extra}");
+        self.machine.succeed(f"systemd-run --unit {self.unit}-engine --collect {under} {under.isEmpty() ? "btrdrive" : "/run/current-system/sw/bin/btrdrive"} engine --store {self.store} --runtime {self.runtime} --credentials /var/lib/btrdrive-test/credentials.json --api {self.fake} --chunk 65536 --follow 1 {extra}");
         self.machine.waitUntil(f"test -s {self.store}/position && test -S {self.runtime}/engine.sock");
     }
 
     public void startDoor(string extra = "") {
-        self.machine.succeed(f"systemd-run --unit {self.unit}-door --collect drive door --store {self.store} --mount {self.mount} --runtime {self.runtime} --allow-others {extra}");
+        self.machine.succeed(f"systemd-run --unit {self.unit}-door --collect btrdrive door --store {self.store} --mount {self.mount} --runtime {self.runtime} --allow-others {extra}");
         self.machine.waitUntil(f"mountpoint -q {self.mount}");
         self.connected();
     }
 
-    public void connected() { self.machine.waitUntil(f"drive status --runtime {self.runtime} | grep -q 'door connected'"); }  // the engine has found the door
+    public void connected() { self.machine.waitUntil(f"btrdrive status --runtime {self.runtime} | grep -q 'door connected'"); }  // the engine has found the door
 
     public void stop(string unit) { self.machine.succeed(f"systemctl kill --signal=KILL {unit}.service || true; systemctl stop {unit}.service 2>/dev/null || true; systemctl reset-failed {unit}.service 2>/dev/null || true"); }
 
-    public string drive(string command) { return self.machine.succeed(f"drive {command} --runtime {self.runtime}"); }
+    public string drive(string command) { return self.machine.succeed(f"btrdrive {command} --runtime {self.runtime}"); }
 }

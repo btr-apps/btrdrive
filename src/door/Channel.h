@@ -16,31 +16,31 @@
 // boundaries, locks permissions to the current user, verifies peer UID on
 // every accepted connection, and tells each side when the other is gone.
 
-typedef struct DriveMessageStorage {
+typedef struct BtrDriveMessageStorage {
 	char *text;
 	long status;
 	int heapAllocated;
-} *DriveMessageHandle;
+} *BtrDriveMessageHandle;
 
-static char driveMessageEmptyText[1] = { '\0' };
-static struct DriveMessageStorage driveMessageEmptySentinel = { driveMessageEmptyText, 0L, 0 };
-static struct DriveMessageStorage driveMessageClosedSentinel = { driveMessageEmptyText, -1L, 0 };
+static char btrdriveMessageEmptyText[1] = { '\0' };
+static struct BtrDriveMessageStorage btrdriveMessageEmptySentinel = { btrdriveMessageEmptyText, 0L, 0 };
+static struct BtrDriveMessageStorage btrdriveMessageClosedSentinel = { btrdriveMessageEmptyText, -1L, 0 };
 
-static inline void driveMessageRelease(DriveMessageHandle handle) {
+static inline void btrdriveMessageRelease(BtrDriveMessageHandle handle) {
 	if (!handle || !handle->heapAllocated) { return; }
 	free(handle->text);
 	free(handle);
 }
 
-static inline long driveMessageStatus(DriveMessageHandle handle) {
+static inline long btrdriveMessageStatus(BtrDriveMessageHandle handle) {
 	return handle ? handle->status : -1L;
 }
 
-static inline const char *driveMessageText(DriveMessageHandle handle) {
+static inline const char *btrdriveMessageText(BtrDriveMessageHandle handle) {
 	return (handle && handle->status > 0L && handle->text) ? handle->text : "";
 }
 
-static inline int driveChannelAddress(struct sockaddr_un* address, const char* path) {
+static inline int btrdriveChannelAddress(struct sockaddr_un* address, const char* path) {
 	memset(address, 0, sizeof(*address));
 	address->sun_family = AF_UNIX;
 	if (!path || strlen(path) >= sizeof(address->sun_path)) {
@@ -51,7 +51,7 @@ static inline int driveChannelAddress(struct sockaddr_un* address, const char* p
 	return 0;
 }
 
-static inline int driveChannelConfigureFd(int descriptor, int nonblocking) {
+static inline int btrdriveChannelConfigureFd(int descriptor, int nonblocking) {
 	int flags = fcntl(descriptor, F_GETFD);
 	if (flags < 0 || fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC) != 0) { return -1; }
 	if (nonblocking) {
@@ -67,7 +67,7 @@ static inline int driveChannelConfigureFd(int descriptor, int nonblocking) {
 
 // Verify the socket's parent runtime directory is a real directory owned by the
 // effective user and locked to mode 0700.
-static inline int driveChannelSecureParentDir(const char* path) {
+static inline int btrdriveChannelSecureParentDir(const char* path) {
 	if (!path || path[0] == '\0') {
 		errno = EINVAL;
 		return -1;
@@ -103,7 +103,7 @@ static inline int driveChannelSecureParentDir(const char* path) {
 }
 
 // Return the peer effective UID of a connected local socket, or -1 on failure.
-static inline long driveChannelPeerUid(int descriptor) {
+static inline long btrdriveChannelPeerUid(int descriptor) {
 	if (descriptor < 0) {
 		errno = EBADF;
 		return -1L;
@@ -128,18 +128,18 @@ static inline long driveChannelPeerUid(int descriptor) {
 
 // Listen at `path` (mode 0600 inside a 0700 runtime directory), replacing a stale socket:
 // returns the descriptor, or -1.
-static inline int driveChannelListen(const char* path) {
+static inline int btrdriveChannelListen(const char* path) {
 	struct sockaddr_un address;
 	int descriptor;
-	if (driveChannelAddress(&address, path) != 0) { return -1; }
-	if (driveChannelSecureParentDir(path) != 0) { return -1; }
+	if (btrdriveChannelAddress(&address, path) != 0) { return -1; }
+	if (btrdriveChannelSecureParentDir(path) != 0) { return -1; }
 #if defined(__linux__)
 	descriptor = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	if (descriptor < 0) { return -1; }
 #else
 	descriptor = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (descriptor < 0) { return -1; }
-	if (driveChannelConfigureFd(descriptor, 1) != 0) {
+	if (btrdriveChannelConfigureFd(descriptor, 1) != 0) {
 		close(descriptor);
 		return -1;
 	}
@@ -162,7 +162,7 @@ static inline int driveChannelListen(const char* path) {
 
 // The next waiting connection from the same effective UID, or -1 when there is none
 // or the peer UID does not match `geteuid()`.
-static inline int driveChannelAccept(int listener) {
+static inline int btrdriveChannelAccept(int listener) {
 	int client;
 #if defined(__linux__)
 	client = accept4(listener, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
@@ -170,12 +170,12 @@ static inline int driveChannelAccept(int listener) {
 #else
 	client = accept(listener, NULL, NULL);
 	if (client < 0) { return -1; }
-	if (driveChannelConfigureFd(client, 1) != 0) {
+	if (btrdriveChannelConfigureFd(client, 1) != 0) {
 		close(client);
 		return -1;
 	}
 #endif
-	long peer = driveChannelPeerUid(client);
+	long peer = btrdriveChannelPeerUid(client);
 	if (peer < 0L || (uid_t)peer != geteuid()) {
 		close(client);
 		errno = EACCES;
@@ -184,17 +184,17 @@ static inline int driveChannelAccept(int listener) {
 	return client;
 }
 
-static inline int driveChannelConnect(const char* path) {
+static inline int btrdriveChannelConnect(const char* path) {
 	struct sockaddr_un address;
 	int descriptor;
-	if (driveChannelAddress(&address, path) != 0) { return -1; }
+	if (btrdriveChannelAddress(&address, path) != 0) { return -1; }
 #if defined(__linux__)
 	descriptor = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
 	if (descriptor < 0) { return -1; }
 #else
 	descriptor = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (descriptor < 0) { return -1; }
-	if (driveChannelConfigureFd(descriptor, 0) != 0) {
+	if (btrdriveChannelConfigureFd(descriptor, 0) != 0) {
 		close(descriptor);
 		return -1;
 	}
@@ -206,12 +206,12 @@ static inline int driveChannelConnect(const char* path) {
 	return descriptor;
 }
 
-static inline void driveChannelClose(int descriptor) {
+static inline void btrdriveChannelClose(int descriptor) {
 	if (descriptor >= 0) { close(descriptor); }
 }
 
 // 0, or -1 when the other side is gone or not keeping up.
-static inline int driveChannelSend(int descriptor, const char* message) {
+static inline int btrdriveChannelSend(int descriptor, const char* message) {
 	if (descriptor < 0 || !message) { return -1; }
 	size_t length = strlen(message);
 	if (length == 0 || length > 65536u) { return -1; }
@@ -260,13 +260,13 @@ static inline int driveChannelSend(int descriptor, const char* message) {
 #endif
 }
 
-static inline DriveMessageHandle driveChannelMakeMessage(const char* data, size_t length) {
-	DriveMessageHandle handle = (DriveMessageHandle)malloc(sizeof(*handle));
-	if (!handle) { return &driveMessageClosedSentinel; }
+static inline BtrDriveMessageHandle btrdriveChannelMakeMessage(const char* data, size_t length) {
+	BtrDriveMessageHandle handle = (BtrDriveMessageHandle)malloc(sizeof(*handle));
+	if (!handle) { return &btrdriveMessageClosedSentinel; }
 	handle->text = (char*)malloc(length + 1u);
 	if (!handle->text) {
 		free(handle);
-		return &driveMessageClosedSentinel;
+		return &btrdriveMessageClosedSentinel;
 	}
 	memcpy(handle->text, data, length);
 	handle->text[length] = '\0';
@@ -278,26 +278,26 @@ static inline DriveMessageHandle driveChannelMakeMessage(const char* data, size_
 // Receive one nonblocking message into a managed handle: status > 0 for message length,
 // 0 when none is waiting, or -1 when the other side is gone.
 // Performs zero heap allocation on EAGAIN, EOF, or error.
-static inline DriveMessageHandle driveChannelReceiveMessage(int descriptor) {
-	if (descriptor < 0) { return &driveMessageClosedSentinel; }
+static inline BtrDriveMessageHandle btrdriveChannelReceiveMessage(int descriptor) {
+	if (descriptor < 0) { return &btrdriveMessageClosedSentinel; }
 	char stackBuf[4096];
 #if defined(__linux__)
 	ssize_t length = recv(descriptor, stackBuf, sizeof(stackBuf) - 1u, MSG_DONTWAIT);
 	if (length < 0) {
-		return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? &driveMessageEmptySentinel : &driveMessageClosedSentinel;
+		return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? &btrdriveMessageEmptySentinel : &btrdriveMessageClosedSentinel;
 	}
-	if (length == 0) { return &driveMessageClosedSentinel; }
-	return driveChannelMakeMessage(stackBuf, (size_t)length);
+	if (length == 0) { return &btrdriveMessageClosedSentinel; }
+	return btrdriveChannelMakeMessage(stackBuf, (size_t)length);
 #else
 	unsigned char header[4];
 	ssize_t peeked = recv(descriptor, header, 4u, MSG_PEEK | MSG_DONTWAIT);
 	if (peeked < 0) {
-		return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? &driveMessageEmptySentinel : &driveMessageClosedSentinel;
+		return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? &btrdriveMessageEmptySentinel : &btrdriveMessageClosedSentinel;
 	}
-	if (peeked == 0) { return &driveMessageClosedSentinel; }
-	if (peeked < 4) { return &driveMessageEmptySentinel; }
+	if (peeked == 0) { return &btrdriveMessageClosedSentinel; }
+	if (peeked < 4) { return &btrdriveMessageEmptySentinel; }
 	uint32_t msgLen = ((uint32_t)header[0] << 24) | ((uint32_t)header[1] << 16) | ((uint32_t)header[2] << 8) | (uint32_t)header[3];
-	if (msgLen == 0u || msgLen > 65536u) { return &driveMessageClosedSentinel; }
+	if (msgLen == 0u || msgLen > 65536u) { return &btrdriveMessageClosedSentinel; }
 
 	// Drain the 4-byte frame header.
 	size_t hdrGot = 0;
@@ -305,9 +305,9 @@ static inline DriveMessageHandle driveChannelReceiveMessage(int descriptor) {
 		ssize_t n = recv(descriptor, header + hdrGot, 4u - hdrGot, MSG_DONTWAIT);
 		if (n < 0) {
 			if (errno == EINTR) { continue; }
-			return &driveMessageClosedSentinel;
+			return &btrdriveMessageClosedSentinel;
 		}
-		if (n == 0) { return &driveMessageClosedSentinel; }
+		if (n == 0) { return &btrdriveMessageClosedSentinel; }
 		hdrGot += (size_t)n;
 	}
 
@@ -315,7 +315,7 @@ static inline DriveMessageHandle driveChannelReceiveMessage(int descriptor) {
 	int allocated = 0;
 	if ((size_t)msgLen >= sizeof(stackBuf)) {
 		dest = (char*)malloc((size_t)msgLen + 1u);
-		if (!dest) { return &driveMessageClosedSentinel; }
+		if (!dest) { return &btrdriveMessageClosedSentinel; }
 		allocated = 1;
 	}
 	size_t got = 0;
@@ -331,33 +331,33 @@ static inline DriveMessageHandle driveChannelReceiveMessage(int descriptor) {
 				if (poll(&pfd, 1, 200) > 0) { continue; }
 			}
 			if (allocated) { free(dest); }
-			return &driveMessageClosedSentinel;
+			return &btrdriveMessageClosedSentinel;
 		}
 		if (n == 0) {
 			if (allocated) { free(dest); }
-			return &driveMessageClosedSentinel;
+			return &btrdriveMessageClosedSentinel;
 		}
 		got += (size_t)n;
 	}
 	if (allocated) {
 		dest[msgLen] = '\0';
-		DriveMessageHandle handle = (DriveMessageHandle)malloc(sizeof(*handle));
+		BtrDriveMessageHandle handle = (BtrDriveMessageHandle)malloc(sizeof(*handle));
 		if (!handle) {
 			free(dest);
-			return &driveMessageClosedSentinel;
+			return &btrdriveMessageClosedSentinel;
 		}
 		handle->text = dest;
 		handle->status = (long)msgLen;
 		handle->heapAllocated = 1;
 		return handle;
 	}
-	return driveChannelMakeMessage(stackBuf, (size_t)msgLen);
+	return btrdriveChannelMakeMessage(stackBuf, (size_t)msgLen);
 #endif
 }
 
 // Wait until one of up to three descriptors can be read, at most
 // `milliseconds`. Returns a bit per descriptor that is ready (or gone).
-static inline int driveChannelWait(int first, int second, int third, int milliseconds) {
+static inline int btrdriveChannelWait(int first, int second, int third, int milliseconds) {
 	struct pollfd waiting[3];
 	int descriptors[3];
 	int count = 0;

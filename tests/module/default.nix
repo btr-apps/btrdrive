@@ -12,7 +12,7 @@ let
     modules = [
       (import ../../nix/module.nix { inherit inputs; })
       {
-        services.drive = {
+        services.btrdrive = {
           enable = true;
           user = "fixture";
           api = "http://127.0.0.1:18475";
@@ -32,9 +32,9 @@ let
     ];
   }).config;
   unit = name: "${profile.systemd.units.${name}.unit}/${name}";
-  tray = profile.systemd.user.services.drive-tray;
+  tray = profile.systemd.user.services.btrdrive-tray;
   # Loads kf6/kfileitemaction plugins the same way Dolphin's KFileItemActions does, so the VM proves
-  # the installed plugin is discovered by KIO, hides outside the mount, and runs `drive pin`/`unpin`.
+  # the installed plugin is discovered by KIO, hides outside the mount, and runs `btrdrive pin`/`unpin`.
   menuCheckSrc = pkgs.writeText "dolphin-menu-check.cpp" ''
     #include <KAbstractFileItemActionPlugin>
     #include <KFileItem>
@@ -78,10 +78,10 @@ let
 
         bool triggered = false;
         for (const auto &meta : plugins) {
-            if (meta.pluginId() != QStringLiteral("drive-pin")) { continue; }
+            if (meta.pluginId() != QStringLiteral("btrdrive-pin")) { continue; }
             auto loaded = KPluginFactory::instantiatePlugin<KAbstractFileItemActionPlugin>(meta, &app);
             if (!loaded) {
-                std::fprintf(stderr, "failed to load drive-pin: %s\n", qPrintable(loaded.errorText));
+                std::fprintf(stderr, "failed to load btrdrive-pin: %s\n", qPrintable(loaded.errorText));
                 return 3;
             }
             const auto actions = loaded.plugin->actions(props, nullptr);
@@ -122,31 +122,31 @@ let
     buildPhase = "cmake --build build";
     installPhase = "cmake --install build";
   };
-in assert tray.wantedBy == [ "graphical-session.target" ] && pkgs.lib.hasSuffix "/bin/drive-tray" tray.serviceConfig.ExecStart
-  && tray.environment.DRIVE_RUNTIME == "/run/drive" && tray.environment.DRIVE_MOUNT == "${home}/Drive"
-  && profile.services.drive.statePaths == [ "/var/lib/drive" "${home}/.config/drive" ]
-  && builtins.any (p: (p.name or "") == "drive-dolphin-menu") profile.environment.systemPackages
+in assert tray.wantedBy == [ "graphical-session.target" ] && pkgs.lib.hasSuffix "/bin/btrdrive-tray" tray.serviceConfig.ExecStart
+  && tray.environment.BTRDRIVE_RUNTIME == "/run/btrdrive" && tray.environment.BTRDRIVE_MOUNT == "${home}/Drive"
+  && profile.services.btrdrive.statePaths == [ "/var/lib/btrdrive" "${home}/.config/btrdrive" ]
+  && builtins.any (p: (p.name or "") == "btrdrive-dolphin-menu") profile.environment.systemPackages
   && builtins.elem "/lib/qt-6/plugins" profile.environment.pathsToLink
-  && !profile.systemd.services.drive-door.restartIfChanged && profile.systemd.services.drive-engine.restartIfChanged
-  && !profile.systemd.services.drive-engine.stopIfChanged
-  && !(pkgs.lib.hasInfix "network-online.target" profile.systemd.units."drive-engine.service".text)  # the boot does not wait for the network on the engine's account
-  && pkgs.lib.all (name: !(pkgs.lib.hasInfix "network-online.target" profile.systemd.units.${name}.text)) (pkgs.lib.filter (pkgs.lib.hasPrefix "drive-") (builtins.attrNames profile.systemd.units))
-  && pkgs.lib.hasInfix "X-RestartIfChanged=false" profile.systemd.units."drive-door.service".text;  # a switch leaves the mount up and restarts the engine behind it  # the tray's icon starts with the desktop session and is told where the engine is
+  && !profile.systemd.services.btrdrive-door.restartIfChanged && profile.systemd.services.btrdrive-engine.restartIfChanged
+  && !profile.systemd.services.btrdrive-engine.stopIfChanged
+  && !(pkgs.lib.hasInfix "network-online.target" profile.systemd.units."btrdrive-engine.service".text)  # the boot does not wait for the network on the engine's account
+  && pkgs.lib.all (name: !(pkgs.lib.hasInfix "network-online.target" profile.systemd.units.${name}.text)) (pkgs.lib.filter (pkgs.lib.hasPrefix "btrdrive-") (builtins.attrNames profile.systemd.units))
+  && pkgs.lib.hasInfix "X-RestartIfChanged=false" profile.systemd.units."btrdrive-door.service".text;  # a switch leaves the mount up and restarts the engine behind it  # the tray's icon starts with the desktop session and is told where the engine is
 (import ../lib/vm-test.nix { inherit pkgs inputs; }) {
-  name = "drive-module";
+  name = "btrdrive-module";
   nodes.machine = { ... }: {
     boot.kernelModules = [ "fuse" ];
     networking.hostName = "module-test";
     users.users.fixture = { isNormalUser = true; inherit home; uid = 1000; group = "users"; };
-    systemd.tmpfiles.rules = [ "d /fixture 0755 root root -" ] ++ builtins.filter (pkgs.lib.hasInfix "/var/lib/drive") profile.systemd.tmpfiles.rules;
-    environment.systemPackages = [ programs.drive programs.dolphinMenu programs.fake menuCheck pkgs.curl pkgs.attr pkgs.python3 pkgs.libcap ];
+    systemd.tmpfiles.rules = [ "d /fixture 0755 root root -" ] ++ builtins.filter (pkgs.lib.hasInfix "/var/lib/btrdrive") profile.systemd.tmpfiles.rules;
+    environment.systemPackages = [ programs.btrdrive programs.dolphinMenu programs.fake menuCheck pkgs.curl pkgs.attr pkgs.python3 pkgs.libcap ];
     environment.pathsToLink = [ "/lib/qt-6/plugins" ];
-    environment.sessionVariables = { inherit (profile.environment.sessionVariables) DRIVE_RUNTIME DRIVE_MOUNT; QT_PLUGIN_PATH = "/run/current-system/sw/lib/qt-6/plugins"; };
-    systemd.packages = [ (pkgs.runCommand "drive-module-units" {} ''
+    environment.sessionVariables = { inherit (profile.environment.sessionVariables) BTRDRIVE_RUNTIME BTRDRIVE_MOUNT; QT_PLUGIN_PATH = "/run/current-system/sw/lib/qt-6/plugins"; };
+    systemd.packages = [ (pkgs.runCommand "btrdrive-module-units" {} ''
       mkdir -p $out/lib/systemd/system
-      cp ${unit "drive-door.service"} ${unit "drive-engine.service"} $out/lib/systemd/system/
+      cp ${unit "btrdrive-door.service"} ${unit "btrdrive-engine.service"} $out/lib/systemd/system/
     '') ];
-    systemd.targets.multi-user.wants = [ "drive-door.service" "drive-engine.service" ];
+    systemd.targets.multi-user.wants = [ "btrdrive-door.service" "btrdrive-engine.service" ];
     virtualisation.memorySize = 2048;
   };
   scenario = ./Main.btrc;

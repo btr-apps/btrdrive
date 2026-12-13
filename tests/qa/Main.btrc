@@ -127,7 +127,7 @@ class DriveQADriver {
 
 	// --- State transitions (every transition guarded by stdlib @Watchdog aspect!) ---
 
-	@Watchdog("drive.enterSyncedIdle")
+	@Watchdog("btrdrive.enterSyncedIdle")
 	public void enterSyncedIdle() {
 		self.status.closeSettings();
 		self.status.dismissConflictDetail();
@@ -135,7 +135,7 @@ class DriveQADriver {
 		self.status.applyState(p, "", [], false);
 	}
 
-	@Watchdog("drive.startSync")
+	@Watchdog("btrdrive.startSync")
 	public void startSync() {
 		self.status.closeSettings();
 		self.status.dismissConflictDetail();
@@ -150,7 +150,7 @@ class DriveQADriver {
 		self.status.applyState(p, "", [], false);
 	}
 
-	@Watchdog("drive.syncProgressTick")
+	@Watchdog("btrdrive.syncProgressTick")
 	public void syncProgressTick() {
 		self._syncTick = (self._syncTick % 9) + 1;
 		var p = self.baseProgress(true, true);
@@ -163,7 +163,7 @@ class DriveQADriver {
 		self.status.applyState(p, "", [], false);
 	}
 
-	@Watchdog("drive.pauseSync")
+	@Watchdog("btrdrive.pauseSync")
 	public void pauseSync() {
 		self.status.performAction(STATUS_ACTION_TOGGLE_PAUSE);
 		var p = self.baseProgress(true, true);
@@ -176,7 +176,7 @@ class DriveQADriver {
 		self.status.applyState(p, "", [], false);
 	}
 
-	@Watchdog("drive.resumeSync")
+	@Watchdog("btrdrive.resumeSync")
 	public void resumeSync() {
 		self.status.performAction(STATUS_ACTION_TOGGLE_PAUSE);
 		var p = self.baseProgress(true, true);
@@ -189,7 +189,7 @@ class DriveQADriver {
 		self.status.applyState(p, "", [], false);
 	}
 
-	@Watchdog("drive.openHeldReview")
+	@Watchdog("btrdrive.openHeldReview")
 	public void openHeldReview() {
 		self.status.closeSettings();
 		self.status.dismissConflictDetail();
@@ -200,7 +200,7 @@ class DriveQADriver {
 		self.status.clearHeldFilter();
 	}
 
-	@Watchdog("drive.scrollHeldTable")
+	@Watchdog("btrdrive.scrollHeldTable")
 	public void scrollHeldTable() {
 		self.status.scrollHeldBy(56.0);
 		self.gestures.pressKey(self.status.keyHandler(), APP_KEY_DOWN);
@@ -208,7 +208,7 @@ class DriveQADriver {
 		self.status.scrollHeldBy(-56.0);
 	}
 
-	@Watchdog("drive.toggleKeptCompact")
+	@Watchdog("btrdrive.toggleKeptCompact")
 	public void toggleKeptCompact() {
 		double origW = self.status.window().contentWidth();
 		double origH = self.status.window().contentHeight();
@@ -218,16 +218,16 @@ class DriveQADriver {
 		self.status.setWindowSize(origW, origH);
 	}
 
-	@Watchdog("drive.searchHeld")
+	@Watchdog("btrdrive.searchHeld")
 	public void searchHeld() { self.status.heldSearchField().setQuery("report", true); }
 
-	@Watchdog("drive.filterOriginHere")
+	@Watchdog("btrdrive.filterOriginHere")
 	public void filterOriginHere() { self.status.performAction(STATUS_ACTION_FILTER_HERE); }
 
-	@Watchdog("drive.filterOriginDrive")
+	@Watchdog("btrdrive.filterOriginDrive")
 	public void filterOriginDrive() { self.status.performAction(STATUS_ACTION_FILTER_DRIVE); }
 
-	@Watchdog("drive.switchFilterWhileFiltered")
+	@Watchdog("btrdrive.switchFilterWhileFiltered")
 	public void switchFilterWhileFiltered() {
 		self._filterToggle = (self._filterToggle + 1) % 3;
 		if (self._filterToggle == 0) {
@@ -242,10 +242,10 @@ class DriveQADriver {
 		}
 	}
 
-	@Watchdog("drive.clearHeldFilter")
+	@Watchdog("btrdrive.clearHeldFilter")
 	public void clearHeldFilter() { self.status.clearHeldFilter(); }
 
-	@Watchdog("drive.inspectReviewAndEscape")
+	@Watchdog("btrdrive.inspectReviewAndEscape")
 	public void inspectReviewAndEscape() {
 		if (!self.status.inspectHeldIndex(1)) { throw "inspectHeldIndex(1) failed in HeldDeletionsReview"; }
 		if (!self.status.isConflictDetailOpen()) { throw "ConflictDetail popover did not open from HeldDeletionsReview"; }
@@ -269,19 +269,19 @@ class DriveQADriver {
 		}
 	}
 
-	@Watchdog("drive.inspectFilteredItem")
+	@Watchdog("btrdrive.inspectFilteredItem")
 	public void inspectFilteredItem() {
 		self.replenishHeldIfLow();
 		if (!self.status.inspectHeldIndex(0)) { throw "inspectHeldIndex(0) failed in HeldDeletionsFiltered"; }
 	}
 
-	@Watchdog("drive.restoreSelectedItem")
+	@Watchdog("btrdrive.restoreSelectedItem")
 	public void restoreSelectedItem() {
 		int beforeTotal = self.status.heldTotalCount();
 		string targetPath = self.status.selectedHeldPath();
 		if (!self.status.restoreSelectedHeld()) { throw "restoreSelectedHeld returned false"; }
 		Vector<string> argv = self.status.lastSubmittedArgv();
-		if (argv.length != 5 || argv.get(0) != "drive" || argv.get(1) != "keep-item" || argv.get(2) != "--runtime" || argv.get(4) != targetPath) {
+		if (argv.length != 5 || argv.get(0) != "btrdrive" || argv.get(1) != "keep-item" || argv.get(2) != "--runtime" || argv.get(4) != targetPath) {
 			throw f"restoreSelectedHeld submitted unexpected argv: {Strings.join(argv, " ")}";
 		}
 		if (self.status.heldTotalCount() != beforeTotal - 1) { throw "restoreSelectedHeld did not decrement total held count by 1"; }
@@ -291,13 +291,13 @@ class DriveQADriver {
 		self.replenishHeldIfLow();
 	}
 
-	@Watchdog("drive.approveSelectedItem")
+	@Watchdog("btrdrive.approveSelectedItem")
 	public void approveSelectedItem() {
 		int beforeTotal = self.status.heldTotalCount();
 		string targetPath = self.status.selectedHeldPath();
 		if (!self.status.approveSelectedHeld()) { throw "approveSelectedHeld returned false"; }
 		Vector<string> argv = self.status.lastSubmittedArgv();
-		if (argv.length != 5 || argv.get(0) != "drive" || argv.get(1) != "allow-delete-item" || argv.get(2) != "--runtime" || argv.get(4) != targetPath) {
+		if (argv.length != 5 || argv.get(0) != "btrdrive" || argv.get(1) != "allow-delete-item" || argv.get(2) != "--runtime" || argv.get(4) != targetPath) {
 			throw f"approveSelectedHeld submitted unexpected argv: {Strings.join(argv, " ")}";
 		}
 		if (self.status.heldTotalCount() != beforeTotal - 1) { throw "approveSelectedHeld did not decrement total held count by 1"; }
@@ -307,13 +307,13 @@ class DriveQADriver {
 		self.replenishHeldIfLow();
 	}
 
-	@Watchdog("drive.dismissConflictEscape")
+	@Watchdog("btrdrive.dismissConflictEscape")
 	public void dismissConflictEscape() {
 		bool consumed = self.gestures.pressEscape(self.status.keyHandler());
 		if (!consumed) { throw "Escape was not consumed by ConflictDetail popover"; }
 	}
 
-	@Watchdog("drive.dismissConflictBackdrop")
+	@Watchdog("btrdrive.dismissConflictBackdrop")
 	public void dismissConflictBackdrop() {
 		var mods = AppKeyModifiers(false, false, false, false);
 		var press = AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 2.0, 2.0, mods, 1);
@@ -321,32 +321,32 @@ class DriveQADriver {
 		if (!consumed) { throw "Outside click was not consumed by ConflictDetail popover"; }
 	}
 
-	@Watchdog("drive.closeHeldRestoreAll")
+	@Watchdog("btrdrive.closeHeldRestoreAll")
 	public void closeHeldRestoreAll() {
 		self.status.performAction(STATUS_ACTION_KEEP_LOCAL);
 		var p = self.baseProgress(true, true);
 		self.status.applyState(p, "", [], false);
 	}
 
-	@Watchdog("drive.closeHeldApproveAll")
+	@Watchdog("btrdrive.closeHeldApproveAll")
 	public void closeHeldApproveAll() {
 		var p = self.baseProgress(true, true);
 		self.status.applyState(p, "", [], false);
 	}
 
-	@Watchdog("drive.openSettings")
+	@Watchdog("btrdrive.openSettings")
 	public void openSettings() { self.status.performAction(STATUS_ACTION_TOGGLE_SETTINGS); }
 
-	@Watchdog("drive.settingsRefresh")
+	@Watchdog("btrdrive.settingsRefresh")
 	public void settingsRefresh() { self.status.performAction(STATUS_ACTION_REFRESH); }
 
-	@Watchdog("drive.closeSettingsEscape")
+	@Watchdog("btrdrive.closeSettingsEscape")
 	public void closeSettingsEscape() {
 		bool consumed = self.gestures.pressEscape(self.status.keyHandler());
 		if (!consumed) { throw "Escape was not consumed by Settings popover"; }
 	}
 
-	@Watchdog("drive.closeSettingsBackdrop")
+	@Watchdog("btrdrive.closeSettingsBackdrop")
 	public void closeSettingsBackdrop() {
 		var mods = AppKeyModifiers(false, false, false, false);
 		var press = AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 2.0, 2.0, mods, 1);
@@ -354,7 +354,7 @@ class DriveQADriver {
 		if (!consumed) { throw "Outside click was not consumed by Settings popover"; }
 	}
 
-	@Watchdog("drive.goOffline")
+	@Watchdog("btrdrive.goOffline")
 	public void goOffline() {
 		self.status.closeSettings();
 		self.status.dismissConflictDetail();
@@ -364,7 +364,7 @@ class DriveQADriver {
 		self.status.applyState(p, "", [], false);
 	}
 
-	@Watchdog("drive.cycleErrorBanner")
+	@Watchdog("btrdrive.cycleErrorBanner")
 	public void cycleErrorBanner() {
 		self._errorSubMode = (self._errorSubMode + 1) % 3;
 		if (self._errorSubMode == 0) {
@@ -382,7 +382,7 @@ class DriveQADriver {
 
 	// --- Benchmark frame callbacks ---
 
-	@Watchdog("drive.scrollHeldStep")
+	@Watchdog("btrdrive.scrollHeldStep")
 	private void scrollHeldStep(double delta) { self.status.scrollHeldBy(delta); }
 
 	public void scrollHeldFrame() {
@@ -415,7 +415,7 @@ class DriveQADriver {
 		self.scrollFrameMs.push((double)(s1 - s0) / 1000000.0);
 	}
 
-	@Watchdog("drive.liveResizeStep")
+	@Watchdog("btrdrive.liveResizeStep")
 	private void liveResizeStep(UIWindowResizeSweep sweep) {
 		sweep.step();
 		double cw = self.status.window().contentWidth();
@@ -518,7 +518,7 @@ class MonkeyStatusAction implements IMonkeyAction {
 }
 
 int main() {
-	var scratch = TestDir("drive-qa-");
+	var scratch = TestDir("btrdrive-qa-");
 	string runtimeDir = scratch.path;
 	string mountDir = scratch.mkdir("Drive");
 	FileSystem.mkdirp("build");

@@ -145,7 +145,7 @@ class SecurityAndDurabilityContract {
 		listener.close();
 	}
 
-	// 2. Native.h > 8192-byte driveReadAllBytes (no truncation), pread error handling (no silent EOF),
+	// 2. Native.h > 8192-byte btrdriveReadAllBytes (no truncation), pread error handling (no silent EOF),
 	//    and durable atomic writes.
 	private void nativeFileIOAndDurability() {
 		string bigPath = self.scratch + "/over-8k.bin";
@@ -156,7 +156,7 @@ class SecurityAndDurabilityContract {
 		Bytes? readBack = StorePaths.tryContents(bigPath);
 		Check.that(readBack != null, "StorePaths.tryContents succeeds on 32 KiB file");
 		if (readBack != null) {
-			Check.that(readBack.length == 32768, f"driveReadAllBytes reads full 32768 bytes without 8192 truncation (got {readBack.length})");
+			Check.that(readBack.length == 32768, f"btrdriveReadAllBytes reads full 32768 bytes without 8192 truncation (got {readBack.length})");
 			Check.that(readBack == payload, "32 KiB content matches byte for byte");
 		}
 
@@ -484,7 +484,7 @@ class SecurityAndDurabilityContract {
 	}
 
 	// 8. macOS & cross-platform portability: POSIX gethostname(), proc_pidpath() reader identification,
-	//    and user-owned defaultRuntimeDir() (never hardcoded /run/drive).
+	//    and user-owned defaultRuntimeDir() (never hardcoded /run/btrdrive).
 	private void portability() {
 		string host = Platform.hostname().trim();
 		Check.that(!host.isEmpty(), f"Platform.hostname() returns real POSIX hostname (got '{host}')");
@@ -498,8 +498,8 @@ class SecurityAndDurabilityContract {
 		Check.that(FileSystem.stat(self.scratch + "/readers.json").permissions() == 0o600, "readers.json is saved with 0600 permissions");
 
 		string rt = DrivePlatform.defaultRuntimeDir();
-		Check.that(!rt.isEmpty() && rt != "/run/drive", f"defaultRuntimeDir() uses user runtime directory, never /run/drive (got '{rt}')");
-		Check.that(rt.length <= 84 || Environment.get("DRIVE_RUNTIME", "").length > 0 || Environment.get("XDG_RUNTIME_DIR", "").length > 0, f"defaultRuntimeDir() fits Unix socket sun_path budget (len {rt.length})");
+		Check.that(!rt.isEmpty() && rt != "/run/btrdrive", f"defaultRuntimeDir() uses user runtime directory, never /run/btrdrive (got '{rt}')");
+		Check.that(rt.length <= 84 || Environment.get("BTRDRIVE_RUNTIME", "").length > 0 || Environment.get("XDG_RUNTIME_DIR", "").length > 0, f"defaultRuntimeDir() fits Unix socket sun_path budget (len {rt.length})");
 	}
 
 	public void run() {
@@ -517,7 +517,7 @@ class SecurityAndDurabilityContract {
 int main(Vector<string> given) {
 	try {
 		CLIArgs args = CLIArgs.from(given);
-		string usage = "usage: drive-security-contract PORT SCRATCH";
+		string usage = "usage: btrdrive-security-contract PORT SCRATCH";
 		SecurityAndDurabilityContract(args.require(0, usage), args.require(1, usage)).run();
 		print("PASS: Drive P0 security, honesty, durability & macOS parity contract");
 		return 0;

@@ -44,7 +44,7 @@ class PinningScenario {
 
     private void pinned() {
         print("A pinned folder is downloaded without anyone reading it");
-        self.machine.waitUntil(f"drive status --runtime {self.drive.runtime} | grep -q ' 0 to download'");
+        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download'");
         for path in ["Pinned/p1.bin", "Pinned/p2.bin", "Pinned/Deep/p3.bin"] { Check.equal(self.drive.state(path), "local", f"{path} is downloaded"); }
         Check.equal(self.drive.state("Loose/l1.bin"), "cloud", "and nothing outside it is");
         Check.equal(self.blocks("Loose/l1.bin"), "0", "a file that is not downloaded takes no room");
@@ -61,13 +61,13 @@ class PinningScenario {
         self.random("large", 50331648);  // a piece is 32 MiB: one whole piece and a half
         self.drive.put(self.drive.id("Pinned"), "large.bin", "large");
         self.machine.waitUntil(f"cmp -s {self.drive.store}/tree/Pinned/large.bin {self.drive.source}/large", 240);
-        int highest = self.machine.succeed("grep VmHWM /proc/$(systemctl show -p MainPID --value drive-engine.service)/status | tr -dc 0-9").trim().toInt();
+        int highest = self.machine.succeed("grep VmHWM /proc/$(systemctl show -p MainPID --value btrdrive-engine.service)/status | tr -dc 0-9").trim().toInt();
         Check.that(highest > 0 && highest < 24576, f"the engine's memory stayed far below one piece: {highest} kB at its highest");
 
         print("A folder pinned by hand stays pinned across a restart");
         self.drive.drive(f"pin {self.mount}/Adopt/Sub --mount {self.mount}");
         self.machine.waitUntil(f"test \"$(getfattr --absolute-names -n user.drive.state --only-values {self.drive.store}/tree/Adopt/Sub/y.bin)\" = local");
-        self.drive.stop("drive-engine");
+        self.drive.stop("btrdrive-engine");
         self.drive.startEngine(self.engine);
         self.drive.connected();
         Check.that(self.drive.drive("pins").contains("Adopt/Sub") && self.drive.drive("pins").contains("Pinned"), "the declared and the hand-made pin are both listed");
@@ -86,7 +86,7 @@ class PinningScenario {
         self.drive.asked();
         self.drive.control("fail?count=1&status=503");
         self.drive.drive("unpause");
-        self.machine.waitUntil(f"drive status --runtime {self.drive.runtime} | grep -q ' 0 to download'");
+        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download'");
         for (int number = 1; number <= 20; number++) {
             Check.equal(self.drive.state(f"Pinned/Many/s{number}.bin"), "local", f"s{number}.bin is downloaded");
             self.machine.succeed(f"cmp {self.mount}/Pinned/Many/s{number}.bin {self.drive.source}/{number % 2 == 0 ? "p2" : "p3"}");
@@ -104,7 +104,7 @@ class PinningScenario {
 
     private void retryFailedDownload() {
         print("A pinned file whose download failed is tried again without a restart, without holding up the rest");
-        string enginePid = self.machine.succeed("systemctl show -p MainPID --value drive-engine.service").trim();
+        string enginePid = self.machine.succeed("systemctl show -p MainPID --value btrdrive-engine.service").trim();
         self.drive.drive("pause");
         string retry = self.drive.folder(self.drive.id("Pinned"), "Retry");
         self.drive.put(retry, "flaky.bin", "p1");
@@ -115,17 +115,17 @@ class PinningScenario {
         self.drive.drive("unpause");
         self.machine.waitUntil(f"test \"$(getfattr --absolute-names -n user.drive.state --only-values {self.drive.store}/tree/Pinned/Retry/behind.bin)\" = local");
         self.machine.succeed(f"cmp {self.mount}/Pinned/Retry/behind.bin {self.drive.source}/p2");
-        self.machine.waitUntil(f"journalctl -u drive-engine.service --no-pager | grep -q 'fetching {flakyId}: The fake refused this request (HTTP 403)'");
+        self.machine.waitUntil(f"journalctl -u btrdrive-engine.service --no-pager | grep -q 'fetching {flakyId}: The fake refused this request (HTTP 403)'");
         Check.equal(self.drive.state("Pinned/Retry/flaky.bin"), "cloud", "the failed file is still not downloaded");
-        Check.that(self.drive.drive("status").contains(" 1 to download"), f"drive status counts it as still to download: {self.drive.drive("status")}");
+        Check.that(self.drive.drive("status").contains(" 1 to download"), f"btrdrive status counts it as still to download: {self.drive.drive("status")}");
         Check.that(self.drive.drive("progress").contains("download 1 "), f"and the progress file counts it too: {self.drive.drive("progress")}");
         self.machine.succeed("sleep 7");  // past the first 5s pause: retried once, still refused, logged only once
-        Check.equal(self.machine.succeed(f"journalctl -u drive-engine.service --no-pager | grep -c 'fetching {flakyId}: The fake refused this request' || true").trim(), "1", "the failure is said once in the log, not at every try");
+        Check.equal(self.machine.succeed(f"journalctl -u btrdrive-engine.service --no-pager | grep -c 'fetching {flakyId}: The fake refused this request' || true").trim(), "1", "the failure is said once in the log, not at every try");
 
         self.drive.control("refuse?count=0");
-        self.machine.waitUntil(f"test \"$(getfattr --absolute-names -n user.drive.state --only-values {self.drive.store}/tree/Pinned/Retry/flaky.bin)\" = local && drive status --runtime {self.drive.runtime} | grep -q ' 0 to download'", 60);
+        self.machine.waitUntil(f"test \"$(getfattr --absolute-names -n user.drive.state --only-values {self.drive.store}/tree/Pinned/Retry/flaky.bin)\" = local && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download'", 60);
         self.machine.succeed(f"cmp {self.mount}/Pinned/Retry/flaky.bin {self.drive.source}/p1");
-        Check.equal(self.machine.succeed("systemctl show -p MainPID --value drive-engine.service").trim(), enginePid, "the failed file arrived once served, without a restart of the engine");
+        Check.equal(self.machine.succeed("systemctl show -p MainPID --value btrdrive-engine.service").trim(), enginePid, "the failed file arrived once served, without a restart of the engine");
     }
 
     private void givenBack() {
@@ -155,7 +155,7 @@ class PinningScenario {
 
     private void adopted() {
         print("A local copy becomes the Drive's copy without a transfer");
-        string local = "/var/lib/drive-test/local";
+        string local = "/var/lib/btrdrive-test/local";
         self.machine.succeed(f"mkdir -p {local}/Sub {local}/Fresh && cp {self.drive.source}/x {local}/x.bin && cp {self.drive.source}/y {local}/Sub/y.bin && chmod 444 {local}/Sub/y.bin && cp {self.drive.source}/z-local {local}/z.bin && echo only here > {local}/Fresh/new.txt");
         string inode = self.machine.succeed(f"stat -c %i {local}/x.bin").trim();
         self.drive.asked();
@@ -169,14 +169,14 @@ class PinningScenario {
         Check.that(report.contains(f"differs from the Drive: {local}/z.bin"), "a file that differs is named");
         self.machine.succeed(f"cmp {local}/z.bin {self.drive.source}/z-local");
         Check.equal(self.drive.state("Adopt/z.bin"), "cloud", "and is left where it was, with the Drive's version untouched");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py new.txt | grep -q ' False$'");
+        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py new.txt | grep -q ' False$'");
         Check.that(self.drive.onDrive("new.txt", self.drive.sha(f"{self.mount}/Adopt/Fresh/new.txt")), "a file the Drive did not have is uploaded in its folder");
         self.machine.succeed(f"echo edit >> {self.mount}/Adopt/x.bin");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py x.bin | grep -q \" $(sha256sum < {self.mount}/Adopt/x.bin | cut -d' ' -f1) False\"");
+        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py x.bin | grep -q \" $(sha256sum < {self.mount}/Adopt/x.bin | cut -d' ' -f1) False\"");
         Check.that(true, "an adopted file syncs like any other");
     }
 
-    // The id names are how the engine finds a file the Drive speaks of. `drive verify` rebuilds them from the tree.
+    // The id names are how the engine finds a file the Drive speaks of. `btrdrive verify` rebuilds them from the tree.
     private void verified() {
         print("A damaged index of ids is put right from the tree");
         string id = self.drive.id("Pinned/p2.bin");
@@ -190,10 +190,10 @@ class PinningScenario {
 
         print("Contents can be checked against the Drive's checksums, and a file matched by size and time alone is caught if it lied");
         Check.that(self.drive.drive(f"verify Pinned --mount {self.mount}").contains(" 0 differ"), "every downloaded file under the folder is what the Drive holds");
-        string local = "/var/lib/drive-test/timed";
+        string local = "/var/lib/btrdrive-test/timed";
         self.machine.succeed(f"mkdir -p {local} && head -c 100000 /dev/urandom > {local}/z.bin && touch -r {self.drive.store}/tree/Adopt/z.bin {local}/z.bin");  // z.bin: right size and time, wrong contents
         Check.that(self.drive.drive(f"adopt {local} Adopt --match-times").contains("1 adopted"), "size and time are enough for an adoption that asks for no reading");
-        Check.that(self.machine.fail(f"drive verify Adopt --mount {self.mount} --runtime {self.drive.runtime} 2>&1").contains("differs from the Drive: " + self.mount + "/Adopt/z.bin"), "and the check by contents names the file whose contents are not the Drive's");
+        Check.that(self.machine.fail(f"btrdrive verify Adopt --mount {self.mount} --runtime {self.drive.runtime} 2>&1").contains("differs from the Drive: " + self.mount + "/Adopt/z.bin"), "and the check by contents names the file whose contents are not the Drive's");
     }
 
     // Downloads (a pinned piece, a small-file batch, and a read's range) run beside the engine,
@@ -211,8 +211,8 @@ class PinningScenario {
         self.drive.control("stall?on=download&seconds=8&target=slow-pin.bin");
         self.drive.drive("unpause");
         self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/log' | grep -q 'GET /drive/v3/files/{slowPinId}'", 30);
-        string statusPin = self.machine.succeed(f"timeout 2 drive status --runtime {self.drive.runtime}");
-        Check.that(statusPin.startsWith("online") && !statusPin.contains("busy with one transfer") && !statusPin.contains(" 0 to download"), f"drive status answers while a pinned download is on its way: {statusPin.trim()}");
+        string statusPin = self.machine.succeed(f"timeout 2 btrdrive status --runtime {self.drive.runtime}");
+        Check.that(statusPin.startsWith("online") && !statusPin.contains("busy with one transfer") && !statusPin.contains(" 0 to download"), f"btrdrive status answers while a pinned download is on its way: {statusPin.trim()}");
         self.machine.succeed(f"timeout 2 cmp {self.mount}/Loose/quick-during-pin.bin {self.drive.source}/l1");
         Check.equal(self.drive.state("Pinned/slow-pin.bin"), "cloud", "another file was read while the pinned piece was still on its way");
         self.machine.waitUntil(f"test \"$(getfattr --absolute-names -n user.drive.state --only-values {self.drive.store}/tree/Pinned/slow-pin.bin)\" = local", 30);
@@ -229,13 +229,13 @@ class PinningScenario {
         self.drive.control("stall?on=download&seconds=6&target=batch-slow-a.bin");
         self.drive.drive("unpause");
         self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/log' | grep -q 'GET /drive/v3/files/{batchId}'", 30);
-        string statusBatch = self.machine.succeed(f"timeout 2 drive status --runtime {self.drive.runtime}");
-        Check.that(statusBatch.startsWith("online") && !statusBatch.contains("busy with one transfer"), f"drive status answers while a small-file batch is on its way: {statusBatch.trim()}");
+        string statusBatch = self.machine.succeed(f"timeout 2 btrdrive status --runtime {self.drive.runtime}");
+        Check.that(statusBatch.startsWith("online") && !statusBatch.contains("busy with one transfer"), f"btrdrive status answers while a small-file batch is on its way: {statusBatch.trim()}");
         self.machine.succeed(f"timeout 2 cmp {self.mount}/Loose/quick-during-batch.bin {self.drive.source}/l2");
         Check.equal(self.drive.state("Pinned/batch-slow-a.bin"), "cloud", "a read finished while a small-file pinned batch was still on its way");
-        self.machine.waitUntil(f"drive status --runtime {self.drive.runtime} | grep -q ' 0 to download'", 30);
+        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download'", 30);
 
-        // One program's read range stalled in flight does not block drive status or another program's read.
+        // One program's read range stalled in flight does not block btrdrive status or another program's read.
         self.drive.put(loose, "slow-read.bin", "l3");
         self.drive.put(loose, "fast-read.bin", "l1");
         self.machine.waitUntil(f"test -e {self.mount}/Loose/slow-read.bin && test -e {self.mount}/Loose/fast-read.bin");
@@ -244,8 +244,8 @@ class PinningScenario {
         self.drive.control("stall?on=download&seconds=8&target=slow-read.bin");
         self.machine.succeed(f"rm -f /tmp/slow-read-ok && systemd-run --unit slow-reader --collect /run/current-system/sw/bin/sh -c '/run/current-system/sw/bin/cmp {self.mount}/Loose/slow-read.bin {self.drive.source}/l3 && /run/current-system/sw/bin/touch /tmp/slow-read-ok'");
         self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/log' | grep -q 'GET /drive/v3/files/{slowReadId}'", 30);
-        string statusRead = self.machine.succeed(f"timeout 2 drive status --runtime {self.drive.runtime}");
-        Check.that(statusRead.startsWith("online") && !statusRead.contains("busy with one transfer"), f"drive status answers while a read range is on its way: {statusRead.trim()}");
+        string statusRead = self.machine.succeed(f"timeout 2 btrdrive status --runtime {self.drive.runtime}");
+        Check.that(statusRead.startsWith("online") && !statusRead.contains("busy with one transfer"), f"btrdrive status answers while a read range is on its way: {statusRead.trim()}");
         self.machine.succeed(f"timeout 2 cmp {self.mount}/Loose/fast-read.bin {self.drive.source}/l1");
         Check.equal(self.drive.state("Loose/slow-read.bin"), "cloud", "a second read finished while the first read's range was still on its way");
         self.machine.waitUntil("test -e /tmp/slow-read-ok", 30);
@@ -258,21 +258,21 @@ class PinningScenario {
         string loose = self.drive.id("Loose");
         self.drive.put(loose, "during-list.bin", "l3");
         self.machine.waitUntil(f"test -e {self.mount}/Loose/during-list.bin");
-        self.drive.stop("drive-engine");
+        self.drive.stop("btrdrive-engine");
         self.machine.succeed(f"rm -f {self.drive.store}/position");
         self.drive.control("log?clear=1");
         self.drive.control("page?size=2");
         self.drive.control("slow?milliseconds=500&on=list");
-        self.machine.succeed(f"systemd-run --unit {self.drive.unit}-engine --collect drive engine --store {self.drive.store} --runtime {self.drive.runtime} --credentials /var/lib/drive-test/credentials.json --api {self.drive.fake} --chunk 65536 --follow 1 {self.engine}");
+        self.machine.succeed(f"systemd-run --unit {self.drive.unit}-engine --collect btrdrive engine --store {self.drive.store} --runtime {self.drive.runtime} --credentials /var/lib/btrdrive-test/credentials.json --api {self.drive.fake} --chunk 65536 --follow 1 {self.engine}");
         self.machine.waitUntil(f"test -S {self.drive.runtime}/engine.sock && curl -sS -X POST '{self.drive.fake}/__control/log' | grep -q 'GET /drive/v3/files$'", 30);
-        string duringList = self.machine.succeed(f"timeout 2 drive status --runtime {self.drive.runtime}");
-        Check.that(duringList.startsWith("online") && duringList.contains("listing the Drive") && !duringList.contains("busy with one transfer"), f"drive status answers between pages of a whole-Drive listing: {duringList.trim()}");
+        string duringList = self.machine.succeed(f"timeout 2 btrdrive status --runtime {self.drive.runtime}");
+        Check.that(duringList.startsWith("online") && duringList.contains("listing the Drive") && !duringList.contains("busy with one transfer"), f"btrdrive status answers between pages of a whole-Drive listing: {duringList.trim()}");
         self.machine.succeed(f"timeout 3 cmp {self.mount}/Loose/during-list.bin {self.drive.source}/l3");
-        string stillListing = self.machine.succeed(f"timeout 2 drive status --runtime {self.drive.runtime}");
+        string stillListing = self.machine.succeed(f"timeout 2 btrdrive status --runtime {self.drive.runtime}");
         Check.that(stillListing.contains("listing the Drive"), f"a cloud read finished while the whole-Drive listing was still running: {stillListing.trim()}");
         self.drive.control("slow?milliseconds=0");
         self.drive.control("page?size=1000");
-        self.machine.waitUntil(f"test -s {self.drive.store}/position && ! drive status --runtime {self.drive.runtime} | grep -q 'listing the Drive'", 60);
+        self.machine.waitUntil(f"test -s {self.drive.store}/position && ! btrdrive status --runtime {self.drive.runtime} | grep -q 'listing the Drive'", 60);
         self.drive.connected();
     }
 
@@ -280,14 +280,14 @@ class PinningScenario {
     // a store of 400,000 files was nine of the eleven seconds before the engine answered anything.
     private void startsWithoutLookingAtEachFile() {
         print("An engine that starts reads the folders and does not look at each file");
-        self.drive.stop("drive-engine");
+        self.drive.stop("btrdrive-engine");
         self.machine.succeed(f"mkdir {self.drive.store}/tree/Loose/many && cd {self.drive.store}/tree/Loose/many && seq 1 3000 | xargs touch");  // files only: no folder of theirs is pinned
         self.drive.startEngine(self.engine, "strace -f -c -o /tmp/start-calls -e trace=stat,lstat,newfstatat,statx");
         try { self.drive.connected(); } catch (string error) {
-            print(self.machine.succeed("(journalctl -b --no-pager | grep -E 'drive-engine|strace|drive\\[' | tail -15; ls -la /run/drive-test /tmp/start-calls; command -v strace) 2>&1 || true"));
+            print(self.machine.succeed("(journalctl -b --no-pager | grep -E 'btrdrive-engine|strace|btrdrive\\[' | tail -15; ls -la /run/btrdrive-test /tmp/start-calls; command -v strace) 2>&1 || true"));
             throw error;
         }
-        self.machine.succeed("systemctl stop drive-engine.service; for turn in $(seq 50); do test -s /tmp/start-calls && break; sleep 0.1; done");
+        self.machine.succeed("systemctl stop btrdrive-engine.service; for turn in $(seq 50); do test -s /tmp/start-calls && break; sleep 0.1; done");
         int looks = self.machine.succeed("awk '$NF ~ /stat/ { calls += $4 } END { print calls + 0 }' /tmp/start-calls").trim().toInt();
         Check.that(looks > 0 && looks < 1500, f"with 3,000 files in one folder, starting took {looks} looks at files and folders");
         self.machine.succeed(f"rm -r {self.drive.store}/tree/Loose/many");

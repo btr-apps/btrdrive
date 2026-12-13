@@ -7,9 +7,9 @@ int main(Vector<string> given) {
         var lab = Lab(CLIArgs.from(given).require(0, "Supply VM descriptor"));
         Guest machine = lab.guest("machine");
         machine.waitForUnit("multi-user.target");
-        machine.succeed("drive-fake 18474 > /tmp/fake.log 2>&1 &");
+        machine.succeed("btrdrive-fake 18474 > /tmp/fake.log 2>&1 &");
         machine.waitUntil("grep -q READY /tmp/fake.log");
-        Check.equal(machine.succeed("mkdir -p /var/tmp/drive && drive-store-contract 18474 /var/tmp/drive", 300), "PASS: the store follows the Drive\n", "the store contract passes on a real filesystem");
+        Check.equal(machine.succeed("mkdir -p /var/tmp/drive && btrdrive-store-contract 18474 /var/tmp/drive", 300), "PASS: the store follows the Drive\n", "the store contract passes on a real filesystem");
         lab.close();
         print("PASS: the store follows the Drive");
         return 0;

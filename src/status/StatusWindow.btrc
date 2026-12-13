@@ -154,7 +154,7 @@ BackgroundJobCompletionKind runDriveStatusJob(BackgroundJobWork work, Background
 	if (job.kind == DRIVE_STATUS_JOB_TOGGLE_PAUSE) {
 		DriveProgress cur = DriveProgress.read(job.runtime);
 		string sub = cur.paused ? "unpause" : "pause";
-		Process.run("drive", [sub, "--runtime", job.runtime], timeoutMilliseconds=15000);
+		Process.run("btrdrive", [sub, "--runtime", job.runtime], timeoutMilliseconds=15000);
 		return BACKGROUND_JOB_COMPLETED;
 	}
 	if (job.kind == DRIVE_STATUS_JOB_AUTH_START) {
@@ -210,7 +210,7 @@ BackgroundJobCompletionKind runDriveStatusJob(BackgroundJobWork work, Background
 			if (job.authAllowLocalHttp) { transport.allowLocalHttp = true; }
 			DriveCredentials granted = session.exchangeCode(code, transport);
 			Login.save(granted, job.authSavePath);
-			Process.run("drive", ["status", "--runtime", job.runtime], timeoutMilliseconds=5000);
+			Process.run("btrdrive", ["status", "--runtime", job.runtime], timeoutMilliseconds=5000);
 			job.authSucceeded = true;
 		} catch (string error) {
 			session.stop();
@@ -222,7 +222,7 @@ BackgroundJobCompletionKind runDriveStatusJob(BackgroundJobWork work, Background
 	DriveUsage.apply(progress, FileSystem.readText(DriveUsage.file(job.runtime)));
 	job.progress = progress;
 	if (job.loadHeld || progress.held) {
-		if (job.triggerHeldRefresh && progress.held) { Process.run("drive", ["held", "--runtime", job.runtime], timeoutMilliseconds=15000); }
+		if (job.triggerHeldRefresh && progress.held) { Process.run("btrdrive", ["held", "--runtime", job.runtime], timeoutMilliseconds=15000); }
 		job.heldText = FileSystem.readText(HeldList.file(job.runtime));
 		job.entries = HeldList.read(job.runtime);
 	}
@@ -1134,7 +1134,7 @@ class StatusWindow implements IApplicationWork {
 		self._windowH = initH;
 		self._wasHeldMode = startHeld;
 
-		self._window = GUI.createWindow("Google Drive", initW, initH);
+		self._window = GUI.createWindow("BTRDrive", initW, initH);
 		self._window.setMinimumContentSize(startHeld ? 680.0 : 480.0, startHeld ? 460.0 : 320.0);
 		self._window.setDarkAppearance(true);
 
@@ -1513,7 +1513,7 @@ class StatusWindow implements IApplicationWork {
 		self.applyState(progress, initialHeldText, initialEntries, true);
 
 		// Kick off usage walk asynchronously off the UI thread (zero constructor stall).
-		self.submitArgv("drive", ["usage", "--save", "--runtime", self._runtime]);
+		self.submitArgv("btrdrive", ["usage", "--save", "--runtime", self._runtime]);
 	}
 
 	private ILabel makeHeaderLabel(string title) {
@@ -1534,7 +1534,7 @@ class StatusWindow implements IApplicationWork {
 		string pauseTitle = progress.paused ? "Resume Downloads" : "Pause Downloads";
 		var file = Menu("File").add(1, "Open Drive Folder", true, false, KeyChord.parse("Primary+O")).add(5, "Settings\u2026", true, false, KeyChord.parse("Primary+,")).addSeparator().add(2, "Close Window", true, false, KeyChord.parse("Primary+W"));
 		var sync = Menu("Sync").add(3, pauseTitle, canPause, false, KeyChord.parse("Primary+P")).add(4, "Refresh Status", true, false, KeyChord.parse("Primary+R"));
-		var bar = MenuBar("Google Drive").add(file).add(sync);
+		var bar = MenuBar("BTRDrive").add(file).add(sync);
 		self._menuBarReg = GUI.setMenuBar(bar, StatusMenuDispatch(self), self._actions);
 	}
 
@@ -1863,9 +1863,9 @@ class StatusWindow implements IApplicationWork {
 			return false;
 		}
 		string home = Environment.get("HOME", "");
-		string credPath = Environment.get("DRIVE_CREDENTIALS", f"{home}/.config/drive/credentials.json");
-		string clientPath = Environment.get("DRIVE_CLIENT", "");
-		string tokenUrl = Environment.get("DRIVE_TOKEN_URL", "https://oauth2.googleapis.com/token");
+		string credPath = Environment.get("BTRDRIVE_CREDENTIALS", f"{home}/.config/btrdrive/credentials.json");
+		string clientPath = Environment.get("BTRDRIVE_CLIENT", "");
+		string tokenUrl = Environment.get("BTRDRIVE_TOKEN_URL", "https://oauth2.googleapis.com/token");
 		bool allowLocalHttp = Transport.isLoopbackHttpUrl(tokenUrl);
 		BackgroundJobExecutor? worker = self._worker;
 		if (!self._enableCommands || worker == null) {
@@ -1920,7 +1920,7 @@ class StatusWindow implements IApplicationWork {
 			}
 		} else if (action == STATUS_ACTION_KEEP_LOCAL) {
 			if (self._heldLocalCount <= 0) { return; }
-			self.submitArgv("drive", ["keep", "--runtime", self._runtime]);
+			self.submitArgv("btrdrive", ["keep", "--runtime", self._runtime]);
 		} else if (action == STATUS_ACTION_ALLOW_DELETIONS) {
 			self.confirmAllowDeletions();
 		} else if (action == STATUS_ACTION_PREV_HELD_PAGE) {
@@ -2138,7 +2138,7 @@ class StatusWindow implements IApplicationWork {
 	public bool restoreSelectedHeld() {
 		string path = self._selectedHeldPath;
 		if (!self._showHeld || path.isEmpty()) { return false; }
-		self.submitArgv("drive", ["keep-item", "--runtime", self._runtime, path]);
+		self.submitArgv("btrdrive", ["keep-item", "--runtime", self._runtime, path]);
 		self.removeHeldEntryByPath(path);
 		return true;
 	}
@@ -2161,7 +2161,7 @@ class StatusWindow implements IApplicationWork {
 	public bool approveSelectedHeld() {
 		string path = self._selectedHeldPath;
 		if (!self._showHeld || path.isEmpty()) { return false; }
-		self.submitArgv("drive", ["allow-delete-item", "--runtime", self._runtime, path]);
+		self.submitArgv("btrdrive", ["allow-delete-item", "--runtime", self._runtime, path]);
 		self.removeHeldEntryByPath(path);
 		return true;
 	}
@@ -2211,7 +2211,7 @@ class StatusWindow implements IApplicationWork {
 			breakdown = ".";
 		}
 		int chosen = self._window.confirm(f"Allow {countText}?", f"This will carry out {countText}{scopeNote}{breakdown} Cancel keeps everything untouched.", ["Cancel", HeldList.allowConfirmAction(total)]);
-		if (chosen == 1) { self.submitArgv("drive", ["resume", "--runtime", self._runtime]); }
+		if (chosen == 1) { self.submitArgv("btrdrive", ["resume", "--runtime", self._runtime]); }
 	}
 
 	public void openKeptFolder(string pinPath) {
@@ -2228,7 +2228,7 @@ class StatusWindow implements IApplicationWork {
 		if (pinPath.isEmpty()) { return; }
 		int chosen = self._window.confirm(f"Stop Keeping \"{pinPath}\" Offline?", "Google Drive will keep your files in the cloud and download them on demand when opened. Existing local copies may be reclaimed to free disk space.", ["Cancel", "Stop Keeping Offline"]);
 		if (chosen == 1) {
-			self.submitArgv("drive", ["unpin", "--runtime", self._runtime, pinPath]);
+			self.submitArgv("btrdrive", ["unpin", "--runtime", self._runtime, pinPath]);
 		}
 	}
 

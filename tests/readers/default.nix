@@ -5,13 +5,13 @@
 let
   pkgs = import inputs.nixpkgs { inherit system; };
   programs = import ../../nix/package.nix { inherit pkgs inputs; };
-  drive = if mutation == "" then programs.drive else programs.drive.overrideAttrs (_: { postPatch = mutation; });
-  ask = pkgs.writeShellScriptBin "drive-test-ask" ''echo "$1|$2" >> /tmp/asked'';  # stands in for the dialog: records the question
+  btrdrive = if mutation == "" then programs.btrdrive else programs.btrdrive.overrideAttrs (_: { postPatch = mutation; });
+  ask = pkgs.writeShellScriptBin "btrdrive-test-ask" ''echo "$1|$2" >> /tmp/asked'';  # stands in for the dialog: records the question
 in (import ../lib/vm-test.nix { inherit pkgs inputs; }) {
-  name = "drive-readers";
+  name = "btrdrive-readers";
   nodes.machine = { ... }: {
     boot.kernelModules = [ "fuse" ];
-    environment.systemPackages = [ drive programs.fake ask pkgs.curl pkgs.attr pkgs.python3 ];
+    environment.systemPackages = [ btrdrive programs.fake ask pkgs.curl pkgs.attr pkgs.python3 ];
     virtualisation.memorySize = 2048;
   };
   scenario = ./Main.btrc;

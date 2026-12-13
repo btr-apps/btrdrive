@@ -27,9 +27,9 @@ class RefusalScenario {
 
     private string status() { return self.drive.drive("status"); }
 
-    private void waitsFor(string said, int seconds = 0) { self.machine.waitUntil(f"drive status --runtime {self.drive.runtime} > /tmp/status; cat /tmp/status; grep -q '{said}' /tmp/status", seconds); }  // if it never says so, what it did say is in the failure
+    private void waitsFor(string said, int seconds = 0) { self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} > /tmp/status; cat /tmp/status; grep -q '{said}' /tmp/status", seconds); }  // if it never says so, what it did say is in the failure
 
-    private string logged(string what) { return self.machine.succeed(f"journalctl -u drive-engine.service --no-pager | grep -c '{what}' || true").trim(); }  // how many lines of the engine's log say it
+    private string logged(string what) { return self.machine.succeed(f"journalctl -u btrdrive-engine.service --no-pager | grep -c '{what}' || true").trim(); }  // how many lines of the engine's log say it
 
     private string requests() { return self.drive.control("log?clear=1"); }  // what the Drive was asked since the last look, one request to a line
 
@@ -41,7 +41,7 @@ class RefusalScenario {
         return count;
     }
 
-    private string timesOnDrive(string name) { return self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py {name} | grep -c ' False$' || true").trim(); }
+    private string timesOnDrive(string name) { return self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py {name} | grep -c ' False$' || true").trim(); }
 
     private void prepare() {
         self.drive.prepare();
@@ -54,7 +54,7 @@ class RefusalScenario {
         self.drive.startEngine(self.engine);
         self.drive.startDoor();
         self.machine.succeed(f"cmp {self.mount}/Docs/kept.bin {self.source}/kept && echo 'written here' > {self.mount}/notes.txt");
-        self.machine.waitUntil(f"test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.store}/tree/notes.txt 2>/dev/null)\" && drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+        self.machine.waitUntil(f"test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.store}/tree/notes.txt 2>/dev/null)\" && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
     }
 
     private void diskFull() {
@@ -101,7 +101,7 @@ class RefusalScenario {
         string first = self.drive.sha(f"{self.mount}/notes.txt");
         self.drive.control("quota?bytes=1");
         self.machine.succeed(f"echo 'a new save' > {self.mount}/Game/save.dat && echo 'and more' >> {self.mount}/notes.txt");
-        self.machine.waitUntil("journalctl -u drive-engine.service --no-pager | grep -q 'storage quota has been exceeded'");  // the Drive has said no
+        self.machine.waitUntil("journalctl -u btrdrive-engine.service --no-pager | grep -q 'storage quota has been exceeded'");  // the Drive has said no
         Check.equal(self.drive.remote("save.dat"), "", "the new file is not on the Drive");
         Check.that(self.drive.onDrive("notes.txt", first), "the changed one is there as it was");
         Check.equal(self.machine.succeed(f"cat {self.mount}/Game/save.dat {self.mount}/notes.txt"), "a new save\nwritten here\nand more\n", "and both are here, whole");
@@ -125,7 +125,7 @@ class RefusalScenario {
 
     private void signedOut() {
         print("The sign-in is withdrawn while the engine runs");
-        string process = self.machine.succeed("systemctl show -p MainPID --value drive-engine.service").trim();
+        string process = self.machine.succeed("systemctl show -p MainPID --value btrdrive-engine.service").trim();
         self.machine.succeed(f"cd {self.mount} && find . | LC_ALL=C sort > /tmp/before");
         self.drive.control("revoke?accept=signed-in-again");
         self.machine.succeed(f"echo 'made while signed out' > {self.mount}/Game/later.dat");
@@ -138,21 +138,21 @@ class RefusalScenario {
         Check.equal(self.machine.succeed("LC_ALL=C comm -13 /tmp/before /tmp/refused").trim(), "./Game/later.dat", "and what was made meanwhile is here with it");
         Check.equal(self.machine.succeed(f"ls {self.store}/trash | wc -l").trim(), "0", "nothing here went to the trash");
         Check.equal(self.drive.trashed(), "", "and nothing on the Drive did");
-        string said = self.logged("drive:");
+        string said = self.logged("btrdrive:");
         self.requests();
         self.machine.succeed("sleep 10");
         int tokens = self.times(self.requests(), "POST /token");
         Check.that(tokens >= 1 && tokens <= 15, f"it asks for a token when it next reads the feed, every second here, and no faster: {tokens} times in ten seconds");
-        Check.equal(self.logged("drive:"), said, "and it does not fill the log while it waits");
+        Check.equal(self.logged("btrdrive:"), said, "and it does not fill the log while it waits");
         Check.that(self.status().startsWith("sign-in refused"), "the status still says so");
 
         print("After signing in again it carries on without a restart and sends what was waiting");
-        self.machine.succeed("echo '{\"client_id\":\"c\",\"client_secret\":\"s\",\"refresh_token\":\"signed-in-again\"}' > /var/lib/drive-test/credentials.new && mv /var/lib/drive-test/credentials.new /var/lib/drive-test/credentials.json");
+        self.machine.succeed("echo '{\"client_id\":\"c\",\"client_secret\":\"s\",\"refresh_token\":\"signed-in-again\"}' > /var/lib/btrdrive-test/credentials.new && mv /var/lib/btrdrive-test/credentials.new /var/lib/btrdrive-test/credentials.json");
         self.waitsFor("^online.* 0 changes to send");
         self.machine.waitUntil(f"cmp -s {self.store}/tree/Game/theirs.bin {self.source}/text");
         Check.that(self.drive.onDrive("later.dat", self.drive.sha(f"{self.mount}/Game/later.dat")), "what was made while signed out is on the Drive");
         Check.equal(self.timesOnDrive("later.dat"), "1", "once");
-        Check.equal(self.machine.succeed("systemctl show -p MainPID --value drive-engine.service").trim(), process, "and the engine is the one that was running all along");
+        Check.equal(self.machine.succeed("systemctl show -p MainPID --value btrdrive-engine.service").trim(), process, "and the engine is the one that was running all along");
     }
 
     // The engine has one thread. Waiting out a busy Drive on it kept the mount and every command waiting
@@ -164,7 +164,7 @@ class RefusalScenario {
         self.waitsFor("^offline");
         int slowest = 0;
         for (int look = 0; look < 8; look++) {
-            var took = self.machine.succeed(f"start=$(date +%s%N); drive status --runtime {self.drive.runtime} > /tmp/busy-status 2>&1 || true; echo $(( ($(date +%s%N) - start) / 1000000 ))").trim().toInt();
+            var took = self.machine.succeed(f"start=$(date +%s%N); btrdrive status --runtime {self.drive.runtime} > /tmp/busy-status 2>&1 || true; echo $(( ($(date +%s%N) - start) / 1000000 ))").trim().toInt();
             if (took > slowest) { slowest = took; }
             Check.that(self.machine.succeed("cat /tmp/busy-status").startsWith("offline"), "the engine itself answers, and says it cannot reach the Drive");
             self.machine.succeed("sleep 1");
@@ -192,7 +192,7 @@ class RefusalScenario {
         Check.equal(self.logged("a change to .* that cannot be read"), "1", "and the log says which change was left out");
 
         print("The Drive no longer has the place its changes were read to");
-        self.drive.stop("drive-engine");
+        self.drive.stop("btrdrive-engine");
         self.machine.succeed(f"echo 999999 > {self.store}/position");
         self.drive.control(f"delete?id={kept}");  // deleted on the Drive while no feed leads to it
         self.drive.put("root", "since.txt", "text");
@@ -205,11 +205,11 @@ class RefusalScenario {
         self.waitsFor("^online");
 
         print("A store in a format this client does not know");
-        self.drive.stop("drive-engine");
+        self.drive.stop("btrdrive-engine");
         self.machine.succeed(f"echo 2 > {self.store}/format && find {self.store} -xdev -not -path '*/tmp/*' | LC_ALL=C sort > /tmp/store-before");
-        string engine = self.machine.fail(f"drive engine --store {self.store} --runtime {self.drive.runtime} --credentials /var/lib/drive-test/credentials.json --api {self.drive.fake} 2>&1");
+        string engine = self.machine.fail(f"btrdrive engine --store {self.store} --runtime {self.drive.runtime} --credentials /var/lib/btrdrive-test/credentials.json --api {self.drive.fake} 2>&1");
         Check.that(engine.contains("is in format '2' and this client reads format 1"), f"the engine does not start on it, and says why: {engine}");
-        string door = self.machine.fail(f"mkdir -p /mnt/second && drive door --store {self.store} --mount /mnt/second --runtime /run/drive-second 2>&1");
+        string door = self.machine.fail(f"mkdir -p /mnt/second && btrdrive door --store {self.store} --mount /mnt/second --runtime /run/btrdrive-second 2>&1");
         Check.that(door.contains("is in format '2' and this client reads format 1"), f"neither does a door: {door}");
         Check.equal(self.machine.succeed(f"find {self.store} -xdev -not -path '*/tmp/*' | LC_ALL=C sort | diff /tmp/store-before - && cat {self.store}/format").trim(), "2", "and nothing in the store was touched");
         self.machine.succeed(f"echo 1 > {self.store}/format");
@@ -221,11 +221,11 @@ class RefusalScenario {
         print("An upload the Drive refuses outright waits instead of asking every second, and holds up nothing else");
         self.drive.control("refuse?on=upload&target=bad.txt&status=400");
         self.machine.succeed(f"echo 'refused' > {self.mount}/bad.txt");
-        self.machine.waitUntil("journalctl -u drive-engine.service --no-pager | grep -q 'uploading bad.txt: The fake refused this request (HTTP 400)'");
+        self.machine.waitUntil("journalctl -u btrdrive-engine.service --no-pager | grep -q 'uploading bad.txt: The fake refused this request (HTTP 400)'");
         self.waitsFor("^online.* 1 upload refused (bad.txt: The fake refused this request (HTTP 400))");
         self.requests();
         self.machine.succeed(f"echo 'fine' > {self.mount}/good.txt");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py good.txt | grep -q ' False$'");
+        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py good.txt | grep -q ' False$'");
         Check.that(self.drive.onDrive("good.txt", self.drive.sha(f"{self.mount}/good.txt")), "another file uploads without being held up by the refused one");
         self.machine.succeed("sleep 6");
         int tries = self.times(self.requests(), "POST /upload/drive/v3/files");
@@ -249,7 +249,7 @@ class RefusalScenario {
     private void diskCompletelyFull() {
         print("A disk with no room at all is said as that, not as offline, and sending and trashing go on");
         self.machine.succeed(f"printf 'before edit\\n' > {self.mount}/edit-full.txt && printf 'to delete\\n' > {self.mount}/trash-full.txt");
-        self.machine.waitUntil(f"test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.store}/tree/edit-full.txt 2>/dev/null)\" && test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.store}/tree/trash-full.txt 2>/dev/null)\" && drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+        self.machine.waitUntil(f"test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.store}/tree/edit-full.txt 2>/dev/null)\" && test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.store}/tree/trash-full.txt 2>/dev/null)\" && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
         self.machine.succeed(f"dd if=/dev/zero of={self.store}/filler bs=4096 2>/dev/null || true; dd if=/dev/zero of={self.store}/filler2 bs=512 2>/dev/null || true");
         Check.equal(self.machine.succeed(f"df --output=avail -B1 {self.store} | tail -1").trim(), "0", "the store's disk is filled to the last block");
         self.waitsFor("^online.*cannot record the change feed position (no room on the disk)");
@@ -263,7 +263,7 @@ class RefusalScenario {
 
         // What does not need room on this disk (sending an in-place edit, trashing on the Drive) goes on.
         self.machine.succeed(f"printf 'after  edit\\n' | dd of={self.mount}/edit-full.txt conv=notrunc status=none && rm {self.mount}/trash-full.txt");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py trash-full.txt | grep -q ' True$' && curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py edit-full.txt | grep -q \" $(sha256sum < {self.mount}/edit-full.txt | cut -d' ' -f1) False\"");
+        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py trash-full.txt | grep -q ' True$' && curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py edit-full.txt | grep -q \" $(sha256sum < {self.mount}/edit-full.txt | cut -d' ' -f1) False\"");
 
         print("When room returns the held page of changes arrives whole");
         self.machine.succeed(f"rm -f {self.store}/filler {self.store}/filler2");
@@ -284,7 +284,7 @@ class RefusalScenario {
         string k1 = self.drive.id("KeepDel/k1.txt");
         string k2 = self.drive.id("KeepDel/k2.txt");
 
-        self.drive.stop("drive-engine");
+        self.drive.stop("btrdrive-engine");
         self.drive.control("page?changes=2");  // 2 changes per feed page, 1000 files per list page
         for (int n = 1; n <= 24; n++) { self.drive.put("root", f"many-{n}.txt", "text"); }
         self.drive.control(f"delete?id={k1}");
@@ -304,7 +304,7 @@ class RefusalScenario {
         print("Deletions found by a catch-up listing still pass through the delete brake");
         Vector<string> catchupIds = [];
         for (int n = 1; n <= 6; n++) { catchupIds.push(self.drive.id(f"Catchup/c{n}.txt")); }
-        self.drive.stop("drive-engine");
+        self.drive.stop("btrdrive-engine");
         for (int n = 1; n <= 14; n++) { self.drive.put("root", f"burst-{n}.txt", "text"); }  // 7 pages ahead before the deletions appear
         for id in catchupIds { self.drive.control(f"delete?id={id}"); }
         self.drive.startEngine(self.engine + " --catchup-pages 4 --delete-limit 3");
@@ -313,7 +313,7 @@ class RefusalScenario {
         self.machine.waitUntil(f"cmp -s {self.mount}/burst-14.txt {self.source}/text");
         Check.equal(self.machine.succeed(f"ls {self.mount}/Catchup | wc -l").trim(), "6", "the six deletions discovered by listing wait for a yes");
         string held = self.drive.drive("held");
-        Check.that(held.contains("Catchup/c1.txt") && held.contains("Catchup/c6.txt") && held.contains("6 waiting") && held.contains("on the Drive"), f"`drive held` lists the six deletions from the catch-up listing:\n{held}");
+        Check.that(held.contains("Catchup/c1.txt") && held.contains("Catchup/c6.txt") && held.contains("6 waiting") && held.contains("on the Drive"), f"`btrdrive held` lists the six deletions from the catch-up listing:\n{held}");
         self.drive.drive("resume");
         self.machine.waitUntil(f"test \"$(ls {self.mount}/Catchup | wc -l)\" = 0");
         Check.that(!self.status().contains("far behind") && !self.status().contains("deletions held"), f"after the yes the store is caught up and clear: {self.status()}");

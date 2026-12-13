@@ -4,14 +4,14 @@
 let
   pkgs = import inputs.nixpkgs { inherit system; };
   contract = (inputs.btrc.lib.buildPackage pkgs) {
-    name = "drive-planner-contract";
+    name = "btrdrive-planner-contract";
     src = (import ../lib/test-source.nix { inherit pkgs inputs; }) {
       root = ../..;
       fileset = pkgs.lib.fileset.unions [ ./Main.btrc ../../src/engine/Planner.btrc ];
     };
-    programs.drive-planner-contract = "tests/planner/Main.btrc";
+    programs.btrdrive-planner-contract = "tests/planner/Main.btrc";
   };
-in pkgs.runCommand "drive-planner" { } ''
-  ${contract}/bin/drive-planner-contract
+in pkgs.runCommand "btrdrive-planner" { } ''
+  ${contract}/bin/btrdrive-planner-contract
   touch $out
 ''

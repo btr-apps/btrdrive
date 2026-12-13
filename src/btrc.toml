@@ -1,7 +1,7 @@
 manifest-version = 1
 
 [package]
-name = "nixos_drive"
+name = "btrdrive"
 exports = [
 	"ask.AskDialog",
 	"auth.Login",
@@ -30,126 +30,126 @@ header = "store/Native.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"DriveBufferHandle",
-	"DriveTextHandle",
-	"driveBufferRelease",
-	"driveBufferBytes",
-	"driveBufferLength",
-	"driveTextRelease",
-	"driveTextValue",
-	"driveStatSize",
-	"driveStatBlocks",
-	"driveStatLinks",
-	"driveStatNumber",
-	"driveStatModifiedMs",
-	"driveStatAccessedSec",
-	"driveOpen",
-	"driveOpenAt",
-	"driveReopen",
-	"driveReopenFlags",
-	"driveCloseDescriptor",
-	"driveAppend",
-	"driveWriteAtomicDurable",
-	"driveSyncDir",
-	"driveRemoveDurable",
-	"driveReadAtBytes",
-	"driveReadAllBytes",
-	"driveProcessPath",
-	"driveProcessArguments",
-	"driveNormalizeNfc",
-	"driveListKinds",
-	"driveCountEntries",
-	"driveAttributeText",
-	"driveFormatLocalTime",
-	"driveNowSeconds",
-	"driveLastErrno",
-	"driveOpenTruncating",
-	"driveOpenWriting",
-	"driveErrnoRofs",
-	"driveErrnoBusy",
-	"driveErrnoNxio",
-	"driveSetAttribute",
-	"driveRemoveAttribute",
-	"driveResize",
-	"driveSetModified",
-	"driveRelease",
-	"driveSeek",
-	"driveCopyRange",
-	"driveCopyInto",
-	"driveLink",
-	"driveRename",
-	"driveRemove",
-	"driveRemoveDirectory",
-	"driveSynchronize",
-	"driveSetAccessed",
-	"driveEvict",
-	"driveClone",
-	"driveFreeBytes",
-	"driveSyncVolume",
-	"driveLock",
-	"driveOwnerWritable"
+	"BtrDriveBufferHandle",
+	"BtrDriveTextHandle",
+	"btrdriveBufferRelease",
+	"btrdriveBufferBytes",
+	"btrdriveBufferLength",
+	"btrdriveTextRelease",
+	"btrdriveTextValue",
+	"btrdriveStatSize",
+	"btrdriveStatBlocks",
+	"btrdriveStatLinks",
+	"btrdriveStatNumber",
+	"btrdriveStatModifiedMs",
+	"btrdriveStatAccessedSec",
+	"btrdriveOpen",
+	"btrdriveOpenAt",
+	"btrdriveReopen",
+	"btrdriveReopenFlags",
+	"btrdriveCloseDescriptor",
+	"btrdriveAppend",
+	"btrdriveWriteAtomicDurable",
+	"btrdriveSyncDir",
+	"btrdriveRemoveDurable",
+	"btrdriveReadAtBytes",
+	"btrdriveReadAllBytes",
+	"btrdriveProcessPath",
+	"btrdriveProcessArguments",
+	"btrdriveNormalizeNfc",
+	"btrdriveListKinds",
+	"btrdriveCountEntries",
+	"btrdriveAttributeText",
+	"btrdriveFormatLocalTime",
+	"btrdriveNowSeconds",
+	"btrdriveLastErrno",
+	"btrdriveOpenTruncating",
+	"btrdriveOpenWriting",
+	"btrdriveErrnoRofs",
+	"btrdriveErrnoBusy",
+	"btrdriveErrnoNxio",
+	"btrdriveSetAttribute",
+	"btrdriveRemoveAttribute",
+	"btrdriveResize",
+	"btrdriveSetModified",
+	"btrdriveRelease",
+	"btrdriveSeek",
+	"btrdriveCopyRange",
+	"btrdriveCopyInto",
+	"btrdriveLink",
+	"btrdriveRename",
+	"btrdriveRemove",
+	"btrdriveRemoveDirectory",
+	"btrdriveSynchronize",
+	"btrdriveSetAccessed",
+	"btrdriveEvict",
+	"btrdriveClone",
+	"btrdriveFreeBytes",
+	"btrdriveSyncVolume",
+	"btrdriveLock",
+	"btrdriveOwnerWritable"
 ]
 owned-results = [
-	"driveReadAtBytes",
-	"driveReadAllBytes",
-	"driveProcessPath",
-	"driveProcessArguments",
-	"driveNormalizeNfc",
-	"driveListKinds",
-	"driveAttributeText",
-	"driveFormatLocalTime"
+	"btrdriveReadAtBytes",
+	"btrdriveReadAllBytes",
+	"btrdriveProcessPath",
+	"btrdriveProcessArguments",
+	"btrdriveNormalizeNfc",
+	"btrdriveListKinds",
+	"btrdriveAttributeText",
+	"btrdriveFormatLocalTime"
 ]
 read-only-borrows = [
-	"driveOpen.path",
-	"driveOpenAt.name",
-	"driveWriteAtomicDurable.path",
-	"driveWriteAtomicDurable.content",
-	"driveSyncDir.dirPath",
-	"driveRemoveDurable.path",
-	"driveReadAllBytes.path",
-	"driveNormalizeNfc.text",
-	"driveListKinds.path",
-	"driveCountEntries.path",
-	"driveAppend.path",
-	"driveAppend.line",
-	"driveAttributeText.name",
-	"driveSetAttribute.name",
-	"driveSetAttribute.value",
-	"driveRemoveAttribute.name",
-	"driveLink.existing",
-	"driveLink.created",
-	"driveRename.from",
-	"driveRename.to",
-	"driveRemove.path",
-	"driveRemoveDirectory.path",
-	"driveFreeBytes.path",
-	"driveSyncVolume.path",
-	"driveLock.path",
-	"driveOwnerWritable.path"
+	"btrdriveOpen.path",
+	"btrdriveOpenAt.name",
+	"btrdriveWriteAtomicDurable.path",
+	"btrdriveWriteAtomicDurable.content",
+	"btrdriveSyncDir.dirPath",
+	"btrdriveRemoveDurable.path",
+	"btrdriveReadAllBytes.path",
+	"btrdriveNormalizeNfc.text",
+	"btrdriveListKinds.path",
+	"btrdriveCountEntries.path",
+	"btrdriveAppend.path",
+	"btrdriveAppend.line",
+	"btrdriveAttributeText.name",
+	"btrdriveSetAttribute.name",
+	"btrdriveSetAttribute.value",
+	"btrdriveRemoveAttribute.name",
+	"btrdriveLink.existing",
+	"btrdriveLink.created",
+	"btrdriveRename.from",
+	"btrdriveRename.to",
+	"btrdriveRemove.path",
+	"btrdriveRemoveDirectory.path",
+	"btrdriveFreeBytes.path",
+	"btrdriveSyncVolume.path",
+	"btrdriveLock.path",
+	"btrdriveOwnerWritable.path"
 ]
 borrowed-parameters = [
-	"driveBufferBytes.handle",
-	"driveBufferLength.handle",
-	"driveTextValue.handle"
+	"btrdriveBufferBytes.handle",
+	"btrdriveBufferLength.handle",
+	"btrdriveTextValue.handle"
 ]
 os = ["linux", "macos"]
 
-[native.bindings.resources.DriveBufferHandle]
+[native.bindings.resources.BtrDriveBufferHandle]
 ownership = "unique"
-release = "driveBufferRelease"
+release = "btrdriveBufferRelease"
 
-[native.bindings.resources.DriveTextHandle]
+[native.bindings.resources.BtrDriveTextHandle]
 ownership = "unique"
-release = "driveTextRelease"
+release = "btrdriveTextRelease"
 
-[native.bindings.copied-results.driveBufferBytes]
+[native.bindings.copied-results.btrdriveBufferBytes]
 kind = "bytes"
 owner = "handle"
-length-function = "driveBufferLength"
+length-function = "btrdriveBufferLength"
 length-arguments = ["handle"]
 length-preserves-result = true
 
-[native.bindings.copied-results.driveTextValue]
+[native.bindings.copied-results.btrdriveTextValue]
 kind = "string"
 owner = "handle"
 
@@ -165,35 +165,35 @@ header = "door/Channel.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"DriveMessageHandle",
-	"driveMessageRelease",
-	"driveMessageStatus",
-	"driveMessageText",
-	"driveChannelPeerUid",
-	"driveChannelListen",
-	"driveChannelAccept",
-	"driveChannelConnect",
-	"driveChannelClose",
-	"driveChannelSend",
-	"driveChannelReceiveMessage",
-	"driveChannelWait"
+	"BtrDriveMessageHandle",
+	"btrdriveMessageRelease",
+	"btrdriveMessageStatus",
+	"btrdriveMessageText",
+	"btrdriveChannelPeerUid",
+	"btrdriveChannelListen",
+	"btrdriveChannelAccept",
+	"btrdriveChannelConnect",
+	"btrdriveChannelClose",
+	"btrdriveChannelSend",
+	"btrdriveChannelReceiveMessage",
+	"btrdriveChannelWait"
 ]
-owned-results = ["driveChannelReceiveMessage"]
+owned-results = ["btrdriveChannelReceiveMessage"]
 read-only-borrows = [
-	"driveChannelListen.path",
-	"driveChannelConnect.path",
-	"driveChannelSend.message"
+	"btrdriveChannelListen.path",
+	"btrdriveChannelConnect.path",
+	"btrdriveChannelSend.message"
 ]
 borrowed-parameters = [
-	"driveMessageStatus.handle",
-	"driveMessageText.handle"
+	"btrdriveMessageStatus.handle",
+	"btrdriveMessageText.handle"
 ]
 os = ["linux", "macos"]
 
-[native.bindings.resources.DriveMessageHandle]
+[native.bindings.resources.BtrDriveMessageHandle]
 ownership = "unique"
-release = "driveMessageRelease"
+release = "btrdriveMessageRelease"
 
-[native.bindings.copied-results.driveMessageText]
+[native.bindings.copied-results.btrdriveMessageText]
 kind = "string"
 owner = "handle"

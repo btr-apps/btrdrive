@@ -6,12 +6,12 @@ let
   programs = import ../../nix/package.nix { inherit pkgs inputs; };
   # A desktop session reduced to what the question needs: a compositor, and its display
   # known to the user's service manager, as a desktop's is.
-  session = pkgs.writeShellScript "drive-test-session" ''
+  session = pkgs.writeShellScript "btrdrive-test-session" ''
     ${pkgs.systemd}/bin/systemctl --user import-environment WAYLAND_DISPLAY
     exec ${pkgs.coreutils}/bin/sleep infinity
   '';
 in (import ../lib/vm-test.nix { inherit pkgs inputs; }) {
-  name = "drive-dialog";
+  name = "btrdrive-dialog";
   graphical = true;
   nodes.machine = { lib, ... }: {
     boot.kernelModules = [ "fuse" ];
@@ -24,7 +24,7 @@ in (import ../lib/vm-test.nix { inherit pkgs inputs; }) {
     };
     hardware.graphics.enable = true;  # the window draws through Vulkan; the guest has only the software driver
     fonts.packages = [ pkgs.dejavu_fonts ];
-    environment.systemPackages = [ programs.drive programs.fake programs.askSession pkgs.curl pkgs.attr pkgs.python3 ];
+    environment.systemPackages = [ programs.btrdrive programs.fake programs.askSession pkgs.curl pkgs.attr pkgs.python3 ];
     virtualisation.qemu.options = [ "-vga std" "-vnc unix:screen.vnc" ];
     virtualisation.memorySize = 4096;
     virtualisation.cores = 4;

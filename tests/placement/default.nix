@@ -4,12 +4,12 @@
 let
   pkgs = import inputs.nixpkgs { inherit system; };
   programs = import ../../nix/package.nix { inherit pkgs inputs; };
-  ask = pkgs.writeShellScriptBin "drive-test-ask" "true";
+  ask = pkgs.writeShellScriptBin "btrdrive-test-ask" "true";
 in (import ../lib/vm-test.nix { inherit pkgs inputs; }) {
-  name = "drive-placement";
+  name = "btrdrive-placement";
   nodes.machine = { ... }: {
     boot.kernelModules = [ "fuse" ];
-    environment.systemPackages = [ programs.drive programs.fake ask pkgs.curl pkgs.attr pkgs.python3 ];
+    environment.systemPackages = [ programs.btrdrive programs.fake ask pkgs.curl pkgs.attr pkgs.python3 ];
     virtualisation.memorySize = 2048;
   };
   scenario = ./Main.btrc;

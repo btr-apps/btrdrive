@@ -33,7 +33,7 @@ class ChannelAskResponder implements IAskResponder {
 
 int main(Vector<string> given) {
 	if (given.length < 2) {
-		Console.error("usage: drive-ask READER LABEL");
+		Console.error("usage: btrdrive-ask READER LABEL");
 		return 2;
 	}
 	string reader = given.get(0);

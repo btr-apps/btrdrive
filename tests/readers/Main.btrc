@@ -26,7 +26,7 @@ class ReadersScenario {
     private int downloaded(string folder) { return Strings.toInt(self.machine.succeed(f"n=0; for f in {self.drive.store}/tree/{folder}/*.bin; do [ \"$(getfattr --absolute-names -n user.drive.state --only-values $f)\" = local ] && n=$((n+1)); done; echo $n").trim()); }
 
     private void restart(string extra) {
-        self.drive.stop("drive-engine");
+        self.drive.stop("btrdrive-engine");
         self.drive.startEngine(extra);
         self.drive.connected();
     }
@@ -49,7 +49,7 @@ class ReadersScenario {
 
     private void asked() {
         print("With someone to ask, the reads wait for the answer");
-        self.restart("--budget-files 3 --ask /run/current-system/sw/bin/drive-test-ask --ask-seconds 4");
+        self.restart("--budget-files 3 --ask /run/current-system/sw/bin/btrdrive-test-ask --ask-seconds 4");
         string mount = self.drive.mount;
         Check.that(self.drive.drive("readers").contains("allow cat"), "a decision outlives the engine");
         self.machine.succeed(f"systemd-run --unit crawl --collect sh -c '/run/current-system/sw/bin/python3 /tmp/crawl.py {mount}/Asked/f*.bin > /tmp/crawl.out 2>&1'");
@@ -90,7 +90,7 @@ class ReadersScenario {
     private void thumbnails() {
         print("Not-downloaded files get previews from the Drive when their folder is opened, without fetching content");
         string mount = self.drive.mount;
-        string thumbs = "/var/lib/drive-test/thumbs";
+        string thumbs = "/var/lib/btrdrive-test/thumbs";
         self.machine.succeed(f"rm -rf {thumbs} && mkdir -p {thumbs}");
         self.machine.succeed(
             "python3 - <<'PY'\n"
@@ -165,10 +165,10 @@ class ReadersScenario {
         string expectedMtime = self.machine.succeed(f"stat -c %Y {mount}/Photos/pic.png").trim();
         string expectedSize = self.machine.succeed(f"stat -c %s {mount}/Photos/pic.png").trim();
         string info = self.machine.succeed(f"python3 /tmp/inspect_thumb.py check {thumbs} {mount}/Photos/pic.png").trim();
-        Check.equal(info, f"24x16|file://{mount}/Photos/pic.png|{expectedMtime}|{expectedSize}|drive", "the cached thumbnail carries exact Freedesktop metadata and image dimensions");
+        Check.equal(info, f"24x16|file://{mount}/Photos/pic.png|{expectedMtime}|{expectedSize}|btrdrive", "the cached thumbnail carries exact Freedesktop metadata and image dimensions");
         string jpgMtime = self.machine.succeed(f"stat -c %Y '{mount}/Photos/my pic #1.jpg'").trim();
         string jpgInfo = self.machine.succeed(f"python3 /tmp/inspect_thumb.py check {thumbs} '{mount}/Photos/my pic #1.jpg'").trim();
-        Check.equal(jpgInfo, f"1x1|file://{mount}/Photos/my%20pic%20%231.jpg|{jpgMtime}|{expectedSize}|drive", "JPEG thumbnails convert to Freedesktop PNG with percent-encoded URI");
+        Check.equal(jpgInfo, f"1x1|file://{mount}/Photos/my%20pic%20%231.jpg|{jpgMtime}|{expectedSize}|btrdrive", "JPEG thumbnails convert to Freedesktop PNG with percent-encoded URI");
         Check.equal(self.drive.state("Photos/pic.png"), "cloud", "the file is still not downloaded");
         Check.equal(self.machine.succeed(f"getfattr --absolute-names -n user.drive.state --only-values '{self.drive.store}/tree/Photos/my pic #1.jpg'").trim(), "cloud", "the JPEG file is still not downloaded");
         string log = self.drive.control("log?clear=1");
@@ -181,7 +181,7 @@ class ReadersScenario {
         self.machine.waitUntil(f"python3 /tmp/inspect_thumb.py check {thumbs} {mount}/Photos/pic.png 2>/dev/null | grep -q '^32x20|'");
         string nextMtime = self.machine.succeed(f"stat -c %Y {mount}/Photos/pic.png").trim();
         string nextInfo = self.machine.succeed(f"python3 /tmp/inspect_thumb.py check {thumbs} {mount}/Photos/pic.png").trim();
-        Check.equal(nextInfo, f"32x20|file://{mount}/Photos/pic.png|{nextMtime}|{expectedSize}|drive", "the preview is replaced with updated dimensions and mtime when the file changes on the Drive");
+        Check.equal(nextInfo, f"32x20|file://{mount}/Photos/pic.png|{nextMtime}|{expectedSize}|btrdrive", "the preview is replaced with updated dimensions and mtime when the file changes on the Drive");
         Check.equal(self.drive.state("Photos/pic.png"), "cloud", "updating the preview still downloads none of the file's content");
 
         // Once the file is downloaded, the Drive-sourced preview is removed so the file manager previews from local content.

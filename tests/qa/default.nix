@@ -4,7 +4,7 @@
 let
   pkgs = import inputs.nixpkgs { inherit system; };
   qa = (inputs.btrc.lib.buildPackage pkgs) {
-    name = "drive-qa-suite";
+    name = "btrdrive-qa-suite";
     linkPlan = true;
     buildInputs = [ pkgs.gtk4 pkgs.wayland pkgs.libx11 ];
     wrapperArgs = [ "--prefix" "LD_LIBRARY_PATH" ":" "${pkgs.vulkan-loader}/lib" ];
@@ -17,6 +17,6 @@ let
         (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc") ../../src/ui)
       ];
     };
-    programs.drive-qa-suite = "tests/qa/Main.btrc";
+    programs.btrdrive-qa-suite = "tests/qa/Main.btrc";
   };
 in qa

@@ -605,9 +605,9 @@ class FakeDrive {
 int main(Vector<string> given) {
     try {
         CLIArgs args = CLIArgs.from(given);
-        FakeDrive(args.require(0, "usage: drive-fake PORT [--reachable]").toInt(), args.length > 1 && args.get(1) == "--reachable").serve();
+        FakeDrive(args.require(0, "usage: btrdrive-fake PORT [--reachable]").toInt(), args.length > 1 && args.get(1) == "--reachable").serve();
     } catch (string error) {
-        Console.error(f"drive-fake: {error}");
+        Console.error(f"btrdrive-fake: {error}");
         return 1;
     }
     return 0;

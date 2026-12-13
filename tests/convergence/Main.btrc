@@ -15,15 +15,15 @@ class ConvergenceScenario {
         self.seeds = seeds;
         self.one = DriveFixture(machine);
         self.two = DriveFixture(machine);
-        self.two.store = "/var/lib/drive-test/second/store";
-        self.two.mount = "/mnt/drive-second";
-        self.two.runtime = "/run/drive-second";
+        self.two.store = "/var/lib/btrdrive-test/second/store";
+        self.two.mount = "/mnt/btrdrive-second";
+        self.two.runtime = "/run/btrdrive-second";
         self.two.unit = "second";
     }
 
     private string listing(string root) { return self.machine.succeed(f"cd {root} && find . -type f -exec sha256sum {{}} + | sort -k2"); }
 
-    private string quiet(DriveFixture client) { return f"drive status --runtime {client.runtime} | grep -q ' 0 changes to send'"; }
+    private string quiet(DriveFixture client) { return f"btrdrive status --runtime {client.runtime} | grep -q ' 0 changes to send'"; }
 
     public void check() {
         self.one.prepare();
@@ -37,7 +37,7 @@ class ConvergenceScenario {
 
         for seed in self.seeds {
             print(f"Two clients change the same Drive at random, seed {seed}");
-            self.machine.succeed(f"python3 /etc/drive-test/operations.py {seed} 120 {self.one.mount} {self.two.mount} /tmp/expected", 600);
+            self.machine.succeed(f"python3 /etc/btrdrive-test/operations.py {seed} 120 {self.one.mount} {self.two.mount} /tmp/expected", 600);
             self.agree();
         }
     }
@@ -48,8 +48,8 @@ class ConvergenceScenario {
         try {
             self.machine.waitUntil(f"{settled} && sleep 5 && {settled}", 240);
         } catch (string error) {
-            print(self.machine.succeed(f"drive status --runtime {self.one.runtime}; drive status --runtime {self.two.runtime}; (cd {self.one.mount} && find . -type f -exec sha256sum {{}} + | sort -k2 > /tmp/one.list) 2>&1 || true; (cd {self.two.mount} && find . -type f -exec sha256sum {{}} + | sort -k2 > /tmp/two.list) 2>&1 || true; diff /tmp/one.list /tmp/two.list | head -30 || true"));
-            print(self.machine.succeed(f"journalctl -u drive-engine.service -u second-engine.service --no-pager | grep 'drive:' | tail -50 || true; echo ---; cat {self.one.store}/dirty/work 2>/dev/null | head -20 || true; echo ---; cat {self.two.store}/dirty/work 2>/dev/null | head -20 || true; echo ---; getfattr -d -m 'user.drive.' {self.one.store}/tree/shared-*/* {self.two.store}/tree/shared-*/* 2>/dev/null | head -80 || true"));
+            print(self.machine.succeed(f"btrdrive status --runtime {self.one.runtime}; btrdrive status --runtime {self.two.runtime}; (cd {self.one.mount} && find . -type f -exec sha256sum {{}} + | sort -k2 > /tmp/one.list) 2>&1 || true; (cd {self.two.mount} && find . -type f -exec sha256sum {{}} + | sort -k2 > /tmp/two.list) 2>&1 || true; diff /tmp/one.list /tmp/two.list | head -30 || true"));
+            print(self.machine.succeed(f"journalctl -u btrdrive-engine.service -u second-engine.service --no-pager | grep 'btrdrive:' | tail -50 || true; echo ---; cat {self.one.store}/dirty/work 2>/dev/null | head -20 || true; echo ---; cat {self.two.store}/dirty/work 2>/dev/null | head -20 || true; echo ---; getfattr -d -m 'user.drive.' {self.one.store}/tree/shared-*/* {self.two.store}/tree/shared-*/* 2>/dev/null | head -80 || true"));
             throw error;
         }
         string first = self.listing(self.one.mount);
@@ -57,12 +57,12 @@ class ConvergenceScenario {
         Check.that(first.contains("only-a-") && first.contains("only-b-") && first.contains("shared-"), "and it is not an empty agreement");
 
         print("The Drive holds the same tree");
-        self.machine.succeed(f"curl -sS -X POST '{self.one.fake}/__control/dump' > /tmp/dump.json && python3 /etc/drive-test/tree.py < /tmp/dump.json > /tmp/remote.list");
+        self.machine.succeed(f"curl -sS -X POST '{self.one.fake}/__control/dump' > /tmp/dump.json && python3 /etc/btrdrive-test/tree.py < /tmp/dump.json > /tmp/remote.list");
         self.machine.succeed(f"cd {self.one.mount} && find . -type f -exec sha256sum {{}} + | sed 's|  \\./| |' | LC_ALL=C sort -k2 > /tmp/local.list; LC_ALL=C sort -k2 -o /tmp/remote.list /tmp/remote.list");
         string difference = self.machine.succeed("diff /tmp/remote.list /tmp/local.list | cut -c1-12,60-160 || true");
         if (!difference.isEmpty()) {
             print(difference);
-            print(self.machine.succeed("python3 -c 'import json; [print(e[\"id\"], (e.get(\"parents\") or [\"-\"])[0], e[\"trashed\"], e[\"name\"]) for e in json.load(open(\"/tmp/dump.json\"))]' | grep -v ' True ' | head -80; for s in /var/lib/drive-test/store /var/lib/drive-test/second/store; do cd $s/tree; find shared-* -type f | while read f; do echo \"$f $(getfattr --absolute-names -n user.drive.id --only-values \"$f\" 2>/dev/null)\"; done; done"));
+            print(self.machine.succeed("python3 -c 'import json; [print(e[\"id\"], (e.get(\"parents\") or [\"-\"])[0], e[\"trashed\"], e[\"name\"]) for e in json.load(open(\"/tmp/dump.json\"))]' | grep -v ' True ' | head -80; for s in /var/lib/btrdrive-test/store /var/lib/btrdrive-test/second/store; do cd $s/tree; find shared-* -type f | while read f; do echo \"$f $(getfattr --absolute-names -n user.drive.id --only-values \"$f\" 2>/dev/null)\"; done; done"));
         }
         Check.equal(difference, "", "what is on the Drive is what is on both machines");
 

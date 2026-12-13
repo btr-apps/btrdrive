@@ -7,11 +7,11 @@
 // Complete Unicode UAX #15 NFC normalization (canonical decomposition, CCC sorting,
 // Hangul Jamo composition, and canonical composition) with zero external dependencies.
 
-typedef struct { uint32_t cp; uint8_t ccc; } DriveUcdCcc;
-typedef struct { uint32_t cp; uint32_t first; uint32_t second; } DriveUcdDecomp;
-typedef struct { uint64_t key; uint32_t composed; } DriveUcdComp;
+typedef struct { uint32_t cp; uint8_t ccc; } BtrDriveUcdCcc;
+typedef struct { uint32_t cp; uint32_t first; uint32_t second; } BtrDriveUcdDecomp;
+typedef struct { uint64_t key; uint32_t composed; } BtrDriveUcdComp;
 
-static const DriveUcdCcc driveUcdCccTable[922] = {
+static const BtrDriveUcdCcc btrdriveUcdCccTable[922] = {
 	{0x0300u,230u}, {0x0301u,230u}, {0x0302u,230u}, {0x0303u,230u}, {0x0304u,230u}, {0x0305u,230u},
 	{0x0306u,230u}, {0x0307u,230u}, {0x0308u,230u}, {0x0309u,230u}, {0x030Au,230u}, {0x030Bu,230u},
 	{0x030Cu,230u}, {0x030Du,230u}, {0x030Eu,230u}, {0x030Fu,230u}, {0x0310u,230u}, {0x0311u,230u},
@@ -168,7 +168,7 @@ static const DriveUcdCcc driveUcdCccTable[922] = {
 	{0x1E947u,230u}, {0x1E948u,230u}, {0x1E949u,230u}, {0x1E94Au,7u},
 };
 
-static const DriveUcdDecomp driveUcdDecompTable[2061] = {
+static const BtrDriveUcdDecomp btrdriveUcdDecompTable[2061] = {
 	{0x00C0u,0x0041u,0x0300u}, {0x00C1u,0x0041u,0x0301u}, {0x00C2u,0x0041u,0x0302u}, {0x00C3u,0x0041u,0x0303u},
 	{0x00C4u,0x0041u,0x0308u}, {0x00C5u,0x0041u,0x030Au}, {0x00C7u,0x0043u,0x0327u}, {0x00C8u,0x0045u,0x0300u},
 	{0x00C9u,0x0045u,0x0301u}, {0x00CAu,0x0045u,0x0302u}, {0x00CBu,0x0045u,0x0308u}, {0x00CCu,0x0049u,0x0300u},
@@ -687,7 +687,7 @@ static const DriveUcdDecomp driveUcdDecompTable[2061] = {
 	{0x2FA1Du,0x2A600u,0x0000u},
 };
 
-static const DriveUcdComp driveUcdCompTable[941] = {
+static const BtrDriveUcdComp btrdriveUcdCompTable[941] = {
 	{(((uint64_t)0x003Cu)<<21)|0x0338u,0x226Eu}, {(((uint64_t)0x003Du)<<21)|0x0338u,0x2260u}, {(((uint64_t)0x003Eu)<<21)|0x0338u,0x226Fu},
 	{(((uint64_t)0x0041u)<<21)|0x0300u,0x00C0u}, {(((uint64_t)0x0041u)<<21)|0x0301u,0x00C1u}, {(((uint64_t)0x0041u)<<21)|0x0302u,0x00C2u},
 	{(((uint64_t)0x0041u)<<21)|0x0303u,0x00C3u}, {(((uint64_t)0x0041u)<<21)|0x0304u,0x0100u}, {(((uint64_t)0x0041u)<<21)|0x0306u,0x0102u},
@@ -1004,28 +1004,28 @@ static const DriveUcdComp driveUcdCompTable[941] = {
 	{(((uint64_t)0x115B9u)<<21)|0x115AFu,0x115BBu}, {(((uint64_t)0x11935u)<<21)|0x11930u,0x11938u},
 };
 
-static inline uint8_t driveUcdCcc(uint32_t cp) {
+static inline uint8_t btrdriveUcdCcc(uint32_t cp) {
 	size_t lo = 0;
-	size_t hi = sizeof(driveUcdCccTable) / sizeof(driveUcdCccTable[0]);
+	size_t hi = sizeof(btrdriveUcdCccTable) / sizeof(btrdriveUcdCccTable[0]);
 	while (lo < hi) {
 		size_t mid = lo + (hi - lo) / 2;
-		uint32_t key = driveUcdCccTable[mid].cp;
-		if (key == cp) { return driveUcdCccTable[mid].ccc; }
+		uint32_t key = btrdriveUcdCccTable[mid].cp;
+		if (key == cp) { return btrdriveUcdCccTable[mid].ccc; }
 		if (key < cp) { lo = mid + 1; }
 		else { hi = mid; }
 	}
 	return 0;
 }
 
-static inline int driveUcdDecompLookup(uint32_t cp, uint32_t* first, uint32_t* second) {
+static inline int btrdriveUcdDecompLookup(uint32_t cp, uint32_t* first, uint32_t* second) {
 	size_t lo = 0;
-	size_t hi = sizeof(driveUcdDecompTable) / sizeof(driveUcdDecompTable[0]);
+	size_t hi = sizeof(btrdriveUcdDecompTable) / sizeof(btrdriveUcdDecompTable[0]);
 	while (lo < hi) {
 		size_t mid = lo + (hi - lo) / 2;
-		uint32_t key = driveUcdDecompTable[mid].cp;
+		uint32_t key = btrdriveUcdDecompTable[mid].cp;
 		if (key == cp) {
-			*first = driveUcdDecompTable[mid].first;
-			*second = driveUcdDecompTable[mid].second;
+			*first = btrdriveUcdDecompTable[mid].first;
+			*second = btrdriveUcdDecompTable[mid].second;
 			return 1;
 		}
 		if (key < cp) { lo = mid + 1; }
@@ -1034,7 +1034,7 @@ static inline int driveUcdDecompLookup(uint32_t cp, uint32_t* first, uint32_t* s
 	return 0;
 }
 
-static inline uint32_t driveUcdComposePair(uint32_t a, uint32_t b) {
+static inline uint32_t btrdriveUcdComposePair(uint32_t a, uint32_t b) {
 	// Algorithmic Hangul composition (UAX #15 Section 12).
 	if (a >= 0x1100u && a <= 0x1112u && b >= 0x1161u && b <= 0x1175u) {
 		uint32_t lIndex = a - 0x1100u;
@@ -1046,18 +1046,18 @@ static inline uint32_t driveUcdComposePair(uint32_t a, uint32_t b) {
 	}
 	uint64_t target = (((uint64_t)a) << 21) | (uint64_t)b;
 	size_t lo = 0;
-	size_t hi = sizeof(driveUcdCompTable) / sizeof(driveUcdCompTable[0]);
+	size_t hi = sizeof(btrdriveUcdCompTable) / sizeof(btrdriveUcdCompTable[0]);
 	while (lo < hi) {
 		size_t mid = lo + (hi - lo) / 2;
-		uint64_t key = driveUcdCompTable[mid].key;
-		if (key == target) { return driveUcdCompTable[mid].composed; }
+		uint64_t key = btrdriveUcdCompTable[mid].key;
+		if (key == target) { return btrdriveUcdCompTable[mid].composed; }
 		if (key < target) { lo = mid + 1; }
 		else { hi = mid; }
 	}
 	return 0;
 }
 
-static inline int driveUcdPushCp(uint32_t** buf, size_t* len, size_t* cap, uint32_t cp) {
+static inline int btrdriveUcdPushCp(uint32_t** buf, size_t* len, size_t* cap, uint32_t cp) {
 	if (*len >= *cap) {
 		size_t next = (*cap == 0) ? 32 : (*cap * 2);
 		uint32_t* grown = (uint32_t*)realloc(*buf, next * sizeof(uint32_t));
@@ -1069,28 +1069,28 @@ static inline int driveUcdPushCp(uint32_t** buf, size_t* len, size_t* cap, uint3
 	return 0;
 }
 
-static inline int driveUcdDecomposeRecursive(uint32_t cp, uint32_t** buf, size_t* len, size_t* cap) {
+static inline int btrdriveUcdDecomposeRecursive(uint32_t cp, uint32_t** buf, size_t* len, size_t* cap) {
 	if (cp >= 0xAC00u && cp <= 0xD7A3u) {
 		uint32_t sIndex = cp - 0xAC00u;
 		uint32_t l = 0x1100u + sIndex / 588u;
 		uint32_t v = 0x1161u + (sIndex % 588u) / 28u;
 		uint32_t t = sIndex % 28u;
-		if (driveUcdPushCp(buf, len, cap, l) != 0) { return -1; }
-		if (driveUcdPushCp(buf, len, cap, v) != 0) { return -1; }
-		if (t != 0u && driveUcdPushCp(buf, len, cap, 0x11A7u + t) != 0) { return -1; }
+		if (btrdriveUcdPushCp(buf, len, cap, l) != 0) { return -1; }
+		if (btrdriveUcdPushCp(buf, len, cap, v) != 0) { return -1; }
+		if (t != 0u && btrdriveUcdPushCp(buf, len, cap, 0x11A7u + t) != 0) { return -1; }
 		return 0;
 	}
 	uint32_t first = 0;
 	uint32_t second = 0;
-	if (driveUcdDecompLookup(cp, &first, &second)) {
-		if (driveUcdDecomposeRecursive(first, buf, len, cap) != 0) { return -1; }
-		if (second != 0u && driveUcdDecomposeRecursive(second, buf, len, cap) != 0) { return -1; }
+	if (btrdriveUcdDecompLookup(cp, &first, &second)) {
+		if (btrdriveUcdDecomposeRecursive(first, buf, len, cap) != 0) { return -1; }
+		if (second != 0u && btrdriveUcdDecomposeRecursive(second, buf, len, cap) != 0) { return -1; }
 		return 0;
 	}
-	return driveUcdPushCp(buf, len, cap, cp);
+	return btrdriveUcdPushCp(buf, len, cap, cp);
 }
 
-static inline size_t driveUcdDecodeUtf8(const unsigned char* s, size_t len, size_t pos, uint32_t* cpOut) {
+static inline size_t btrdriveUcdDecodeUtf8(const unsigned char* s, size_t len, size_t pos, uint32_t* cpOut) {
 	unsigned char c0 = s[pos];
 	if (c0 <= 0x7Fu) {
 		*cpOut = c0;
@@ -1122,7 +1122,7 @@ static inline size_t driveUcdDecodeUtf8(const unsigned char* s, size_t len, size
 	return 1;
 }
 
-static inline size_t driveUcdEncodeUtf8(uint32_t cp, char* out) {
+static inline size_t btrdriveUcdEncodeUtf8(uint32_t cp, char* out) {
 	if (cp <= 0x7Fu) {
 		out[0] = (char)cp;
 		return 1;
@@ -1146,7 +1146,7 @@ static inline size_t driveUcdEncodeUtf8(uint32_t cp, char* out) {
 }
 
 // Returns a newly malloc'd NUL-terminated UTF-8 string normalized to Unicode NFC, or NULL on OOM.
-static inline char* driveUnicodeNormalizeNfc(const char* input) {
+static inline char* btrdriveUnicodeNormalizeNfc(const char* input) {
 	if (!input) {
 		char* empty = (char*)malloc(1);
 		if (empty) { empty[0] = '\0'; }
@@ -1174,9 +1174,9 @@ static inline char* driveUnicodeNormalizeNfc(const char* input) {
 	size_t pos = 0;
 	while (pos < byteLen) {
 		uint32_t cp = 0;
-		size_t step = driveUcdDecodeUtf8(bytes, byteLen, pos, &cp);
+		size_t step = btrdriveUcdDecodeUtf8(bytes, byteLen, pos, &cp);
 		pos += step;
-		if (driveUcdDecomposeRecursive(cp, &cps, &cpLen, &cpCap) != 0) {
+		if (btrdriveUcdDecomposeRecursive(cp, &cps, &cpLen, &cpCap) != 0) {
 			free(cps);
 			return NULL;
 		}
@@ -1185,11 +1185,11 @@ static inline char* driveUnicodeNormalizeNfc(const char* input) {
 	// Canonical ordering of combining sequences (stable insertion sort by CCC).
 	for (size_t i = 1; i < cpLen; i++) {
 		uint32_t cp = cps[i];
-		uint8_t ccc = driveUcdCcc(cp);
+		uint8_t ccc = btrdriveUcdCcc(cp);
 		if (ccc == 0u) { continue; }
 		size_t j = i;
 		while (j > 0) {
-			uint8_t prevCcc = driveUcdCcc(cps[j - 1]);
+			uint8_t prevCcc = btrdriveUcdCcc(cps[j - 1]);
 			if (prevCcc == 0u || prevCcc <= ccc) { break; }
 			cps[j] = cps[j - 1];
 			j--;
@@ -1201,14 +1201,14 @@ static inline char* driveUnicodeNormalizeNfc(const char* input) {
 	if (cpLen > 0) {
 		size_t starterIdx = 0;
 		uint32_t starter = cps[0];
-		int hasStarter = (driveUcdCcc(starter) == 0u);
-		int lastCcc = hasStarter ? -1 : (int)driveUcdCcc(starter);
+		int hasStarter = (btrdriveUcdCcc(starter) == 0u);
+		int lastCcc = hasStarter ? -1 : (int)btrdriveUcdCcc(starter);
 		size_t writeIdx = 1;
 		for (size_t i = 1; i < cpLen; i++) {
 			uint32_t ch = cps[i];
-			uint8_t chCcc = driveUcdCcc(ch);
+			uint8_t chCcc = btrdriveUcdCcc(ch);
 			if (hasStarter && (lastCcc < (int)chCcc || lastCcc < 0)) {
-				uint32_t composed = driveUcdComposePair(starter, ch);
+				uint32_t composed = btrdriveUcdComposePair(starter, ch);
 				if (composed != 0u) {
 					starter = composed;
 					cps[starterIdx] = composed;
@@ -1235,7 +1235,7 @@ static inline char* driveUnicodeNormalizeNfc(const char* input) {
 	}
 	size_t outLen = 0;
 	for (size_t i = 0; i < cpLen; i++) {
-		outLen += driveUcdEncodeUtf8(cps[i], out + outLen);
+		outLen += btrdriveUcdEncodeUtf8(cps[i], out + outLen);
 	}
 	out[outLen] = '\0';
 	free(cps);

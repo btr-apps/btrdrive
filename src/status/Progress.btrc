@@ -12,26 +12,26 @@ class DrivePlatform {
 		return out;
 	}
 
-	// User-owned runtime directory (0700): DRIVE_RUNTIME -> XDG_RUNTIME_DIR/drive -> ApplicationDirectories -> TMPDIR -> /tmp/drive-<euid>.
-	// Never falls back to root-owned `/run/drive`.
+	// User-owned runtime directory (0700): BTRDRIVE_RUNTIME -> XDG_RUNTIME_DIR/btrdrive -> ApplicationDirectories -> TMPDIR -> /tmp/btrdrive-<euid>.
+	// Never falls back to root-owned `/run/btrdrive`.
 	class string defaultRuntimeDir() {
-		string explicit = Environment.get("DRIVE_RUNTIME", "").trim();
+		string explicit = Environment.get("BTRDRIVE_RUNTIME", "").trim();
 		if (!explicit.isEmpty()) { return DrivePlatform.trimTrailingSlash(explicit); }
 		string xdg = Environment.get("XDG_RUNTIME_DIR", "").trim();
-		if (!xdg.isEmpty()) { return DrivePlatform.trimTrailingSlash(xdg) + "/drive"; }
+		if (!xdg.isEmpty()) { return DrivePlatform.trimTrailingSlash(xdg) + "/btrdrive"; }
 		ApplicationDirectoryResolve resolved = ApplicationDirectories.resolveStandard();
 		if (resolved.ok()) {
 			ApplicationDirectoryRoots roots = resolved.value();
-			string candidate = DrivePlatform.trimTrailingSlash(roots.cacheRoot()) + "/drive/run";
+			string candidate = DrivePlatform.trimTrailingSlash(roots.cacheRoot()) + "/btrdrive/run";
 			// Unix socket sun_path is 104 bytes on macOS; keep candidate short enough for `/engine.sock`.
 			if (candidate.length <= 84) { return candidate; }
 		}
 		string tmp = Environment.get("TMPDIR", "").trim();
 		if (!tmp.isEmpty()) {
-			string candidate = f"{DrivePlatform.trimTrailingSlash(tmp)}/drive-{Platform.euid()}";
+			string candidate = f"{DrivePlatform.trimTrailingSlash(tmp)}/btrdrive-{Platform.euid()}";
 			if (candidate.length <= 84) { return candidate; }
 		}
-		return f"/tmp/drive-{Platform.euid()}";
+		return f"/tmp/btrdrive-{Platform.euid()}";
 	}
 
 	class bool isProcessRunning(string pidText) {
@@ -183,7 +183,7 @@ class DriveProgress {
 	public bool door = false;
 	public bool paused = false;
 	public bool behind = false;  // more changes from the Drive are still to be read
-	public bool held = false;  // deletions wait for `drive resume`
+	public bool held = false;  // deletions wait for `btrdrive resume`
 	public int folders = 0;
 	public int files = 0;  // files of kept folders still to download
 	public long long arrived = 0LL;
@@ -344,7 +344,7 @@ class DriveProgress {
 	}
 }
 
-// Cached usage measurements written by `drive usage --save` and read by the status window.
+// Cached usage measurements written by `btrdrive usage --save` and read by the status window.
 class DriveUsage {
 	class string file(string runtime = "") {
 		string dir = runtime.isEmpty() ? DrivePlatform.defaultRuntimeDir() : DrivePlatform.trimTrailingSlash(runtime);

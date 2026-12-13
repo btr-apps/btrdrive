@@ -1,9 +1,9 @@
 {
-  description = "drive: Google Drive at a mount point, every file in place, downloaded when opened";
+  description = "btrdrive: Google Drive at a mount point, every file in place, downloaded when opened";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    btrc = { url = "github:schiffy91/btrc"; inputs.nixpkgs.follows = "nixpkgs"; };
+    btrc = { url = "github:btr-apps/btrc"; inputs.nixpkgs.follows = "nixpkgs"; };
   };
 
   outputs = { self, nixpkgs, btrc }@inputs:
@@ -17,7 +17,7 @@
     in {
       packages = each (system:
         let programs = import ./nix/package.nix { pkgs = pkgsFor system; inherit inputs; };
-        in { inherit (programs) drive tray ask status fake; default = programs.drive; });
+        in { inherit (programs) btrdrive tray ask status fake; default = programs.btrdrive; });
 
       nixosModules.default = import ./nix/module.nix { inherit inputs; };
 

@@ -1,9 +1,29 @@
 manifest-version = 1
 
-# The tests import btrc's testkit (Check, Lab, ...) as a package. It is not in this repository: `make` links
-# it at tests/testkit from the btrc input, and a Nix build places it there.
+# The tests import btrc's testkit (Check, Lab, ...) as a package. It is not in this repository:
+# `btrc-build testkit` links it at tests/testkit from the btrc input, and a Nix build places it there.
 [package]
 name = "testkit_consumer"
 
 [dependencies]
 testkit = { path = "tests/testkit" }
+
+[task.testkit]
+description = "Link btrc's testkit at tests/testkit from the btrc this flake's lock names"
+cmd = ["sh", "-c", "ln -sfn \"$(nix eval --raw --no-warn-dirty --inputs-from . 'btrc#lib.testkit')\" tests/testkit"]
+
+[task.lint]
+description = "Evaluate the flake without building"
+cmd = ["nix", "flake", "check", "--no-build"]
+
+[task.unit]
+description = "Build and run the unit-* flake checks"
+cmd = [".github/ci/checks.sh", "unit"]
+
+[task.vm]
+description = "Boot the vm-* NixOS scenarios (needs KVM)"
+cmd = [".github/ci/checks.sh", "vm"]
+
+[task.qa]
+description = "Run the declarative QA suite against the status window"
+cmd = ["sh", "-c", "BTRC_GUI_BACKGROUND=1 BTRC_UI_WATCHDOG_FAIL=1 BTRC_UI_WATCHDOG_BUDGET_MS=25.0 ./build/btrdrive-qa"]

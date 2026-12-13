@@ -164,7 +164,7 @@ class AskDialog {
 
 		if (installMenu && GUI.hasSystemMenuBar()) {
 			var file = Menu("File").add(1, "Close Window", true, false, KeyChord.parse("Primary+W"));
-			GUI.setMenuBar(MenuBar("Google Drive").add(file), AskMenuHandler(responder), actions);
+			GUI.setMenuBar(MenuBar("BTRDrive").add(file), AskMenuHandler(responder), actions);
 		}
 
 		double fitHeight = self.idealHeight(480.0);

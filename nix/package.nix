@@ -10,78 +10,78 @@ let
     wrapperArgs = [ "--prefix" "LD_LIBRARY_PATH" ":" "${pkgs.vulkan-loader}/lib" ];  # the window draws through Vulkan, whose loader is opened by name; not every system keeps it with its drivers
   };
   ask = build ({  # the window that asks whether a program may download
-    name = "drive-ask";
+    name = "btrdrive-ask";
     src = src "ask/Ask.btrc";
-    programs.drive-ask = "ask/Ask.btrc";
+    programs.btrdrive-ask = "ask/Ask.btrc";
   } // window);
   # The tray's pictures: the Drive's mark from an icon theme, and the same with how far along it is.
-  icons = pkgs.runCommand "drive-tray-icons" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+  icons = pkgs.runCommand "btrdrive-tray-icons" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     python3 ${../src/status/icons.py} ${pkgs.papirus-icon-theme}/share/icons/Papirus/64x64/apps/google-drive.svg $out
   '';
-  drive = build {
-    name = "drive";
+  btrdrive = build {
+    name = "btrdrive";
     src = src "Main.btrc";
-    programs.drive = "Main.btrc";
+    programs.btrdrive = "Main.btrc";
     runtimeInputs = [ pkgs.curl pkgs.coreutils pkgs.bash pkgs.findutils ];  # every request is one curl process; adoption sums files with sha256sum; the rest of a cut-off upload is piped to curl
-    postInstall = "install -Dm644 ${../src/readers.deny} $out/share/drive/readers.deny";  # the default list of programs that never download
+    postInstall = "install -Dm644 ${../resources/readers.deny} $out/share/btrdrive/readers.deny";  # the default list of programs that never download
   };
   tray = build {  # the icon in the system tray
-    name = "drive-tray";
+    name = "btrdrive-tray";
     src = src "status/Tray.btrc";
-    programs.drive-tray = "status/Tray.btrc";
+    programs.btrdrive-tray = "status/Tray.btrc";
     buildInputs = [ pkgs.dbus ];  # Library.Tray binds libdbus-1
   };
   status = build ({  # the window a click on that icon opens
-    name = "drive-status";
+    name = "btrdrive-status";
     src = src "status/Window.btrc";
-    programs.drive-status = "status/Window.btrc";
+    programs.btrdrive-status = "status/Window.btrc";
   } // window // {
     wrapperArgs = window.wrapperArgs ++ [
-      "--prefix" "PATH" ":" (pkgs.lib.makeBinPath [ drive pkgs.curl pkgs.util-linux pkgs.gnugrep pkgs.xdg-utils ])  # its buttons run `drive`, OAuth uses curl, and reveal opens folders
+      "--prefix" "PATH" ":" (pkgs.lib.makeBinPath [ btrdrive pkgs.curl pkgs.util-linux pkgs.gnugrep pkgs.xdg-utils ])  # its buttons run `btrdrive`, OAuth uses curl, and reveal opens folders
     ];
   });
   statusEntry = pkgs.makeDesktopItem {  # not a launcher: it gives the window its name and the Drive's mark
-    name = "drive-status";
-    desktopName = "Google Drive";
-    exec = "${status}/bin/drive-status";
+    name = "btrdrive-status";
+    desktopName = "BTRDrive";
+    exec = "${status}/bin/btrdrive-status";
     icon = "${icons}/synced.svg";
     noDisplay = true;
   };
   # Dolphin context menu plugin: offers "Keep downloaded" and "Do not keep downloaded" only for folders under the mount.
   dolphinMenu = pkgs.stdenv.mkDerivation {
-    name = "drive-dolphin-menu";
+    name = "btrdrive-dolphin-menu";
     src = ../src/menu;
     nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.kdePackages.extra-cmake-modules ];
     buildInputs = [ pkgs.kdePackages.qtbase pkgs.kdePackages.kcoreaddons pkgs.kdePackages.kio ];
-    cmakeFlags = [ "-DDRIVE_PROGRAM=${drive}/bin/drive" "-DKDE_INSTALL_PLUGINDIR=lib/qt-6/plugins" ];
+    cmakeFlags = [ "-DBTRDRIVE_PROGRAM=${btrdrive}/bin/btrdrive" "-DKDE_INSTALL_PLUGINDIR=lib/qt-6/plugins" ];
     dontWrapQtApps = true;
   };
-  showStatus = pkgs.writeShellScript "drive-show-status" ''
+  showStatus = pkgs.writeShellScript "btrdrive-show-status" ''
     # One window: a click while it is open does nothing. It is told where the engine is by the tray, not by the session.
-    exec ${pkgs.systemd}/bin/systemd-run --user --collect --quiet --unit=drive-status \
-      ''${DRIVE_RUNTIME:+--setenv=DRIVE_RUNTIME="$DRIVE_RUNTIME"} ''${DRIVE_MOUNT:+--setenv=DRIVE_MOUNT="$DRIVE_MOUNT"} ${status}/bin/drive-status
+    exec ${pkgs.systemd}/bin/systemd-run --user --collect --quiet --unit=btrdrive-status \
+      ''${BTRDRIVE_RUNTIME:+--setenv=BTRDRIVE_RUNTIME="$BTRDRIVE_RUNTIME"} ''${BTRDRIVE_MOUNT:+--setenv=BTRDRIVE_MOUNT="$BTRDRIVE_MOUNT"} ${status}/bin/btrdrive-status
   '';
 in {
-  inherit ask dolphinMenu drive icons status statusEntry;
+  inherit ask btrdrive dolphinMenu icons status statusEntry;
   # The tray's program with its pictures, the window a click opens, and the commands its menu runs.
-  tray = pkgs.runCommand "drive-tray" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-    makeWrapper ${tray}/bin/drive-tray $out/bin/drive-tray \
-      --set DRIVE_TRAY_ICONS ${icons} --set-default DRIVE_TRAY_WINDOW ${showStatus} \
-      --prefix PATH : ${pkgs.lib.makeBinPath [ drive pkgs.systemd pkgs.util-linux pkgs.gnugrep pkgs.xdg-utils ]}
+  tray = pkgs.runCommand "btrdrive-tray" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+    makeWrapper ${tray}/bin/btrdrive-tray $out/bin/btrdrive-tray \
+      --set BTRDRIVE_TRAY_ICONS ${icons} --set-default BTRDRIVE_TRAY_WINDOW ${showStatus} \
+      --prefix PATH : ${pkgs.lib.makeBinPath [ btrdrive pkgs.systemd pkgs.util-linux pkgs.gnugrep pkgs.xdg-utils ]}
   '';
   # The question goes to the user's desktop session as the client's own window. With no
   # session to show it in (Game Mode, a console, nobody logged in) this fails, and the
-  # engine stops the program's reads at once; `drive readers` lists what was stopped.
-  askSession = pkgs.writeShellScriptBin "drive-ask-session" ''
+  # engine stops the program's reads at once; `btrdrive readers` lists what was stopped.
+  askSession = pkgs.writeShellScriptBin "btrdrive-ask-session" ''
     export XDG_RUNTIME_DIR="/run/user/$(${pkgs.coreutils}/bin/id -u)"
     session="$(${pkgs.systemd}/bin/systemctl --user show-environment 2>/dev/null)" || exit 1
     case "$session" in *XDG_CURRENT_DESKTOP=gamescope*) exit 1 ;; esac
     case "$session" in *WAYLAND_DISPLAY=*|*DISPLAY=*) ;; *) exit 1 ;; esac
-    exec ${pkgs.systemd}/bin/systemd-run --user --collect --quiet --setenv=DRIVE_RUNTIME="$DRIVE_RUNTIME" -- ${ask}/bin/drive-ask "$1" "$2"
+    exec ${pkgs.systemd}/bin/systemd-run --user --collect --quiet --setenv=BTRDRIVE_RUNTIME="$BTRDRIVE_RUNTIME" -- ${ask}/bin/btrdrive-ask "$1" "$2"
   '';
   fake = build {  # the Drive API from memory, for tests
-    name = "drive-fake";
+    name = "btrdrive-fake";
     src = src "testing/FakeDrive.btrc";
-    programs.drive-fake = "testing/FakeDrive.btrc";
+    programs.btrdrive-fake = "testing/FakeDrive.btrc";
   };
 }

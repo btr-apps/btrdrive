@@ -19,10 +19,10 @@ class DriveTray {
 	public DriveTray(string runtime, string icons, string window, string mount) {
 		self.runtime = runtime;
 		self.icons = icons;
-		self.tray = SystemTray("Google Drive");
-		string togglePause = "if drive progress | grep -q '^paused yes'; then drive unpause; else drive pause; fi > /dev/null";
-		string checkPaused = "drive progress | grep -q '^paused yes'";
-		string statusProbe = "drive status 2>/dev/null | head -n 1 || echo 'Not running'";
+		self.tray = SystemTray("BTRDrive");
+		string togglePause = "if btrdrive progress | grep -q '^paused yes'; then btrdrive unpause; else btrdrive pause; fi > /dev/null";
+		string checkPaused = "btrdrive progress | grep -q '^paused yes'";
+		string statusProbe = "btrdrive status 2>/dev/null | head -n 1 || echo 'Not running'";
 		self.tray.icon(self.picture("offline")).tip("Google Drive").onClickArgv(window).status("Status", statusProbe).itemArgv("Show Status", window);
 		TrayCommand openFolder = DrivePlatform.openFolderMenuCommand(mount);
 		if (!openFolder.isEmpty()) { self.tray.itemArgv("Open Drive Folder", openFolder.executable, openFolder.args); }
@@ -50,7 +50,7 @@ class DriveTray {
 		bool settled = progress.state() == "synced";
 		if (settled && !self.measured && self.measureProc == null) {
 			try {
-				self.measureProc = BackgroundProcess.start("drive", ["usage", "--save"], stdout=COMMAND_OUTPUT_SUPPRESS, stderr=COMMAND_OUTPUT_SUPPRESS, stdinMode=CHILD_STDIN_NULL, killOnDrop=false);
+				self.measureProc = BackgroundProcess.start("btrdrive", ["usage", "--save"], stdout=COMMAND_OUTPUT_SUPPRESS, stderr=COMMAND_OUTPUT_SUPPRESS, stdinMode=CHILD_STDIN_NULL, killOnDrop=false);
 			} catch (string ignored) {}
 		}
 		self.measured = settled;
@@ -58,13 +58,13 @@ class DriveTray {
 
 	public int run() {
 		if (!SystemTray.isAvailable()) {
-			Console.error("drive-tray: system tray is not available on this platform");
+			Console.error("btrdrive-tray: system tray is not available on this platform");
 			return 0;
 		}
 		try {
 			self.tray.show();
 		} catch (string error) {  // no session to show it in
-			Console.error(f"drive-tray: no tray to show the Drive in ({error})");
+			Console.error(f"btrdrive-tray: no tray to show the Drive in ({error})");
 			return 0;
 		}
 		self.refresh();
@@ -76,11 +76,11 @@ class DriveTray {
 
 int main() {
 	string runtime = DrivePlatform.defaultRuntimeDir();
-	string icons = Environment.get("DRIVE_TRAY_ICONS", "");
-	string window = Environment.get("DRIVE_TRAY_WINDOW", "drive-status");
-	string mount = Environment.get("DRIVE_MOUNT", Environment.get("HOME", "") + "/Drive");
+	string icons = Environment.get("BTRDRIVE_TRAY_ICONS", "");
+	string window = Environment.get("BTRDRIVE_TRAY_WINDOW", "btrdrive-status");
+	string mount = Environment.get("BTRDRIVE_MOUNT", Environment.get("HOME", "") + "/Drive");
 	if (icons.isEmpty() || !FileSystem.isDir(icons)) {
-		Console.error("drive-tray: DRIVE_TRAY_ICONS does not name the folder of its pictures");
+		Console.error("btrdrive-tray: BTRDRIVE_TRAY_ICONS does not name the folder of its pictures");
 		return 2;
 	}
 	return DriveTray(runtime, icons, window, mount).run();

@@ -120,7 +120,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
         if (StorePaths.append(self.store + "/dirty/journal", f"{kind} {subject}")) { return; }
         Channel? engine = self.asked();
         if (engine != null && engine.send(f"note {kind} {subject}")) { return; }
-        Console.error(f"drive: cannot record that {subject} {kind}");
+        Console.error(f"btrdrive: cannot record that {subject} {kind}");
     }
 
     public void open(UserspaceOpenReply reply, long node, int flags) {
@@ -567,7 +567,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
     // is the engine that was started behind a door that stayed up.
     private Channel? asked() {
         if (self.engine == null || self.engineSpeaks == self.speaks) { return self.engine; }
-        if (!self.strangerSaid) { Console.error(f"drive: the engine speaks version {self.engineSpeaks} and this mount version {self.speaks}; files that are not downloaded cannot be opened until drive-door is restarted"); }
+        if (!self.strangerSaid) { Console.error(f"btrdrive: the engine speaks version {self.engineSpeaks} and this mount version {self.speaks}; files that are not downloaded cannot be opened until btrdrive-door is restarted"); }
         self.strangerSaid = true;
         return null;
     }
@@ -619,7 +619,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
             if (now == 0) { self.inner.drop(stand); }
             if (!self.inner.redirect(stand, now == 1 ? self.volumes.shown(index) : "")) { continue; }  // not in the tree yet
             self.showing.set(index, now);
-            Console.error(f"drive: {self.volumes.paths.get(index)} is {now == 1 ? "on" : "waiting for"} {self.volumes.locations.get(index)}");
+            Console.error(f"btrdrive: {self.volumes.paths.get(index)} is {now == 1 ? "on" : "waiting for"} {self.volumes.locations.get(index)}");
         }
     }
 

@@ -178,7 +178,7 @@ class Mirror {
             return true;
         }
         if (file == null) {  // neither removed nor described: nothing is known of it
-            Console.error(f"drive: the Drive reported a change to {change.id} that cannot be read; what is here stays as it is");
+            Console.error(f"btrdrive: the Drive reported a change to {change.id} that cannot be read; what is here stays as it is");
             return true;
         }
         self.keptIds.remove(file.id);
@@ -259,14 +259,14 @@ class Mirror {
         }
         int prior = self.recentDeletionCount();
         if (!self.allowDeletions && !placedDeleted.isEmpty()) {
-            if (!self.braked) { Console.error(f"drive: catching up found placed folder {placedDeleted} deleted on the Drive; waiting for 'drive resume'"); }
+            if (!self.braked) { Console.error(f"btrdrive: catching up found placed folder {placedDeleted} deleted on the Drive; waiting for 'btrdrive resume'"); }
             self.pendingGone = gone;
             self.pendingPosition = start;
             self.braked = true;
             return -2;
         }
         if (!self.allowDeletions && deletions > 0 && Planner.tooManyDeletions(prior + deletions, self.store.entryCount() + prior, self.deleteLimit, self.deletePercent)) {
-            if (!self.braked) { Console.error(f"drive: catching up found {deletions} deletions ({prior + deletions} in the last {self.deleteWindowSeconds} s) on the Drive; waiting for 'drive resume'"); }
+            if (!self.braked) { Console.error(f"btrdrive: catching up found {deletions} deletions ({prior + deletions} in the last {self.deleteWindowSeconds} s) on the Drive; waiting for 'btrdrive resume'"); }
             self.pendingGone = gone;
             self.pendingPosition = start;
             self.braked = true;
@@ -325,7 +325,7 @@ class Mirror {
         string token = self.store.position();
         if (token.isEmpty()) { throw "The store has no change feed position; build it first"; }
         if (self.catchupPages > 0 && self.feedPages >= self.catchupPages) {
-            Console.error(f"drive: still behind after {self.feedPages} change pages; listing the whole Drive to catch up");
+            Console.error(f"btrdrive: still behind after {self.feedPages} change pages; listing the whole Drive to catch up");
             self.listReconcile = true;
             return self.buildStep();
         }
@@ -344,12 +344,12 @@ class Mirror {
         }
         int prior = self.recentDeletionCount();
         if (!self.allowDeletions && !placedDeleted.isEmpty()) {
-            if (!self.braked) { Console.error(f"drive: the Drive trashed placed folder {placedDeleted}; waiting for 'drive resume'"); }
+            if (!self.braked) { Console.error(f"btrdrive: the Drive trashed placed folder {placedDeleted}; waiting for 'btrdrive resume'"); }
             self.braked = true;
             return -2;
         }
         if (!self.allowDeletions && deletions > 0 && Planner.tooManyDeletions(prior + deletions, self.store.entryCount() + prior, self.deleteLimit, self.deletePercent)) {
-            if (!self.braked) { Console.error(f"drive: the Drive reports {deletions} deletions ({prior + deletions} in the last {self.deleteWindowSeconds} s); the rest are waiting for 'drive resume'"); }
+            if (!self.braked) { Console.error(f"btrdrive: the Drive reports {deletions} deletions ({prior + deletions} in the last {self.deleteWindowSeconds} s); the rest are waiting for 'btrdrive resume'"); }
             self.braked = true;
             return -2;  // the position stays, so nothing is skipped
         }
@@ -380,7 +380,7 @@ class Mirror {
         if (!page.next.isEmpty()) {
             self.feedPages++;
             if (self.farBehind() && !self.farBehindLogged) {
-                Console.error(f"drive: far behind the Drive ({self.feedPages} pages read without reaching the end)");
+                Console.error(f"btrdrive: far behind the Drive ({self.feedPages} pages read without reaching the end)");
                 self.farBehindLogged = true;
             }
             return 1;

@@ -9,13 +9,13 @@
 #include <QUrl>
 #include <QWidget>
 
-#ifndef DRIVE_PROGRAM
-#define DRIVE_PROGRAM "drive"
+#ifndef BTRDRIVE_PROGRAM
+#define BTRDRIVE_PROGRAM "btrdrive"
 #endif
 
-// Dolphin context menu actions for folders under the Drive mount: pins and unpins through `drive`.
+// Dolphin context menu actions for folders under the Drive mount: pins and unpins through `btrdrive`.
 // A static kio/servicemenus .desktop file cannot restrict itself to a directory prefix, so this
-// KFileItemAction plugin checks DRIVE_MOUNT before offering any actions.
+// KFileItemAction plugin checks BTRDRIVE_MOUNT before offering any actions.
 class DrivePinAction : public KAbstractFileItemActionPlugin
 {
     Q_OBJECT
@@ -36,7 +36,7 @@ public:
             return {};
         }
 
-        QString mount = qEnvironmentVariable("DRIVE_MOUNT");
+        QString mount = qEnvironmentVariable("BTRDRIVE_MOUNT");
         if (mount.isEmpty()) {
             mount = QDir::homePath() + QStringLiteral("/Drive");
         }
@@ -86,8 +86,8 @@ private:
 
     void run(const QString &command, const QStringList &folders)
     {
-        // UTF-8 literal (not UTF-16 QStringLiteral) so Nix retains the runtime store reference to `drive`.
-        const QString program = QString::fromUtf8(DRIVE_PROGRAM);
+        // UTF-8 literal (not UTF-16 QStringLiteral) so Nix retains the runtime store reference to `btrdrive`.
+        const QString program = QString::fromUtf8(BTRDRIVE_PROGRAM);
         for (const QString &folder : folders) {
             if (!QProcess::startDetached(program, {command, folder})) {
                 Q_EMIT error(QStringLiteral("Could not run %1 %2 %3").arg(program, command, folder));
@@ -96,6 +96,6 @@ private:
     }
 };
 
-K_PLUGIN_CLASS_WITH_JSON(DrivePinAction, "drive-pin.json")
+K_PLUGIN_CLASS_WITH_JSON(DrivePinAction, "btrdrive-pin.json")
 
 #include "DrivePinAction.moc"

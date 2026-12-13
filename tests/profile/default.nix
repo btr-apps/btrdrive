@@ -7,10 +7,10 @@ let
   pkgs = import inputs.nixpkgs { inherit system; };
   programs = import ../../nix/package.nix { inherit pkgs inputs; };
 in (import ../lib/vm-test.nix { inherit pkgs inputs; }) {
-  name = "drive-profile-sync";
+  name = "btrdrive-profile-sync";
   nodes.machine = { ... }: {
     boot.kernelModules = [ "fuse" ];
-    environment.systemPackages = [ programs.drive programs.fake pkgs.curl pkgs.attr pkgs.python3 pkgs.perf ];
+    environment.systemPackages = [ programs.btrdrive programs.fake pkgs.curl pkgs.attr pkgs.python3 pkgs.perf ];
     virtualisation.memorySize = 2048;
     virtualisation.cores = 4;
   };

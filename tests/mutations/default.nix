@@ -35,14 +35,14 @@ let
       scenario = ../writes;
       mutation = cut "engine/Uploader.btrc" "if (!self.allowed && Planner.tooManyDeletions(" "if (false && Planner.tooManyDeletions(";
       at = "Many deletions at once wait for a yes, here";
-      sees = "timed out waiting for drive status --runtime /run/drive-test | grep -q 'deletions held'";
+      sees = "timed out waiting for btrdrive status --runtime /run/btrdrive-test | grep -q 'deletions held'";
     }
     {
       rule = "many deletions made on the Drive wait for a yes";
       scenario = ../writes;
       mutation = cut "engine/Mirror.btrc" "if (!self.allowDeletions && deletions > 0 && Planner.tooManyDeletions(" "if (false && Planner.tooManyDeletions(";
       at = "And on the Drive, however few changes it reports at a time";
-      sees = "timed out waiting for drive status --runtime /run/drive-test | grep -q 'deletions held'";
+      sees = "timed out waiting for btrdrive status --runtime /run/btrdrive-test | grep -q 'deletions held'";
     }
     {
       rule = "the engine answers the mount and commands between the files of a batch";
@@ -56,7 +56,7 @@ let
       scenario = ../writes;
       mutation = cut "engine/Uploader.btrc" "if (self.sendingId(id)) { return false; }  // its own content is on its way" "//";
       at = "A file deleted or renamed here while its new content is on its way is not taken for one the Drive changed";
-      sees = "timed out waiting for drive status --runtime /run/drive-test | grep -q ' 0 changes to send' && ! test -e /mnt/drive/leaving.txt";
+      sees = "timed out waiting for btrdrive status --runtime /run/btrdrive-test | grep -q ' 0 changes to send' && ! test -e /mnt/drive/leaving.txt";
     }
     {
       rule = "a change feed entry that is an in-flight upload is recognised as that";
@@ -70,21 +70,21 @@ let
       scenario = ../held;
       mutation = cut "engine/Uploader.btrc" ''for id in self.removals { lines.push(f"removed {id}"); }'' "";
       at = "The engine is killed and started again, and both batches still wait";
-      sees = "timed out waiting for drive held --runtime /run/drive-test | grep -q '  here$'";
+      sees = "timed out waiting for btrdrive held --runtime /run/btrdrive-test | grep -q '  here$'";
     }
     {
       rule = "a batch the Drive deletes is counted on across a restart";
       scenario = ../held;
       mutation = cut "engine/Mirror.btrc" "self.streak = store.streak();" "self.streak = 0;";
       at = "The engine is killed and started again, and both batches still wait";
-      sees = "timed out waiting for drive held --runtime /run/drive-test | grep -q 'on the Drive$'";
+      sees = "timed out waiting for btrdrive held --runtime /run/btrdrive-test | grep -q 'on the Drive$'";
     }
     {
       rule = "a yes to held deletions never covers a later batch from the Drive";
       scenario = ../held;
       mutation = cut "engine/Mirror.btrc" "if (self.braked) { self.allowDeletions = true; }" "self.allowDeletions = true;";
       at = "A yes with nothing held from the Drive never covers a later batch from the Drive";
-      sees = "timed out waiting for drive held --runtime /run/drive-test | grep -q 'on the Drive$'";
+      sees = "timed out waiting for btrdrive held --runtime /run/btrdrive-test | grep -q 'on the Drive$'";
     }
     {
       rule = "entries held by the delete brake are never removed from the store's trash";
@@ -98,7 +98,7 @@ let
       scenario = ../held;
       mutation = cut "engine/Uploader.btrc" "int totalDeletions = self.recentDeletions.length + self.removals.length;" "int totalDeletions = self.removals.length;";
       at = "Deletions made a few at a time are held once they add up to a batch, also across a restart";
-      sees = "timed out waiting for drive held --runtime /run/drive-test | grep -q '  here$'";
+      sees = "timed out waiting for btrdrive held --runtime /run/btrdrive-test | grep -q '  here$'";
     }
     {
       rule = "only what the Drive calls removed or trashed is taken for a deletion";
@@ -126,7 +126,7 @@ let
       scenario = ../crashes;
       mutation = cut "Main.btrc" "if (!early.running || !early.starting) {" "if (true) {";
       at = "Before the engine listens the status says it is starting, and with no engine it says that";
-      sees = "FAIL: machine: mkdir -p /run/drive-early";
+      sees = "FAIL: machine: mkdir -p /run/btrdrive-early";
     }
     {
       rule = "a piece that arrived is measured where it lies, not read into memory";
@@ -140,14 +140,14 @@ let
       scenario = ../pinning;
       mutation = cut "engine/Engine.btrc" "if (outcome.isEmpty()) {  // leave the download running beside the engine" "while (outcome.isEmpty()) { Timer.sleepMillis(20); outcome = self.pollFetch(flight); } if (false) {";
       at = "A download runs beside the engine, and reads and commands are answered while it is on its way";
-      sees = "FAIL: machine: timeout 2 drive status";
+      sees = "FAIL: machine: timeout 2 btrdrive status";
     }
     {
       rule = "the listing of the whole Drive runs a page at a time between looks at the door and commands";
       scenario = ../pinning;
       mutation = cut "engine/Engine.btrc" "more = self.mirror.buildStep();  // one page at a time: the door and commands are answered between pages" "more = 1; while (more == 1) { more = self.mirror.buildStep(); }";
       at = "A listing of the whole Drive runs a page at a time, and the mount and commands are answered between pages";
-      sees = "FAIL: machine: timeout 2 drive status";
+      sees = "FAIL: machine: timeout 2 btrdrive status";
     }
     {
       rule = "the engine does not sleep on its one thread while the Drive says later";
@@ -172,7 +172,7 @@ let
     }
   ];
   failed = mutant: pkgs.testers.testBuildFailure (import mutant.scenario { inherit inputs system; inherit (mutant) mutation; });
-in pkgs.runCommand "drive-mutations" { passthru.runs = map failed mutants; } (''
+in pkgs.runCommand "btrdrive-mutations" { passthru.runs = map failed mutants; } (''
   mkdir -p $out
 '' + lib.concatMapStrings (mutant: ''
   log=${failed mutant}/testBuildFailure.log

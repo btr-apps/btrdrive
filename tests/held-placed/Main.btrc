@@ -22,7 +22,7 @@ class PlacedHeldScenario {
 
     private string held() { return self.drive.drive("held"); }
 
-    private void waits() { self.machine.waitUntil(f"drive held --runtime {self.drive.runtime} | grep -q '  here$'"); }  // a row for something deleted here
+    private void waits() { self.machine.waitUntil(f"btrdrive held --runtime {self.drive.runtime} | grep -q '  here$'"); }  // a row for something deleted here
 
     private string files() { return self.machine.succeed(f"cd {self.mount} && find . -type f | LC_ALL=C sort | tr '\\n' ' '").trim(); }
 
@@ -43,7 +43,7 @@ class PlacedHeldScenario {
         self.drive.startEngine(self.engine);
         self.drive.startDoor(self.place);
         self.drive.drive("place Games/Library");
-        self.machine.waitUntil(f"drive status --runtime {self.drive.runtime} | grep -q ' 0 to download' && cmp -s /sd/drive/tree/Saves/Saves-5.sav {self.drive.source}/save && cmp -s /sd/drive/tree/rom.bin {self.drive.source}/rom");
+        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download' && cmp -s /sd/drive/tree/Saves/Saves-5.sav {self.drive.source}/save && cmp -s /sd/drive/tree/rom.bin {self.drive.source}/rom");
         self.machine.waitUntil(f"cmp -s {self.library}/rom.bin {self.drive.source}/rom");  // the door looks for the volume every two seconds
         self.machine.succeed(f"cat {self.mount}/Other/Other-1.sav > /dev/null");
     }
@@ -56,14 +56,14 @@ class PlacedHeldScenario {
         self.drive.freeze(false);
         self.waits();
         string held = self.held();
-        Check.that(held.contains("Games/Library/Saves/Saves-3.sav") && held.contains("Games/Library/Saves/ ") && held.contains("6 waiting"), f"`drive held` lists the folder and its five files by their place in the Drive:\n{held}");
+        Check.that(held.contains("Games/Library/Saves/Saves-3.sav") && held.contains("Games/Library/Saves/ ") && held.contains("6 waiting"), f"`btrdrive held` lists the folder and its five files by their place in the Drive:\n{held}");
         Check.equal(self.drive.trashed(), "", "nothing is trashed on the Drive");
         Check.equal(self.machine.succeed(f"ls /sd/drive/trash | wc -l; ls {self.drive.store}/trash | wc -l").trim(), "6\n0", "what was deleted waits in the volume's own trash, not on the main disk");
 
         print("A no brings the folder and its files back onto the volume");
         string answer = self.drive.drive("keep");
-        Check.that(answer.contains("6 entries are coming back"), f"`drive keep` says what it did: {answer}");
-        self.machine.waitUntil(f"test \"$(ls {self.library}/Saves | wc -l)\" = 5 && drive status --runtime {self.drive.runtime} | grep -q ' 0 to download' && cmp -s /sd/drive/tree/Saves/Saves-3.sav {self.drive.source}/save", 60);
+        Check.that(answer.contains("6 entries are coming back"), f"`btrdrive keep` says what it did: {answer}");
+        self.machine.waitUntil(f"test \"$(ls {self.library}/Saves | wc -l)\" = 5 && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download' && cmp -s /sd/drive/tree/Saves/Saves-3.sav {self.drive.source}/save", 60);
         Check.equal(self.files(), everything, "every file is where it was");
         Check.equal(self.device("/sd/drive/tree/Saves/Saves-3.sav"), self.device("/sd"), "what came back is on the volume");
         Check.equal(self.machine.succeed(f"ls -A {self.drive.store}/tree/Games/Library | wc -l").trim(), "0", "and nothing of the folder is on the main disk");
@@ -82,7 +82,7 @@ class PlacedHeldScenario {
         Check.that(held.contains("Games/Library/Old/Old-4.sav") && held.contains("5 waiting"), f"the five files are held:\n{held}");
         Check.equal(self.drive.trashed(), "", "nothing is trashed on the Drive before the yes");
         self.drive.drive("resume");
-        self.machine.waitUntil(f"test \"$(curl -sS -X POST '{self.drive.fake}/__control/dump' | grep -o '\"trashed\":true' | wc -l)\" = 5 && drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+        self.machine.waitUntil(f"test \"$(curl -sS -X POST '{self.drive.fake}/__control/dump' | grep -o '\"trashed\":true' | wc -l)\" = 5 && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
 
         print("Nothing outside the batch was touched, here or on the Drive");
         Check.equal(self.drive.trashed(), "Old-1.sav Old-2.sav Old-3.sav Old-4.sav Old-5.sav", "the Drive's trash holds the five files and nothing more");
@@ -97,13 +97,13 @@ class PlacedHeldScenario {
         print("Expired trash on an attached placed volume is emptied too");
         Check.that(self.machine.succeed("ls /sd/drive/trash | wc -l").trim().toInt() > 0, "the placed volume's trash holds earlier deletions");
         string beforeUsage = self.drive.drive("usage");
-        Check.that(beforeUsage.contains("trash: ") && !beforeUsage.contains("trash: 0 files, 0 bytes"), f"drive usage counts trash on the placed volume: {beforeUsage}");
+        Check.that(beforeUsage.contains("trash: ") && !beforeUsage.contains("trash: 0 files, 0 bytes"), f"btrdrive usage counts trash on the placed volume: {beforeUsage}");
         self.machine.succeed("date -s '+31 days'");
         self.machine.waitUntil("test \"$(ls /sd/drive/trash | wc -l)\" = 0", 30);
-        Check.that(self.drive.drive("usage").contains("trash: 0 files, 0 bytes"), f"drive usage shows the trash is empty: {self.drive.drive("usage")}");
+        Check.that(self.drive.drive("usage").contains("trash: 0 files, 0 bytes"), f"btrdrive usage shows the trash is empty: {self.drive.drive("usage")}");
         string stayed = self.machine.succeed("getfattr --absolute-names -n user.drive.id --only-values /sd/drive/tree/Stays/Stays-1.sav").trim();
         self.machine.succeed(f"rm {self.library}/Stays/Stays-1.sav");
-        self.machine.waitUntil(f"test -e /sd/drive/trash/{stayed} && drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+        self.machine.waitUntil(f"test -e /sd/drive/trash/{stayed} && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
         self.machine.succeed("sleep 2");
         Check.equal(self.machine.succeed(f"test -e /sd/drive/trash/{stayed} && echo yes || echo no").trim(), "yes", "a newly trashed file on the volume stays");
     }

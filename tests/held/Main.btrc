@@ -36,12 +36,12 @@ class HeldScenario {
         return Strings.join(rows, "\n");
     }
 
-    private void waits(string where) { self.machine.waitUntil(f"drive held --runtime {self.drive.runtime} | grep -q '{where}$'"); }  // a row that ends with where it was deleted
+    private void waits(string where) { self.machine.waitUntil(f"btrdrive held --runtime {self.drive.runtime} | grep -q '{where}$'"); }  // a row that ends with where it was deleted
 
     private string count(string folder) { return self.machine.succeed(f"ls {self.mount}/{folder} | wc -l").trim(); }
 
     private void prepare() {
-        self.cloud.waitForUnit("drive-fake.service");
+        self.cloud.waitForUnit("btrdrive-fake.service");
         self.drive.prepare();
         self.machine.succeed(f"printf 'a save\\n' > {self.drive.source}/save");
         self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/log' >/dev/null");
@@ -70,19 +70,19 @@ class HeldScenario {
         Check.equal(self.drive.trashed(), "", "nothing is trashed on the Drive");
 
         print("The engine is killed and started again, and both batches still wait");
-        self.drive.stop("drive-engine");
+        self.drive.stop("btrdrive-engine");
         self.drive.startEngine(self.engine);
         self.drive.connected();
         self.waits("  here");
         self.waits("on the Drive");
         self.machine.succeed("sleep 3");  // long enough for a brake that had let go to show it
-        Check.equal(self.changed(before, self.held()), "", "`drive held` lists the same entries as before");
+        Check.equal(self.changed(before, self.held()), "", "`btrdrive held` lists the same entries as before");
         Check.equal(self.drive.trashed(), "", "nothing was trashed on the Drive meanwhile");
         Check.equal(self.count("Theirs"), "3", "and nothing more was removed here");
 
         print("A no after the restart brings back what was deleted here");
         string answer = self.drive.drive("keep");
-        Check.that(answer.contains("6 entries are coming back"), f"`drive keep` says what it did: {answer}");
+        Check.that(answer.contains("6 entries are coming back"), f"`btrdrive keep` says what it did: {answer}");
         self.machine.waitUntil(f"test \"$(ls {self.mount}/Saves | wc -l)\" = 5 && cmp {self.mount}/Saves/Saves-3.sav {self.drive.source}/save", 60);
         Check.equal(self.drive.trashed(), "", "nothing was trashed on the Drive");
         string left = self.held();
@@ -120,7 +120,7 @@ class HeldScenario {
         self.waits("  here");
         self.waits("on the Drive");
         self.machine.succeed("sleep 3");
-        Check.equal(self.changed(before, self.held()), "", "`drive held` lists the same entries as before the restart");
+        Check.equal(self.changed(before, self.held()), "", "`btrdrive held` lists the same entries as before the restart");
         Check.equal(self.drive.trashed(), "", "nothing was trashed on the Drive meanwhile");
         Check.equal(self.count("Whole"), "5", "and nothing was removed here");
 
@@ -143,7 +143,7 @@ class HeldScenario {
 
         print("A yes with nothing held from the Drive never covers a later batch from the Drive");
         self.drive.control("fail?count=100000&status=503");
-        self.machine.waitUntil(f"drive status --runtime {self.drive.runtime} | grep -q '^offline'");
+        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q '^offline'");
         self.drive.drive("resume");
         self.drive.control(f"delete?id={self.drive.id("Later")}");
         self.drive.control("fail?count=0");
@@ -152,7 +152,7 @@ class HeldScenario {
 
         print("A yes given while the Drive cannot be reached lets the waiting batch through, and no later one");
         self.drive.control("fail?count=100000&status=503");
-        self.machine.waitUntil(f"drive status --runtime {self.drive.runtime} | grep -q '^offline'");
+        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q '^offline'");
         self.drive.drive("resume");
         self.drive.control("fail?count=0");
         self.machine.waitUntil(f"! test -e {self.mount}/Later");
@@ -167,14 +167,14 @@ class HeldScenario {
     private void trashExpiry() {
         print("Old trash is emptied after its days pass, but held deletions stay however old");
         self.machine.succeed(f"printf 'aged content\\n' > {self.mount}/aged.txt && touch -m -d '2020-01-01' {self.mount}/aged.txt");
-        self.machine.waitUntil(f"test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.drive.store}/tree/aged.txt 2>/dev/null)\" && drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+        self.machine.waitUntil(f"test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.drive.store}/tree/aged.txt 2>/dev/null)\" && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
         string agedId = self.drive.id("aged.txt");
         self.machine.succeed(f"rm {self.mount}/aged.txt");
-        self.machine.waitUntil(f"test -e {self.drive.store}/trash/{agedId} && drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+        self.machine.waitUntil(f"test -e {self.drive.store}/trash/{agedId} && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
         self.machine.succeed("sleep 2");
         Check.equal(self.machine.succeed(f"test -e {self.drive.store}/trash/{agedId} && echo yes || echo no").trim(), "yes", "a freshly trashed file with a 2020 mtime is not removed early");
         string beforeUsage = self.drive.drive("usage");
-        Check.that(beforeUsage.contains("trash: ") && !beforeUsage.contains("trash: 0 files, 0 bytes"), f"drive usage reports what the trash holds: {beforeUsage}");
+        Check.that(beforeUsage.contains("trash: ") && !beforeUsage.contains("trash: 0 files, 0 bytes"), f"btrdrive usage reports what the trash holds: {beforeUsage}");
 
         self.drive.freeze(true);
         self.machine.succeed(f"rm {self.mount}/Untouched/*.sav");
@@ -184,15 +184,15 @@ class HeldScenario {
         self.machine.waitUntil(f"! test -e {self.drive.store}/trash/{agedId}", 30);
         Check.that(self.held().contains("Untouched/Untouched-3.sav") && self.held().contains("5 waiting"), "held deletions are never removed from trash, however old");
         string restored = self.drive.drive("keep");
-        Check.that(restored.contains("5 entries are coming back"), f"drive keep still brings the 31-day-old held deletions back: {restored}");
+        Check.that(restored.contains("5 entries are coming back"), f"btrdrive keep still brings the 31-day-old held deletions back: {restored}");
         self.machine.waitUntil(f"test \"$(ls {self.mount}/Untouched | wc -l)\" = 5");
     }
 
     private void gradualDeletions() {
         print("Deletions made a few at a time are held once they add up to a batch, also across a restart");
         self.machine.succeed(f"rm {self.mount}/Saves/Saves-1.sav {self.mount}/Saves/Saves-2.sav");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py Saves-2.sav | grep -q ' True$' && drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
-        self.drive.stop("drive-engine");
+        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py Saves-2.sav | grep -q ' True$' && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+        self.drive.stop("btrdrive-engine");
         self.drive.startEngine(self.engine);
         self.drive.connected();
         self.machine.succeed(f"rm {self.mount}/Saves/Saves-3.sav {self.mount}/Saves/Saves-4.sav");
@@ -201,20 +201,20 @@ class HeldScenario {
         Check.that(held.contains("Saves/Saves-3.sav") && held.contains("Saves/Saves-4.sav") && held.contains("2 waiting"), f"the next two deletions cross the limit in total and wait:\n{held}");
         Check.that(self.drive.remote("Saves-3.sav").contains(" False") && self.drive.remote("Saves-4.sav").contains(" False"), "neither of the held files was trashed on the Drive");
         string back = self.drive.drive("keep");
-        Check.that(back.contains("2 entries are coming back"), f"drive keep brings back the held part of the gradual batch: {back}");
+        Check.that(back.contains("2 entries are coming back"), f"btrdrive keep brings back the held part of the gradual batch: {back}");
         self.machine.waitUntil(f"test \"$(ls {self.mount}/Saves | wc -l)\" = 3");
         self.machine.succeed(f"rm {self.mount}/Saves/Saves-3.sav {self.mount}/Saves/Saves-4.sav");
         self.waits("  here");
         self.drive.drive("resume");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py Saves-4.sav | grep -q ' True$' && drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py Saves-4.sav | grep -q ' True$' && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
         Check.that(self.held().contains("No deletions are waiting"), "after a yes the held deletions go through");
 
         print("Ordinary deletions spaced apart past the window are not held");
         self.machine.succeed(f"rm {self.mount}/Untouched/Untouched-1.sav {self.mount}/Untouched/Untouched-2.sav");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py Untouched-2.sav | grep -q ' True$' && drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py Untouched-2.sav | grep -q ' True$' && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
         self.machine.succeed("date -s '+25 hours'");
         self.machine.succeed(f"rm {self.mount}/Untouched/Untouched-3.sav {self.mount}/Untouched/Untouched-4.sav");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/drive-test/entries.py Untouched-4.sav | grep -q ' True$' && drive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py Untouched-4.sav | grep -q ' True$' && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
         Check.that(self.held().contains("No deletions are waiting"), "deletions past the quiet window start fresh and are not held");
     }
 

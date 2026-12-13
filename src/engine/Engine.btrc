@@ -144,14 +144,14 @@ class Engine {
         DriveError? failure = self.api.failure;
         string reason = failure == null ? "no reason given" : failure.describe();
         self.lastFetchError = reason;
-        if (self.downloadFailed.getOrDefault(id, "") != reason) { Console.error(f"drive: fetching {id}: {reason}"); }
+        if (self.downloadFailed.getOrDefault(id, "") != reason) { Console.error(f"btrdrive: fetching {id}: {reason}"); }
         bool disconnected = failure != null && (failure.transient() || failure.kind == DRIVE_UNAUTHORIZED);
         if (disconnected) { self.online = false; }
         return disconnected ? "offline" : "error";
     }
 
     // The Drive answers, and what it says is that this machine's sign-in is no longer accepted. Waiting does not
-    // cure that, and it is not the same as being offline: `drive auth` is what brings it back.
+    // cure that, and it is not the same as being offline: `btrdrive auth` is what brings it back.
     private bool refused() {
         DriveError? failure = self.api.failure;
         return !self.online && failure != null && failure.kind == DRIVE_UNAUTHORIZED;
@@ -159,7 +159,7 @@ class Engine {
 
     private string broken(string id, string what) {
         self.lastFetchError = what;
-        if (self.downloadFailed.getOrDefault(id, "") != what) { Console.error(f"drive: fetching {id}: {what}"); }
+        if (self.downloadFailed.getOrDefault(id, "") != what) { Console.error(f"btrdrive: fetching {id}: {what}"); }
         return "error";
     }
 
@@ -187,7 +187,7 @@ class Engine {
 
     private string full(string id) {  // said once for a file, however often it is tried
         string path = self.store.filePath(id);
-        if (id != self.crowded) { Console.error(f"drive: fetching {path.isEmpty() ? id : self.store.logical(path)}: there is no room for it on the disk; it waits until there is"); }
+        if (id != self.crowded) { Console.error(f"btrdrive: fetching {path.isEmpty() ? id : self.store.logical(path)}: there is no room for it on the disk; it waits until there is"); }
         self.crowded = id;
         return "full";
     }
@@ -639,14 +639,14 @@ class Engine {
                 extra += size;
             }
         }
-        if (given > 0) { Console.error(f"drive: gave back {given} files, {bytes} bytes"); }
+        if (given > 0) { Console.error(f"btrdrive: gave back {given} files, {bytes} bytes"); }
         return f"{given} files, {bytes} bytes";
     }
 
     private void emptyTrash() {
         if (self.trashDays <= 0) { return; }
         int gone = self.store.emptyTrash(self.trashDays, self.uploader.pendingRemovals());
-        if (gone > 0) { Console.error(f"drive: emptied {gone} expired {gone == 1 ? "entry" : "entries"} from the trash"); }
+        if (gone > 0) { Console.error(f"btrdrive: emptied {gone} expired {gone == 1 ? "entry" : "entries"} from the trash"); }
     }
 
     // Whether a file's contents can be had now: "ok", or "offline" when the Drive cannot be reached.
@@ -686,7 +686,7 @@ class Engine {
         bool opening = words.length == 4 && words.get(0) == "open";
         if (!opening && !(words.length == 6 && words.get(0) == "fetch")) { return; }
         if (self.doorSpeaks != self.speaks) {  // a mount from another version: its requests may not mean what they say
-            if (!self.strangerSaid) { Console.error(f"drive: the mount speaks version {self.doorSpeaks} and this engine version {self.speaks}; files that are not downloaded cannot be opened until drive-door is restarted"); }
+            if (!self.strangerSaid) { Console.error(f"btrdrive: the mount speaks version {self.doorSpeaks} and this engine version {self.speaks}; files that are not downloaded cannot be opened until btrdrive-door is restarted"); }
             self.strangerSaid = true;
             door.send(f"{opening ? "opened" : "done"} {words.get(1)} error");
             return;
@@ -847,7 +847,7 @@ class Engine {
             if (outcome == "empty") {
                 // A blank volume in place of one that held the folder: its files were known only through the other
                 // volume. Reading the whole Drive again brings them back as not downloaded; nothing is removed.
-                Console.error(f"drive: {path} arrived on an empty volume; reading the Drive again to find its files");
+                Console.error(f"btrdrive: {path} arrived on an empty volume; reading the Drive again to find its files");
                 self.store.setPosition("");
                 self.due = 0LL;
                 outcome = "ok";
@@ -906,7 +906,7 @@ class Engine {
             Vector<string> missing = self.store.missing();
             Vector<string> relocated = self.store.volumes.relocatedSummary();
             string catching = self.mirror.listingWhole() ? f" (listing the Drive, {self.mirror.listPages} {self.mirror.listPages == 1 ? "page" : "pages"} read)" : self.mirror.farBehind() ? f" (far behind the Drive, {self.mirror.feedPages} pages read)" : self.behind ? " (catching up with the Drive)" : "";
-            return f"{self.online ? "online" : self.refused() ? "sign-in refused" : "offline"}, door {self.doorSays(door != null && door.isOpen())}, {self.store.folderCount()} folders, {self.held.length} waiting, {self.uploader.waiting()} changes to send{self.uploader.driveFull() ? " (the Drive is full)" : ""}{catching}, {self.wanted.length} to download{self.paused ? " (paused)" : ""}{self.cramped && self.wanted.length > 0 ? " (no room on the disk)" : ""}{self.storeFull ? ", cannot record the change feed position (no room on the disk)" : ""}{self.uploader.refusedSummary()}{self.uploader.braked || self.mirror.braked ? ", deletions held" : ""}{missing.length > 0 ? ", waiting for the volume of " + Strings.join(missing, ", ") : ""}{relocated.length > 0 ? ", placement moved (" + Strings.join(relocated, ", ") + "; update services.drive.placements)" : ""}\n";
+            return f"{self.online ? "online" : self.refused() ? "sign-in refused" : "offline"}, door {self.doorSays(door != null && door.isOpen())}, {self.store.folderCount()} folders, {self.held.length} waiting, {self.uploader.waiting()} changes to send{self.uploader.driveFull() ? " (the Drive is full)" : ""}{catching}, {self.wanted.length} to download{self.paused ? " (paused)" : ""}{self.cramped && self.wanted.length > 0 ? " (no room on the disk)" : ""}{self.storeFull ? ", cannot record the change feed position (no room on the disk)" : ""}{self.uploader.refusedSummary()}{self.uploader.braked || self.mirror.braked ? ", deletions held" : ""}{missing.length > 0 ? ", waiting for the volume of " + Strings.join(missing, ", ") : ""}{relocated.length > 0 ? ", placement moved (" + Strings.join(relocated, ", ") + "; update services.btrdrive.placements)" : ""}\n";
         }
         return "unknown command\n";
     }
@@ -962,31 +962,31 @@ class Engine {
                     if (self.store.attend()) { self.wantAll(); }
                     string missing = Strings.join(self.store.missing(), ", ");
                     if (missing != self.waitingFor) {
-                        Console.error(missing.isEmpty() ? "drive: every volume is here" : f"drive: waiting for the volume of {missing}; changes from the Drive are held until it is back");
+                        Console.error(missing.isEmpty() ? "btrdrive: every volume is here" : f"btrdrive: waiting for the volume of {missing}; changes from the Drive are held until it is back");
                         self.waitingFor = missing;
                     }
                 }
             } else {
                 string missing = Strings.join(self.store.missing(), ", ");
                 if (missing != self.waitingFor) {
-                    Console.error(missing.isEmpty() ? "drive: every volume is here" : f"drive: waiting for the volume of {missing}; changes from the Drive are held until it is back");
+                    Console.error(missing.isEmpty() ? "btrdrive: every volume is here" : f"btrdrive: waiting for the volume of {missing}; changes from the Drive are held until it is back");
                     self.waitingFor = missing;
                 }
                 if (!missing.isEmpty()) { return self.online; }  // what the Drive says of that folder could not be applied, and must not be skipped
                 more = self.mirror.step();  // one page at a time: the door is answered between pages, however far behind the store is
             }
             if (more == -4) {
-                if (!self.storeFull) { Console.error("drive: cannot record the change feed position: no room on the store's disk; changes from the Drive wait until there is"); }
+                if (!self.storeFull) { Console.error("btrdrive: cannot record the change feed position: no room on the store's disk; changes from the Drive wait until there is"); }
                 self.storeFull = true;
                 self.behind = false;
-                if (!self.online) { Console.error("drive: the Drive answers again"); }
+                if (!self.online) { Console.error("btrdrive: the Drive answers again"); }
                 self.online = true;  // the Drive answered; the problem is room on this disk
                 return true;
             }
             if (more == -3) {  // no feed leads from that position to now
-                Console.error("drive: the Drive no longer has the place its changes were read to; reading the whole Drive again. Nothing is removed here: what the Drive deleted meanwhile stays until it is deleted here");
+                Console.error("btrdrive: the Drive no longer has the place its changes were read to; reading the whole Drive again. Nothing is removed here: what the Drive deleted meanwhile stays until it is deleted here");
                 if (!self.store.setPosition("")) {
-                    if (!self.storeFull) { Console.error("drive: cannot record the change feed position: no room on the store's disk; changes from the Drive wait until there is"); }
+                    if (!self.storeFull) { Console.error("btrdrive: cannot record the change feed position: no room on the store's disk; changes from the Drive wait until there is"); }
                     self.storeFull = true;
                     self.behind = false;
                     self.online = true;
@@ -996,24 +996,24 @@ class Engine {
             }
             bool reached = more != -1;
             if (self.storeFull && more >= 0) {
-                Console.error("drive: room on the store's disk again; reading changes from the Drive");
+                Console.error("btrdrive: room on the store's disk again; reading changes from the Drive");
                 self.storeFull = false;
             }
             self.behind = more == 1;
             self.wantFresh();
             if (reached != self.online) {
                 DriveError? failure = self.api.failure;
-                Console.error(reached ? "drive: the Drive answers again" : f"drive: the Drive cannot be reached: {failure == null ? "no reason given" : failure.describe()}");
+                Console.error(reached ? "btrdrive: the Drive answers again" : f"btrdrive: the Drive cannot be reached: {failure == null ? "no reason given" : failure.describe()}");
             }
             self.online = reached;
             return reached;
         } catch (string error) {
             if (!self.store.canWrite()) {
-                if (!self.storeFull) { Console.error(f"drive: {error}: no room on the store's disk"); }
+                if (!self.storeFull) { Console.error(f"btrdrive: {error}: no room on the store's disk"); }
                 self.storeFull = true;
                 return self.online;
             }
-            Console.error(f"drive: {error}");
+            Console.error(f"btrdrive: {error}");
             self.online = false;
             return false;
         }
@@ -1030,7 +1030,7 @@ class Engine {
         for (int index = 0; index < self.store.volumesMovedFrom.length; index++) {
             string from = self.store.volumesMovedFrom.get(index);
             string to = self.store.volumesMovedTo.get(index);
-            Console.error(f"drive: placement {from} moved to {to}; update services.drive.placements");
+            Console.error(f"btrdrive: placement {from} moved to {to}; update services.btrdrive.placements");
             for (int p = 0; p < self.pins.length; p++) {
                 string pin = self.pins.get(p);
                 if (pin == from) { self.pins.set(p, to); }
@@ -1069,7 +1069,7 @@ class Engine {
         long long listed = MonotonicClock.milliseconds();
         Channel? control = Channel.listen(self.socket.replace("door.sock", "engine.sock"));
         if (control == null) { throw "Cannot listen for commands"; }
-        Console.error(f"drive: ready for commands after {listed - began} ms: {scanned - began} ms reading {self.store.folderCount()} folders and counting the files, {listed - scanned} ms listing what the pinned folders lack ({self.wanted.length} files)");
+        Console.error(f"btrdrive: ready for commands after {listed - began} ms: {scanned - began} ms reading {self.store.folderCount()} folders and counting the files, {listed - scanned} ms listing what the pinned folders lack ({self.wanted.length} files)");
         Channel listener = control;
         Channel? door = null;
         while (true) {
