@@ -3377,12 +3377,15 @@ class StatusWindow implements IApplicationWork {
 		ICallbackRegistration? menuReg = self._menuBarReg;
 		self._menuBarReg = null;
 		if (menuReg != null) { menuReg.cancel(); }
-		self._settingsPopover.dismiss();
-		self._conflictPopover.dismiss();
+		bool windowOpen = self._window.isOpen();
+		if (windowOpen) {
+			self._settingsPopover.dismiss();
+			self._conflictPopover.dismiss();
+			self._header.stopSpinner();
+		}
 		self._contextScope.cancel();
-		self._header.stopSpinner();
 		for row in self._keptRows {
-			row.setVisible(false);
+			if (windowOpen) { row.setVisible(false); }
 			row.scope().cancel();
 		}
 		BackgroundJobExecutor? worker = self._worker;
