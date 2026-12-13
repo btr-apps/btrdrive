@@ -10,15 +10,8 @@ let
       root = ../..;
       fileset = pkgs.lib.fileset.unions [
         ./Main.btrc
-        ../../src/btrc.toml
-        ../../src/door/Channel.btrc
-        ../../src/door/Channel.h
-        ../../src/status/Held.btrc
-        ../../src/status/Progress.btrc
-        (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc" || file.hasExt "h") ../../src/auth)
-        (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc" || file.hasExt "h") ../../src/engine)
-        (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc" || file.hasExt "h") ../../src/remote)
-        (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc" || file.hasExt "h") ../../src/store)
+        ../btrc.toml
+        (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc" || file.hasExt "h" || file.name == "btrc.toml" || file.name == "btrc.lock") ../../src)
       ];
     };
     programs.btrdrive-security-contract = "tests/security/Main.btrc";

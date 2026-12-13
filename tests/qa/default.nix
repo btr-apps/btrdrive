@@ -13,6 +13,8 @@ let
       fileset = pkgs.lib.fileset.unions [
         ./Main.btrc
         ../../src/ask/AskDialog.btrc
+        (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc") ../../src/auth)
+        (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc") ../../src/remote)
         (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc") ../../src/status)
         (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc") ../../src/ui)
       ];
