@@ -8,607 +8,605 @@ import ../remote/DriveFile.btrc;
 import ../remote/Timestamp.btrc;
 
 class FakePending {  // a delayed HTTP response held without blocking other requests
-    public int connection;
-    public HTTPResponse response;
-    public long long deliverAt;
+	public int connection;
+	public HTTPResponse response;
+	public long long deliverAt;
 
-    public FakePending(int connection, HTTPResponse response, long long deliverAt) {
-        self.connection = connection;
-        self.response = response;
-        self.deliverAt = deliverAt;
-    }
+	public FakePending(int connection, HTTPResponse response, long long deliverAt) {
+		self.connection = connection;
+		self.response = response;
+		self.deliverAt = deliverAt;
+	}
 }
 
 class FakeEntry {
-    public DriveFile file = DriveFile();
-    public Bytes content = Bytes();
-    public Bytes thumbnail = Bytes();
-    public bool gone = false;  // deleted for good
+	public DriveFile file = DriveFile();
+	public Bytes content = Bytes();
+	public Bytes thumbnail = Bytes();
+	public bool gone = false;  // deleted for good
 }
 
 class FakeUpload {
-    public string id = "";  // empty: a new file
-    public JSONValue metadata = JSONValue.makeObject();
-    public Bytes received = Bytes();  // what has arrived so far, over one sending or several
-    public string landed = "";  // the entry it became, once all of it was there
+	public string id = "";  // empty: a new file
+	public JSONValue metadata = JSONValue.makeObject();
+	public Bytes received = Bytes();  // what has arrived so far, over one sending or several
+	public string landed = "";  // the entry it became, once all of it was there
 }
 
 // The parts of the Drive API the client uses, served from memory, with faults on request.
 class FakeDrive {
-    private HTTPServer server;
-    private Map<string, FakeEntry> entries = {};
-    private Vector<string> order = [];  // ids, oldest first
-    private Vector<string> feed = [];  // changed ids, oldest change first, each id once
-    private Vector<int> positions = [];  // the feed position of each change
-    private int position = 1;
-    private Map<string, FakeUpload> uploads = {};
-    private Vector<string> log = [];
-    private int nextId = 1;
-    private int nextToken = 1;
-    private Vector<string> tokens = [];  // every sign-in still good
-    private long long clock = 1767261600000LL;  // 2026-01-01T10:00:00Z, one second per change
-    private int pageSize = 1000;
-    private int changePageSize = 0;  // 0: use pageSize
-    private string garbled = "";  // the entry whose changes the feed reports unreadably
-    private int lost = 0;  // uploads to carry out and then answer with an error, as when the answer never arrives
-    private int lostStatus = 400;
-    private string stallOn = "";  // "upload" or "download": the next one waits before it is answered, so a test can stop the client in the middle
-    private string stallTarget = "";  // optional file name or id to stall
-    private int stallSeconds = 0;
-    private int slowMilliseconds = 0;  // delayed requests wait this long without blocking other requests
-    private string slowOn = "upload";  // "upload", "update", "download", or "list"
-    private int delayMs = 0;  // delay to hold the current response before sending
-    private Vector<FakePending> pending = [];
-    private int cutBytes = -1;  // the next sending is cut off after this many bytes, as when the line drops
-    private bool cutThenFails = false;
-    private int failures = 0;
-    private int failureStatus = 503;
-    private int rawCount = 0;
-    private int rawStatus = 502;
-    private string rawTarget = "";  // "", "token", or "api"
-    private string rawContentType = "text/html";
-    private string rawBody = "";
-    private int shortBytes = -1;  // next download returns only this many
-    private int retryAfter = 0;
-    private long long quota = -1LL;  // how many bytes the account holds in all; -1: as many as are sent
-    private string refresh = "refresh-ok";  // the one sign-in the token endpoint takes; empty: none
-    private string refuseOn = "";  // "upload" or "download"
-    private string refuseTarget = "";  // file name or id; empty matches any
-    private int refuseStatus = 400;
-    private string refuseReason = "badRequest";
-    private string refuseMessage = "The fake refused this request";
-    private int refuseCount = 0;  // < 0: until cleared; > 0: that many times
+	private HTTPServer server;
+	private Map<string, FakeEntry> entries = {};
+	private Vector<string> order = [];  // ids, oldest first
+	private Vector<string> feed = [];  // changed ids, oldest change first, each id once
+	private Vector<int> positions = [];  // the feed position of each change
+	private int position = 1;
+	private Map<string, FakeUpload> uploads = {};
+	private Vector<string> log = [];
+	private int nextId = 1;
+	private int nextToken = 1;
+	private Vector<string> tokens = [];  // every sign-in still good
+	private long long clock = 1767261600000LL;  // 2026-01-01T10:00:00Z, one second per change
+	private int pageSize = 1000;
+	private int changePageSize = 0;  // 0: use pageSize
+	private string garbled = "";  // the entry whose changes the feed reports unreadably
+	private int lost = 0;  // uploads to carry out and then answer with an error, as when the answer never arrives
+	private int lostStatus = 400;
+	private string stallOn = "";  // "upload" or "download": the next one waits before it is answered, so a test can stop the client in the middle
+	private string stallTarget = "";  // optional file name or id to stall
+	private int stallSeconds = 0;
+	private int slowMilliseconds = 0;  // delayed requests wait this long without blocking other requests
+	private string slowOn = "upload";  // "upload", "update", "download", or "list"
+	private int delayMs = 0;  // delay to hold the current response before sending
+	private Vector<FakePending> pending = [];
+	private int cutBytes = -1;  // the next sending is cut off after this many bytes, as when the line drops
+	private bool cutThenFails = false;
+	private int failures = 0;
+	private int failureStatus = 503;
+	private int rawCount = 0;
+	private int rawStatus = 502;
+	private string rawTarget = "";  // "", "token", or "api"
+	private string rawContentType = "text/html";
+	private string rawBody = "";
+	private int shortBytes = -1;  // next download returns only this many
+	private int retryAfter = 0;
+	private long long quota = -1LL;  // how many bytes the account holds in all; -1: as many as are sent
+	private string refresh = "refresh-ok";  // the one sign-in the token endpoint takes; empty: none
+	private string refuseOn = "";  // "upload" or "download"
+	private string refuseTarget = "";  // file name or id; empty matches any
+	private int refuseStatus = 400;
+	private string refuseReason = "badRequest";
+	private string refuseMessage = "The fake refused this request";
+	private int refuseCount = 0;  // < 0: until cleared; > 0: that many times
 
-    public FakeDrive(int port, bool reachable = false) {
-        self.server = HTTPServer(port);
-        self.server.bindAny = reachable;  // for a client on another machine
-        self.server.timeoutSecs = 10;
-        self.server.maxBodyBytes = 67108864;
-        self.server.maxRequestBytes = 67174400;
-        FakeEntry root = FakeEntry();
-        root.file.id = "root";
-        root.file.name = "My Drive";
-        root.file.mimeType = DriveFile.folderType();
-        self.entries.put("root", root);
-    }
+	public FakeDrive(int port, bool reachable = false) {
+		self.server = HTTPServer(port);
+		self.server.bindAny = reachable;  // for a client on another machine
+		self.server.timeoutSecs = 10;
+		self.server.maxBodyBytes = 67108864;
+		self.server.maxRequestBytes = 67174400;
+		FakeEntry root = FakeEntry();
+		root.file.id = "root";
+		root.file.name = "My Drive";
+		root.file.mimeType = DriveFile.folderType();
+		self.entries.put("root", root);
+	}
 
-    private JSONValue describe(FakeEntry entry) {
-        JSONValue value = JSONValue.makeObject();
-        value.set("id", JSONValue.makeString(entry.file.id));
-        value.set("name", JSONValue.makeString(entry.file.name));
-        value.set("mimeType", JSONValue.makeString(entry.file.mimeType));
-        if (!entry.file.parent.isEmpty()) {
-            JSONValue parents = JSONValue.makeArray();
-            parents.push(JSONValue.makeString(entry.file.parent));
-            value.set("parents", parents);
-        }
-        value.set("modifiedTime", JSONValue.makeString(Timestamp.format(entry.file.modified)));
-        value.set("version", JSONValue.makeString(f"{entry.file.version}"));
-        value.set("trashed", JSONValue.makeBool(entry.file.trashed));
-        if (!entry.file.isFolder()) {
-            value.set("size", JSONValue.makeString(f"{entry.file.size}"));
-            value.set("sha256Checksum", JSONValue.makeString(entry.file.sha256));
-            value.set("headRevisionId", JSONValue.makeString(entry.file.revision));
-            if (!entry.file.thumbnailLink.isEmpty()) { value.set("thumbnailLink", JSONValue.makeString(entry.file.thumbnailLink)); }
-        }
-        return value;
-    }
+	private JSONValue describe(FakeEntry entry) {
+		JSONValue value = JSONValue.makeObject();
+		value.set("id", JSONValue.makeString(entry.file.id));
+		value.set("name", JSONValue.makeString(entry.file.name));
+		value.set("mimeType", JSONValue.makeString(entry.file.mimeType));
+		if (!entry.file.parent.isEmpty()) {
+			JSONValue parents = JSONValue.makeArray();
+			parents.push(JSONValue.makeString(entry.file.parent));
+			value.set("parents", parents);
+		}
+		value.set("modifiedTime", JSONValue.makeString(Timestamp.format(entry.file.modified)));
+		value.set("version", JSONValue.makeString(f"{entry.file.version}"));
+		value.set("trashed", JSONValue.makeBool(entry.file.trashed));
+		if (!entry.file.isFolder()) {
+			value.set("size", JSONValue.makeString(f"{entry.file.size}"));
+			value.set("sha256Checksum", JSONValue.makeString(entry.file.sha256));
+			value.set("headRevisionId", JSONValue.makeString(entry.file.revision));
+			if (!entry.file.thumbnailLink.isEmpty()) { value.set("thumbnailLink", JSONValue.makeString(entry.file.thumbnailLink)); }
+		}
+		return value;
+	}
 
-    private void changed(FakeEntry entry) {
-        self.clock += 1000LL;
-        entry.file.version++;
-        int earlier = self.feed.indexOf(entry.file.id);
-        if (earlier >= 0) {  // Drive keeps only a file's latest change
-            self.feed.remove(earlier);
-            self.positions.remove(earlier);
-        }
-        self.feed.push(entry.file.id);
-        self.positions.push(self.position);
-        self.position++;
-    }
+	private void changed(FakeEntry entry) {
+		self.clock += 1000LL;
+		entry.file.version++;
+		int earlier = self.feed.indexOf(entry.file.id);
+		if (earlier >= 0) {  // Drive keeps only a file's latest change
+			self.feed.remove(earlier);
+			self.positions.remove(earlier);
+		}
+		self.feed.push(entry.file.id);
+		self.positions.push(self.position);
+		self.position++;
+	}
 
-    private void fill(FakeEntry entry, Bytes content) {
-        entry.content = content;
-        entry.file.size = (long long)content.length;
-        entry.file.sha256 = SHA256.digestBytes(content);
-        entry.file.revision = f"r{entry.file.version + 1LL}-{entry.file.id}";
-    }
+	private void fill(FakeEntry entry, Bytes content) {
+		entry.content = content;
+		entry.file.size = (long long)content.length;
+		entry.file.sha256 = SHA256.digestBytes(content);
+		entry.file.revision = f"r{entry.file.version + 1LL}-{entry.file.id}";
+	}
 
-    private FakeEntry create(string parent, string name, string mimeType) {
-        FakeEntry entry = FakeEntry();
-        entry.file.id = f"id{self.nextId}";
-        self.nextId++;
-        entry.file.name = name;
-        entry.file.parent = parent;
-        entry.file.mimeType = mimeType;
-        entry.file.modified = self.clock;
-        self.entries.put(entry.file.id, entry);
-        self.order.push(entry.file.id);
-        return entry;
-    }
+	private FakeEntry create(string parent, string name, string mimeType) {
+		FakeEntry entry = FakeEntry();
+		entry.file.id = f"id{self.nextId}";
+		self.nextId++;
+		entry.file.name = name;
+		entry.file.parent = parent;
+		entry.file.mimeType = mimeType;
+		entry.file.modified = self.clock;
+		self.entries.put(entry.file.id, entry);
+		self.order.push(entry.file.id);
+		return entry;
+	}
 
-    private HTTPResponse refuse(int status, string reason, string message) {
-        JSONValue error = JSONValue.makeObject();
-        error.set("code", JSONValue.makeInt(status));
-        error.set("message", JSONValue.makeString(message));
-        JSONValue errors = JSONValue.makeArray();
-        JSONValue first = JSONValue.makeObject();
-        first.set("reason", JSONValue.makeString(reason));
-        errors.push(first);
-        error.set("errors", errors);
-        JSONValue body = JSONValue.makeObject();
-        body.set("error", error);
-        return HTTPResponse(status, "application/json", body.stringify());
-    }
+	private HTTPResponse refuse(int status, string reason, string message) {
+		JSONValue error = JSONValue.makeObject();
+		error.set("code", JSONValue.makeInt(status));
+		error.set("message", JSONValue.makeString(message));
+		JSONValue errors = JSONValue.makeArray();
+		JSONValue first = JSONValue.makeObject();
+		first.set("reason", JSONValue.makeString(reason));
+		errors.push(first);
+		error.set("errors", errors);
+		JSONValue body = JSONValue.makeObject();
+		body.set("error", error);
+		return HTTPResponse(status, "application/json", body.stringify());
+	}
 
-    private HTTPResponse missing() { return self.refuse(404, "notFound", "File not found"); }
+	private HTTPResponse missing() { return self.refuse(404, "notFound", "File not found"); }
 
-    private FakeEntry? entry(string id) {
-        if (!self.entries.has(id)) { return null; }
-        FakeEntry found = self.entries.get(id);
-        return found.gone ? null : found;
-    }
+	private FakeEntry? entry(string id) {
+		if (!self.entries.has(id)) { return null; }
+		FakeEntry found = self.entries.get(id);
+		return found.gone ? null : found;
+	}
 
-    private void apply(FakeEntry entry, JSONValue metadata) {
-        if (metadata.get("name").isString()) { entry.file.name = metadata.get("name").asString(); }
-        if (metadata.get("trashed").isBool()) { entry.file.trashed = metadata.get("trashed").asBool(); }
-        long long modified = Timestamp.parse(metadata.get("modifiedTime").asString());
-        entry.file.modified = modified >= 0LL ? modified : self.clock;
-    }
+	private void apply(FakeEntry entry, JSONValue metadata) {
+		if (metadata.get("name").isString()) { entry.file.name = metadata.get("name").asString(); }
+		if (metadata.get("trashed").isBool()) { entry.file.trashed = metadata.get("trashed").asBool(); }
+		long long modified = Timestamp.parse(metadata.get("modifiedTime").asString());
+		entry.file.modified = modified >= 0LL ? modified : self.clock;
+	}
 
-    private HTTPResponse token(HTTPRequest request) {
-        if (request.body.contains("grant_type=authorization_code")) {
-            bool ok = !self.refresh.isEmpty() && request.body.contains("client_id=") && !request.body.contains("client_id=&")
-                && request.body.contains("code=") && !request.body.contains("code=&") && !request.body.contains("code=bad")
-                && request.body.contains("code_verifier=");
-            if (!ok) { return HTTPResponse(400, "application/json", "{\"error\":\"invalid_grant\",\"error_description\":\"bad authorization code\"}"); }
-            string token = f"access-{self.nextToken}";
-            self.nextToken++;
-            self.tokens.push(token);
-            self.log.push("POST /token authorization_code");
-            return HTTPResponse.json(f"{{\"access_token\":\"{token}\",\"expires_in\":3600,\"token_type\":\"Bearer\",\"refresh_token\":\"{self.refresh}\",\"scope\":\"https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/pubsub\"}}");
-        }
-        if (self.refresh.isEmpty() || !request.body.contains(f"refresh_token={self.refresh}")) { return HTTPResponse(400, "application/json", "{\"error\":\"invalid_grant\"}"); }
-        string token = f"access-{self.nextToken}";
-        self.nextToken++;
-        self.tokens.push(token);
-        return HTTPResponse.json(f"{{\"access_token\":\"{token}\",\"expires_in\":3600,\"token_type\":\"Bearer\"}}");
-    }
+	private HTTPResponse token(HTTPRequest request) {
+		if (request.body.contains("grant_type=authorization_code")) {
+			bool ok = !self.refresh.isEmpty() && request.body.contains("client_id=") && !request.body.contains("client_id=&") && request.body.contains("code=") && !request.body.contains("code=&") && !request.body.contains("code=bad") && request.body.contains("code_verifier=");
+			if (!ok) { return HTTPResponse(400, "application/json", "{\"error\":\"invalid_grant\",\"error_description\":\"bad authorization code\"}"); }
+			string token = f"access-{self.nextToken}";
+			self.nextToken++;
+			self.tokens.push(token);
+			self.log.push("POST /token authorization_code");
+			return HTTPResponse.json(f"{{\"access_token\":\"{token}\",\"expires_in\":3600,\"token_type\":\"Bearer\",\"refresh_token\":\"{self.refresh}\",\"scope\":\"https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/pubsub\"}}");
+		}
+		if (self.refresh.isEmpty() || !request.body.contains(f"refresh_token={self.refresh}")) { return HTTPResponse(400, "application/json", "{\"error\":\"invalid_grant\"}"); }
+		string token = f"access-{self.nextToken}";
+		self.nextToken++;
+		self.tokens.push(token);
+		return HTTPResponse.json(f"{{\"access_token\":\"{token}\",\"expires_in\":3600,\"token_type\":\"Bearer\"}}");
+	}
 
-    private HTTPResponse list(HTTPRequest request) {
-        Map<string, string> query = request.queryParams();
-        int start = query.getOrDefault("pageToken", "0").toInt();
-        JSONValue files = JSONValue.makeArray();
-        int index = start;
-        int taken = 0;
-        string wantedParent = "";  // the one search the client makes: "'PARENT' in parents and name = 'NAME' and trashed = false"
-        string wantedName = "";
-        string search = query.getOrDefault("q", "");
-        int named = search.indexOf("' in parents and name = '");
-        if (search.startsWith("'") && named > 0 && search.endsWith("' and trashed = false")) {
-            wantedParent = search.substring(1, named - 1);
-            wantedName = search.substring(named + 25, search.length - named - 25 - 21).replace("\\'", "'").replace("\\\\", "\\");
-        }
-        while (index < self.order.length && taken < self.pageSize) {
-            FakeEntry entry = self.entries.get(self.order.get(index));
-            index++;
-            if (entry.gone || entry.file.trashed) { continue; }
-            if (!wantedName.isEmpty() && !(entry.file.name == wantedName && entry.file.parent == wantedParent)) { continue; }
-            files.push(self.describe(entry));
-            taken++;
-        }
-        JSONValue body = JSONValue.makeObject();
-        body.set("files", files);
-        if (index < self.order.length) { body.set("nextPageToken", JSONValue.makeString(f"{index}")); }
-        if (self.slowOn == "list" && self.slowMilliseconds > 0) { self.delayMs = self.slowMilliseconds; }
-        return HTTPResponse.json(body.stringify());
-    }
+	private HTTPResponse list(HTTPRequest request) {
+		Map<string, string> query = request.queryParams();
+		int start = query.getOrDefault("pageToken", "0").toInt();
+		JSONValue files = JSONValue.makeArray();
+		int index = start;
+		int taken = 0;
+		string wantedParent = "";  // the one search the client makes: "'PARENT' in parents and name = 'NAME' and trashed = false"
+		string wantedName = "";
+		string search = query.getOrDefault("q", "");
+		int named = search.indexOf("' in parents and name = '");
+		if (search.startsWith("'") && named > 0 && search.endsWith("' and trashed = false")) {
+			wantedParent = search.substring(1, named - 1);
+			wantedName = search.substring(named + 25, search.length - named - 25 - 21).replace("\\'", "'").replace("\\\\", "\\");
+		}
+		while (index < self.order.length && taken < self.pageSize) {
+			FakeEntry entry = self.entries.get(self.order.get(index));
+			index++;
+			if (entry.gone || entry.file.trashed) { continue; }
+			if (!wantedName.isEmpty() && !(entry.file.name == wantedName && entry.file.parent == wantedParent)) { continue; }
+			files.push(self.describe(entry));
+			taken++;
+		}
+		JSONValue body = JSONValue.makeObject();
+		body.set("files", files);
+		if (index < self.order.length) { body.set("nextPageToken", JSONValue.makeString(f"{index}")); }
+		if (self.slowOn == "list" && self.slowMilliseconds > 0) { self.delayMs = self.slowMilliseconds; }
+		return HTTPResponse.json(body.stringify());
+	}
 
-    private HTTPResponse changes(HTTPRequest request) {
-        int start = request.queryParams().getOrDefault("pageToken", "0").toInt();
-        if (start < 1 || start > self.position) { return self.refuse(410, "invalid", "The page token has expired"); }
-        JSONValue changes = JSONValue.makeArray();
-        int index = 0;
-        while (index < self.feed.length && self.positions.get(index) < start) { index++; }
-        int taken = 0;
-        int limit = self.changePageSize > 0 ? self.changePageSize : self.pageSize;
-        while (index < self.feed.length && taken < limit) {
-            FakeEntry entry = self.entries.get(self.feed.get(index));
-            JSONValue change = JSONValue.makeObject();
-            change.set("fileId", JSONValue.makeString(entry.file.id));
-            change.set("removed", JSONValue.makeBool(entry.gone));
-            if (!entry.gone) { change.set("file", entry.file.id == self.garbled ? JSONValue.makeObject() : self.describe(entry)); }
-            changes.push(change);
-            index++;
-            taken++;
-        }
-        JSONValue body = JSONValue.makeObject();
-        body.set("changes", changes);
-        if (index < self.feed.length) { body.set("nextPageToken", JSONValue.makeString(f"{self.positions.get(index)}")); }
-        else { body.set("newStartPageToken", JSONValue.makeString(f"{self.position}")); }
-        return HTTPResponse.json(body.stringify());
-    }
+	private HTTPResponse changes(HTTPRequest request) {
+		int start = request.queryParams().getOrDefault("pageToken", "0").toInt();
+		if (start < 1 || start > self.position) { return self.refuse(410, "invalid", "The page token has expired"); }
+		JSONValue changes = JSONValue.makeArray();
+		int index = 0;
+		while (index < self.feed.length && self.positions.get(index) < start) { index++; }
+		int taken = 0;
+		int limit = self.changePageSize > 0 ? self.changePageSize : self.pageSize;
+		while (index < self.feed.length && taken < limit) {
+			FakeEntry entry = self.entries.get(self.feed.get(index));
+			JSONValue change = JSONValue.makeObject();
+			change.set("fileId", JSONValue.makeString(entry.file.id));
+			change.set("removed", JSONValue.makeBool(entry.gone));
+			if (!entry.gone) { change.set("file", entry.file.id == self.garbled ? JSONValue.makeObject() : self.describe(entry)); }
+			changes.push(change);
+			index++;
+			taken++;
+		}
+		JSONValue body = JSONValue.makeObject();
+		body.set("changes", changes);
+		if (index < self.feed.length) { body.set("nextPageToken", JSONValue.makeString(f"{self.positions.get(index)}")); }
+		else { body.set("newStartPageToken", JSONValue.makeString(f"{self.position}")); }
+		return HTTPResponse.json(body.stringify());
+	}
 
-    private HTTPResponse? maybeRefuse(string kind, string name, string id) {
-        if (self.refuseOn != kind || self.refuseCount == 0) { return null; }
-        if (!self.refuseTarget.isEmpty() && self.refuseTarget != name && self.refuseTarget != id) { return null; }
-        if (self.refuseCount > 0) { self.refuseCount--; }
-        return self.refuse(self.refuseStatus, self.refuseReason, self.refuseMessage);
-    }
+	private HTTPResponse? maybeRefuse(string kind, string name, string id) {
+		if (self.refuseOn != kind || self.refuseCount == 0) { return null; }
+		if (!self.refuseTarget.isEmpty() && self.refuseTarget != name && self.refuseTarget != id) { return null; }
+		if (self.refuseCount > 0) { self.refuseCount--; }
+		return self.refuse(self.refuseStatus, self.refuseReason, self.refuseMessage);
+	}
 
-    private HTTPResponse content(HTTPRequest request, FakeEntry entry) {
-        HTTPResponse? refused = self.maybeRefuse("download", entry.file.name, entry.file.id);
-        if (refused != null) { return refused; }
-        if (self.stallOn == "download" && (self.stallTarget.isEmpty() || self.stallTarget == entry.file.name || self.stallTarget == entry.file.id)) {
-            self.stallOn = "";
-            self.stallTarget = "";
-            self.delayMs = self.stallSeconds * 1000;
-        } else if (self.slowOn == "download" && self.slowMilliseconds > 0) {
-            self.delayMs = self.slowMilliseconds;
-        }
-        long long size = (long long)entry.content.length;
-        long long first = 0LL;
-        long long last = size - 1LL;
-        string range = request.header("range");
-        bool partial = range.startsWith("bytes=");
-        if (partial) {
-            Vector<string> ends = Strings.split(range.substring(6, range.length - 6), "-");
-            first = ends.get(0).toLong();
-            if (ends.length > 1 && !ends.get(1).isEmpty() && ends.get(1).toLong() < last) { last = ends.get(1).toLong(); }
-        }
-        if (first >= size && size > 0LL) { return self.refuse(416, "requestedRangeNotSatisfiable", "Requested range not satisfiable"); }
-        if (self.shortBytes >= 0 && (long long)self.shortBytes < last - first + 1LL) {
-            last = first + (long long)self.shortBytes - 1LL;
-            self.shortBytes = -1;
-        }
-        HTTPResponse response = HTTPResponse.bytes(partial ? 206 : 200, "application/octet-stream", size == 0LL ? Bytes() : entry.content.slice((int)first, (int)last + 1));
-        if (partial) { response.addHeader(f"Content-Range: bytes {first}-{last}/{size}"); }
-        return response;
-    }
+	private HTTPResponse content(HTTPRequest request, FakeEntry entry) {
+		HTTPResponse? refused = self.maybeRefuse("download", entry.file.name, entry.file.id);
+		if (refused != null) { return refused; }
+		if (self.stallOn == "download" && (self.stallTarget.isEmpty() || self.stallTarget == entry.file.name || self.stallTarget == entry.file.id)) {
+			self.stallOn = "";
+			self.stallTarget = "";
+			self.delayMs = self.stallSeconds * 1000;
+		} else if (self.slowOn == "download" && self.slowMilliseconds > 0) {
+			self.delayMs = self.slowMilliseconds;
+		}
+		long long size = (long long)entry.content.length;
+		long long first = 0LL;
+		long long last = size - 1LL;
+		string range = request.header("range");
+		bool partial = range.startsWith("bytes=");
+		if (partial) {
+			Vector<string> ends = Strings.split(range.substring(6, range.length - 6), "-");
+			first = ends.get(0).toLong();
+			if (ends.length > 1 && !ends.get(1).isEmpty() && ends.get(1).toLong() < last) { last = ends.get(1).toLong(); }
+		}
+		if (first >= size && size > 0LL) { return self.refuse(416, "requestedRangeNotSatisfiable", "Requested range not satisfiable"); }
+		if (self.shortBytes >= 0 && (long long)self.shortBytes < last - first + 1LL) {
+			last = first + (long long)self.shortBytes - 1LL;
+			self.shortBytes = -1;
+		}
+		HTTPResponse response = HTTPResponse.bytes(partial ? 206 : 200, "application/octet-stream", size == 0LL ? Bytes() : entry.content.slice((int)first, (int)last + 1));
+		if (partial) { response.addHeader(f"Content-Range: bytes {first}-{last}/{size}"); }
+		return response;
+	}
 
-    private HTTPResponse file(HTTPRequest request, string id) {
-        FakeEntry? found = self.entry(id);
-        if (found == null) { return self.missing(); }
-        if (request.isGet()) {
-            if (request.queryParams().getOrDefault("alt", "") == "media") { return self.content(request, found); }
-            return HTTPResponse.json(self.describe(found).stringify());
-        }
-        if (request.method != "PATCH") { return self.refuse(405, "methodNotAllowed", "Method not allowed"); }
-        Map<string, string> query = request.queryParams();
-        string moved = query.getOrDefault("addParents", "");
-        if (!moved.isEmpty()) {
-            if (self.entry(moved) == null) { return self.missing(); }
-            found.file.parent = moved;
-        }
-        self.apply(found, JSONValue.parse(request.body));
-        self.changed(found);
-        if (self.slowOn == "update" && self.slowMilliseconds > 0) { self.delayMs = self.slowMilliseconds; }
-        return HTTPResponse.json(self.describe(found).stringify());
-    }
+	private HTTPResponse file(HTTPRequest request, string id) {
+		FakeEntry? found = self.entry(id);
+		if (found == null) { return self.missing(); }
+		if (request.isGet()) {
+			if (request.queryParams().getOrDefault("alt", "") == "media") { return self.content(request, found); }
+			return HTTPResponse.json(self.describe(found).stringify());
+		}
+		if (request.method != "PATCH") { return self.refuse(405, "methodNotAllowed", "Method not allowed"); }
+		Map<string, string> query = request.queryParams();
+		string moved = query.getOrDefault("addParents", "");
+		if (!moved.isEmpty()) {
+			if (self.entry(moved) == null) { return self.missing(); }
+			found.file.parent = moved;
+		}
+		self.apply(found, JSONValue.parse(request.body));
+		self.changed(found);
+		if (self.slowOn == "update" && self.slowMilliseconds > 0) { self.delayMs = self.slowMilliseconds; }
+		return HTTPResponse.json(self.describe(found).stringify());
+	}
 
-    private HTTPResponse make(HTTPRequest request) {
-        JSONValue metadata = JSONValue.parse(request.body);
-        string parent = metadata.get("parents").at(0).asString();
-        if (parent.isEmpty()) { parent = "root"; }
-        if (self.entry(parent) == null) { return self.missing(); }
-        FakeEntry entry = self.create(parent, metadata.get("name").asString(), metadata.get("mimeType").asString());
-        self.apply(entry, metadata);
-        if (!entry.file.isFolder()) { self.fill(entry, Bytes()); }
-        self.changed(entry);
-        return HTTPResponse.json(self.describe(entry).stringify());
-    }
+	private HTTPResponse make(HTTPRequest request) {
+		JSONValue metadata = JSONValue.parse(request.body);
+		string parent = metadata.get("parents").at(0).asString();
+		if (parent.isEmpty()) { parent = "root"; }
+		if (self.entry(parent) == null) { return self.missing(); }
+		FakeEntry entry = self.create(parent, metadata.get("name").asString(), metadata.get("mimeType").asString());
+		self.apply(entry, metadata);
+		if (!entry.file.isFolder()) { self.fill(entry, Bytes()); }
+		self.changed(entry);
+		return HTTPResponse.json(self.describe(entry).stringify());
+	}
 
-    private HTTPResponse openUpload(HTTPRequest request, string id) {
-        FakeEntry? existing = id.isEmpty() ? null : self.entry(id);
-        if (!id.isEmpty() && existing == null) { return self.missing(); }
-        JSONValue metadata = JSONValue.parse(request.body);
-        string name = metadata.get("name").isString() ? metadata.get("name").asString() : existing == null ? "" : existing.file.name;
-        HTTPResponse? refused = self.maybeRefuse("upload", name, id);
-        if (refused != null) { return refused; }
-        FakeUpload upload = FakeUpload();
-        upload.id = id;
-        upload.metadata = metadata;
-        string session = f"s{self.nextId}";
-        self.nextId++;
-        self.uploads.put(session, upload);
-        return HTTPResponse.json("{}").addHeader(f"Location: http://{request.header("host")}/upload/session/{session}");  // under the name the client reached it by
-    }
+	private HTTPResponse openUpload(HTTPRequest request, string id) {
+		FakeEntry? existing = id.isEmpty() ? null : self.entry(id);
+		if (!id.isEmpty() && existing == null) { return self.missing(); }
+		JSONValue metadata = JSONValue.parse(request.body);
+		string name = metadata.get("name").isString() ? metadata.get("name").asString() : existing == null ? "" : existing.file.name;
+		HTTPResponse? refused = self.maybeRefuse("upload", name, id);
+		if (refused != null) { return refused; }
+		FakeUpload upload = FakeUpload();
+		upload.id = id;
+		upload.metadata = metadata;
+		string session = f"s{self.nextId}";
+		self.nextId++;
+		self.uploads.put(session, upload);
+		return HTTPResponse.json("{}").addHeader(f"Location: http://{request.header("host")}/upload/session/{session}");  // under the name the client reached it by
+	}
 
-    // One sending to an upload session, as the Drive takes them: all of the file at once, or from the byte it
-    // has reached ("Content-Range: bytes 42-99/100"), or a question about how far it got ("bytes */100").
-    private HTTPResponse finishUpload(HTTPRequest request, string session) {
-        if (!self.uploads.has(session)) { return self.missing(); }
-        FakeUpload upload = self.uploads.get(session);
-        string range = request.header("content-range");
-        if (range.startsWith("bytes */")) {
-            FakeEntry? became = upload.landed.isEmpty() ? null : self.entry(upload.landed);
-            if (became != null) { return HTTPResponse.json(self.describe(became).stringify()); }
-            return self.partial(upload);
-        }
-        if (!upload.landed.isEmpty()) { return self.refuse(400, "badRequest", "This upload has already been completed"); }
-        long long start = 0LL;
-        long long total = (long long)request.bodyBytes.length;
-        if (range.startsWith("bytes ")) {
-            int dash = range.indexOf("-");
-            int slash = range.indexOf("/");
-            start = range.substring(6, dash - 6).toLong();
-            total = range.substring(slash + 1, range.length - slash - 1).toLong();
-        } else {
-            upload.received = Bytes();  // a sending without a range is the whole file, from the start
-        }
-        self.log.push(f"sent {session} from {start}: {request.bodyBytes.length} bytes");
-        if (start != (long long)upload.received.length) { return self.refuse(400, "badRequest", f"Expected bytes from {upload.received.length}, was sent bytes from {start}"); }
-        if (self.cutBytes >= 0 && self.cutBytes < request.bodyBytes.length) {
-            upload.received.appendBytes(request.bodyBytes.slice(0, self.cutBytes));
-            self.cutBytes = -1;
-            if (self.cutThenFails) {
-                self.failures = 1000000;
-                self.failureStatus = 503;
-            }
-            return self.refuse(503, "backendError", "The fake cut this sending off");
-        }
-        upload.received.appendBytes(request.bodyBytes);
-        if ((long long)upload.received.length < total) { return self.partial(upload); }
-        FakeEntry? replaced = upload.id.isEmpty() ? null : self.entry(upload.id);
-        long long freed = replaced == null ? 0LL : (long long)replaced.content.length;
-        if (self.quota >= 0LL && self.used() - freed + (long long)upload.received.length > self.quota) {
-            self.uploads.remove(session);
-            return self.refuse(403, "storageQuotaExceeded", "The user's Drive storage quota has been exceeded.");
-        }
-        FakeEntry? target = null;
-        if (upload.id.isEmpty()) {
-            string parent = upload.metadata.get("parents").at(0).asString();
-            if (self.entry(parent) == null) { return self.missing(); }
-            target = self.create(parent, upload.metadata.get("name").asString(), "application/octet-stream");
-        } else {
-            target = self.entry(upload.id);
-        }
-        if (target == null) { return self.missing(); }
-        self.apply(target, upload.metadata);
-        self.fill(target, upload.received);
-        self.changed(target);
-        upload.landed = target.file.id;  // the session still answers how far it got: all the way
-        upload.received = Bytes();
-        if (self.stallOn == "upload") {
-            self.stallOn = "";
-            self.delayMs = self.stallSeconds * 1000;
-        } else if (self.slowOn == "upload" && self.slowMilliseconds > 0) {
-            self.delayMs = self.slowMilliseconds;
-        }
-        if (self.lost > 0) {
-            self.lost--;
-            return self.refuse(self.lostStatus, self.lostStatus >= 500 ? "backendError" : "badRequest", "The fake did the upload and lost its answer");
-        }
-        return HTTPResponse.json(self.describe(target).stringify());
-    }
+	// One sending to an upload session, as the Drive takes them: all of the file at once, or from the byte it
+	// has reached ("Content-Range: bytes 42-99/100"), or a question about how far it got ("bytes */100").
+	private HTTPResponse finishUpload(HTTPRequest request, string session) {
+		if (!self.uploads.has(session)) { return self.missing(); }
+		FakeUpload upload = self.uploads.get(session);
+		string range = request.header("content-range");
+		if (range.startsWith("bytes */")) {
+			FakeEntry? became = upload.landed.isEmpty() ? null : self.entry(upload.landed);
+			if (became != null) { return HTTPResponse.json(self.describe(became).stringify()); }
+			return self.partial(upload);
+		}
+		if (!upload.landed.isEmpty()) { return self.refuse(400, "badRequest", "This upload has already been completed"); }
+		long long start = 0LL;
+		long long total = (long long)request.bodyBytes.length;
+		if (range.startsWith("bytes ")) {
+			int dash = range.indexOf("-");
+			int slash = range.indexOf("/");
+			start = range.substring(6, dash - 6).toLong();
+			total = range.substring(slash + 1, range.length - slash - 1).toLong();
+		} else {
+			upload.received = Bytes();  // a sending without a range is the whole file, from the start
+		}
+		self.log.push(f"sent {session} from {start}: {request.bodyBytes.length} bytes");
+		if (start != (long long)upload.received.length) { return self.refuse(400, "badRequest", f"Expected bytes from {upload.received.length}, was sent bytes from {start}"); }
+		if (self.cutBytes >= 0 && self.cutBytes < request.bodyBytes.length) {
+			upload.received.appendBytes(request.bodyBytes.slice(0, self.cutBytes));
+			self.cutBytes = -1;
+			if (self.cutThenFails) {
+				self.failures = 1000000;
+				self.failureStatus = 503;
+			}
+			return self.refuse(503, "backendError", "The fake cut this sending off");
+		}
+		upload.received.appendBytes(request.bodyBytes);
+		if ((long long)upload.received.length < total) { return self.partial(upload); }
+		FakeEntry? replaced = upload.id.isEmpty() ? null : self.entry(upload.id);
+		long long freed = replaced == null ? 0LL : (long long)replaced.content.length;
+		if (self.quota >= 0LL && self.used() - freed + (long long)upload.received.length > self.quota) {
+			self.uploads.remove(session);
+			return self.refuse(403, "storageQuotaExceeded", "The user's Drive storage quota has been exceeded.");
+		}
+		FakeEntry? target = null;
+		if (upload.id.isEmpty()) {
+			string parent = upload.metadata.get("parents").at(0).asString();
+			if (self.entry(parent) == null) { return self.missing(); }
+			target = self.create(parent, upload.metadata.get("name").asString(), "application/octet-stream");
+		} else {
+			target = self.entry(upload.id);
+		}
+		if (target == null) { return self.missing(); }
+		self.apply(target, upload.metadata);
+		self.fill(target, upload.received);
+		self.changed(target);
+		upload.landed = target.file.id;  // the session still answers how far it got: all the way
+		upload.received = Bytes();
+		if (self.stallOn == "upload") {
+			self.stallOn = "";
+			self.delayMs = self.stallSeconds * 1000;
+		} else if (self.slowOn == "upload" && self.slowMilliseconds > 0) {
+			self.delayMs = self.slowMilliseconds;
+		}
+		if (self.lost > 0) {
+			self.lost--;
+			return self.refuse(self.lostStatus, self.lostStatus >= 500 ? "backendError" : "badRequest", "The fake did the upload and lost its answer");
+		}
+		return HTTPResponse.json(self.describe(target).stringify());
+	}
 
-    private HTTPResponse partial(FakeUpload upload) {  // 308: go on from here
-        HTTPResponse response = HTTPResponse(308, "application/json", "");
-        if (upload.received.length > 0) { response.addHeader(f"Range: bytes=0-{upload.received.length - 1}"); }
-        return response;
-    }
+	private HTTPResponse partial(FakeUpload upload) {  // 308: go on from here
+		HTTPResponse response = HTTPResponse(308, "application/json", "");
+		if (upload.received.length > 0) { response.addHeader(f"Range: bytes=0-{upload.received.length - 1}"); }
+		return response;
+	}
 
-    private long long used() {  // what the account holds, the trash included
-        long long total = 0LL;
-        for id in self.order {
-            FakeEntry entry = self.entries.get(id);
-            if (!entry.gone) { total += (long long)entry.content.length; }
-        }
-        return total;
-    }
+	private long long used() {  // what the account holds, the trash included
+		long long total = 0LL;
+		for id in self.order {
+			FakeEntry entry = self.entries.get(id);
+			if (!entry.gone) { total += (long long)entry.content.length; }
+		}
+		return total;
+	}
 
-    // What a test asks of the fake itself; a real Drive has none of this.
-    private HTTPResponse control(HTTPRequest request, string action) {
-        Map<string, string> query = request.queryParams();
-        if (action == "fail") {
-            self.failures = query.getOrDefault("count", "1").toInt();
-            self.failureStatus = query.getOrDefault("status", "503").toInt();
-            self.retryAfter = query.getOrDefault("retry-after", "0").toInt();
-        } else if (action == "raw") {
-            self.rawCount = query.getOrDefault("count", "1").toInt();
-            self.rawStatus = query.getOrDefault("status", "502").toInt();
-            self.rawTarget = query.getOrDefault("target", "");
-            self.rawContentType = query.getOrDefault("type", "text/html");
-            self.rawBody = request.body;
-        } else if (action == "expire") {
-            self.tokens.clear();
-        } else if (action == "revoke") {  // the sign-in is withdrawn; `accept` names the one taken from now on, if any
-            self.refresh = query.getOrDefault("accept", "");
-            self.tokens.clear();
-        } else if (action == "quota") {
-            self.quota = query.getOrDefault("bytes", "-1").toLong();
-        } else if (action == "refuse") {
-            self.refuseOn = query.getOrDefault("on", "");
-            self.refuseTarget = query.getOrDefault("target", "");
-            self.refuseStatus = query.getOrDefault("status", "400").toInt();
-            self.refuseReason = query.getOrDefault("reason", self.refuseStatus == 403 ? "forbidden" : "badRequest");
-            self.refuseMessage = query.getOrDefault("message", "The fake refused this request");
-            self.refuseCount = query.getOrDefault("count", "-1").toInt();
-        } else if (action == "short") {
-            self.shortBytes = query.getOrDefault("bytes", "0").toInt();
-        } else if (action == "stall") {
-            self.stallOn = query.getOrDefault("on", "upload");
-            self.stallTarget = query.getOrDefault("target", "");
-            self.stallSeconds = query.getOrDefault("seconds", "5").toInt();
-        } else if (action == "slow") {
-            self.slowMilliseconds = query.getOrDefault("milliseconds", "0").toInt();
-            self.slowOn = query.getOrDefault("on", "upload");
-        } else if (action == "cut") {
-            self.cutBytes = query.getOrDefault("bytes", "0").toInt();
-            self.cutThenFails = query.getOrDefault("then", "") == "fail";  // and nothing is answered after it, until `fail?count=0`
-        } else if (action == "lose") {
-            self.lost = query.getOrDefault("count", "1").toInt();
-            self.lostStatus = query.getOrDefault("status", "400").toInt();
-        } else if (action == "forget") {  // every upload session is gone, as after the week the Drive keeps one
-            self.uploads.clear();
-        } else if (action == "page") {
-            if (query.has("size")) {
-                self.pageSize = query.get("size").toInt();
-                self.changePageSize = 0;
-            }
-            if (query.has("changes")) { self.changePageSize = query.get("changes").toInt(); }
-        } else if (action == "log") {
-            string lines = Strings.join(self.log, "\n");
-            if (query.has("clear")) { self.log.clear(); }
-            return HTTPResponse.text(lines + "\n");
-        } else if (action == "put") {  // another machine writes a file
-            string parent = query.getOrDefault("parent", "root");
-            if (self.entry(parent) == null) { return self.missing(); }
-            FakeEntry? target = query.has("id") ? self.entry(query.get("id")) : null;
-            if (target == null) { target = self.create(parent, query.getOrDefault("name", "unnamed"), query.getOrDefault("type", "application/octet-stream")); }
-            if (!target.file.isFolder()) { self.fill(target, request.bodyBytes); }
-            target.file.modified = self.clock;
-            self.changed(target);
-            return HTTPResponse.json(self.describe(target).stringify());
-        } else if (action == "thumbnail") {  // attach or replace a Drive preview thumbnail for an entry
-            FakeEntry? target = self.entry(query.getOrDefault("id", ""));
-            if (target == null) { return self.missing(); }
-            target.thumbnail = request.bodyBytes;
-            target.file.thumbnailLink = request.bodyBytes.length == 0 ? "" : f"http://{request.header("host")}/thumbnails/{target.file.id}?v={target.file.version + 1LL}";
-            self.changed(target);
-            return HTTPResponse.json(self.describe(target).stringify());
-        } else if (action == "move") {  // another machine renames or moves an entry
-            FakeEntry? target = self.entry(query.getOrDefault("id", ""));
-            if (target == null) { return self.missing(); }
-            if (query.has("name")) { target.file.name = query.get("name"); }
-            if (query.has("parent")) {
-                string nextParent = query.get("parent");
-                if (self.entry(nextParent) == null) { return self.missing(); }
-                target.file.parent = nextParent;
-            }
-            self.changed(target);
-            return HTTPResponse.json(self.describe(target).stringify());
-        } else if (action == "trash") {  // another machine trashes an entry
-            FakeEntry? target = self.entry(query.getOrDefault("id", ""));
-            if (target == null) { return self.missing(); }
-            target.file.trashed = true;
-            self.changed(target);
-            return HTTPResponse.json(self.describe(target).stringify());
-        } else if (action == "delete") {  // gone for good, as after the trash is emptied
-            FakeEntry? target = self.entry(query.getOrDefault("id", ""));
-            if (target == null) { return self.missing(); }
-            target.gone = true;
-            self.changed(target);
-        } else if (action == "garble") {  // the feed reports this entry changed, with a file nobody can read
-            FakeEntry? target = self.entry(query.getOrDefault("id", ""));
-            if (target == null) { return self.missing(); }
-            self.garbled = target.file.id;
-            self.changed(target);
-        } else if (action == "dump") {
-            JSONValue all = JSONValue.makeArray();
-            for id in self.order {
-                FakeEntry entry = self.entries.get(id);
-                if (!entry.gone) { all.push(self.describe(entry)); }
-            }
-            return HTTPResponse.json(all.stringify());
-        } else {
-            return self.missing();
-        }
-        return HTTPResponse.text("ok\n");
-    }
+	// What a test asks of the fake itself; a real Drive has none of this.
+	private HTTPResponse control(HTTPRequest request, string action) {
+		Map<string, string> query = request.queryParams();
+		if (action == "fail") {
+			self.failures = query.getOrDefault("count", "1").toInt();
+			self.failureStatus = query.getOrDefault("status", "503").toInt();
+			self.retryAfter = query.getOrDefault("retry-after", "0").toInt();
+		} else if (action == "raw") {
+			self.rawCount = query.getOrDefault("count", "1").toInt();
+			self.rawStatus = query.getOrDefault("status", "502").toInt();
+			self.rawTarget = query.getOrDefault("target", "");
+			self.rawContentType = query.getOrDefault("type", "text/html");
+			self.rawBody = request.body;
+		} else if (action == "expire") {
+			self.tokens.clear();
+		} else if (action == "revoke") {  // the sign-in is withdrawn; `accept` names the one taken from now on, if any
+			self.refresh = query.getOrDefault("accept", "");
+			self.tokens.clear();
+		} else if (action == "quota") {
+			self.quota = query.getOrDefault("bytes", "-1").toLong();
+		} else if (action == "refuse") {
+			self.refuseOn = query.getOrDefault("on", "");
+			self.refuseTarget = query.getOrDefault("target", "");
+			self.refuseStatus = query.getOrDefault("status", "400").toInt();
+			self.refuseReason = query.getOrDefault("reason", self.refuseStatus == 403 ? "forbidden" : "badRequest");
+			self.refuseMessage = query.getOrDefault("message", "The fake refused this request");
+			self.refuseCount = query.getOrDefault("count", "-1").toInt();
+		} else if (action == "short") {
+			self.shortBytes = query.getOrDefault("bytes", "0").toInt();
+		} else if (action == "stall") {
+			self.stallOn = query.getOrDefault("on", "upload");
+			self.stallTarget = query.getOrDefault("target", "");
+			self.stallSeconds = query.getOrDefault("seconds", "5").toInt();
+		} else if (action == "slow") {
+			self.slowMilliseconds = query.getOrDefault("milliseconds", "0").toInt();
+			self.slowOn = query.getOrDefault("on", "upload");
+		} else if (action == "cut") {
+			self.cutBytes = query.getOrDefault("bytes", "0").toInt();
+			self.cutThenFails = query.getOrDefault("then", "") == "fail";  // and nothing is answered after it, until `fail?count=0`
+		} else if (action == "lose") {
+			self.lost = query.getOrDefault("count", "1").toInt();
+			self.lostStatus = query.getOrDefault("status", "400").toInt();
+		} else if (action == "forget") {  // every upload session is gone, as after the week the Drive keeps one
+			self.uploads.clear();
+		} else if (action == "page") {
+			if (query.has("size")) {
+				self.pageSize = query.get("size").toInt();
+				self.changePageSize = 0;
+			}
+			if (query.has("changes")) { self.changePageSize = query.get("changes").toInt(); }
+		} else if (action == "log") {
+			string lines = Strings.join(self.log, "\n");
+			if (query.has("clear")) { self.log.clear(); }
+			return HTTPResponse.text(lines + "\n");
+		} else if (action == "put") {  // another machine writes a file
+			string parent = query.getOrDefault("parent", "root");
+			if (self.entry(parent) == null) { return self.missing(); }
+			FakeEntry? target = query.has("id") ? self.entry(query.get("id")) : null;
+			if (target == null) { target = self.create(parent, query.getOrDefault("name", "unnamed"), query.getOrDefault("type", "application/octet-stream")); }
+			if (!target.file.isFolder()) { self.fill(target, request.bodyBytes); }
+			target.file.modified = self.clock;
+			self.changed(target);
+			return HTTPResponse.json(self.describe(target).stringify());
+		} else if (action == "thumbnail") {  // attach or replace a Drive preview thumbnail for an entry
+			FakeEntry? target = self.entry(query.getOrDefault("id", ""));
+			if (target == null) { return self.missing(); }
+			target.thumbnail = request.bodyBytes;
+			target.file.thumbnailLink = request.bodyBytes.length == 0 ? "" : f"http://{request.header("host")}/thumbnails/{target.file.id}?v={target.file.version + 1LL}";
+			self.changed(target);
+			return HTTPResponse.json(self.describe(target).stringify());
+		} else if (action == "move") {  // another machine renames or moves an entry
+			FakeEntry? target = self.entry(query.getOrDefault("id", ""));
+			if (target == null) { return self.missing(); }
+			if (query.has("name")) { target.file.name = query.get("name"); }
+			if (query.has("parent")) {
+				string nextParent = query.get("parent");
+				if (self.entry(nextParent) == null) { return self.missing(); }
+				target.file.parent = nextParent;
+			}
+			self.changed(target);
+			return HTTPResponse.json(self.describe(target).stringify());
+		} else if (action == "trash") {  // another machine trashes an entry
+			FakeEntry? target = self.entry(query.getOrDefault("id", ""));
+			if (target == null) { return self.missing(); }
+			target.file.trashed = true;
+			self.changed(target);
+			return HTTPResponse.json(self.describe(target).stringify());
+		} else if (action == "delete") {  // gone for good, as after the trash is emptied
+			FakeEntry? target = self.entry(query.getOrDefault("id", ""));
+			if (target == null) { return self.missing(); }
+			target.gone = true;
+			self.changed(target);
+		} else if (action == "garble") {  // the feed reports this entry changed, with a file nobody can read
+			FakeEntry? target = self.entry(query.getOrDefault("id", ""));
+			if (target == null) { return self.missing(); }
+			self.garbled = target.file.id;
+			self.changed(target);
+		} else if (action == "dump") {
+			JSONValue all = JSONValue.makeArray();
+			for id in self.order {
+				FakeEntry entry = self.entries.get(id);
+				if (!entry.gone) { all.push(self.describe(entry)); }
+			}
+			return HTTPResponse.json(all.stringify());
+		} else {
+			return self.missing();
+		}
+		return HTTPResponse.text("ok\n");
+	}
 
-    private HTTPResponse answer(HTTPRequest request) {
-        if (!request.valid) { return HTTPResponse.error(400, "bad request\n"); }
-        string path = request.path;
-        if (path.startsWith("/__control/")) { return self.control(request, path.substring(11, path.length - 11)); }
-        string range = request.header("range");
-        self.log.push(range.isEmpty() ? f"{request.method} {path}" : f"{request.method} {path} {range}");
-        if (self.rawCount > 0 && (self.rawTarget.isEmpty() || (self.rawTarget == "token" && path == "/token") || (self.rawTarget == "api" && path != "/token"))) {
-            self.rawCount--;
-            return HTTPResponse(self.rawStatus, self.rawContentType, self.rawBody);
-        }
-        if (path == "/token") { return self.token(request); }
-        if (self.failures > 0) {
-            self.failures--;
-            HTTPResponse refused = self.refuse(self.failureStatus, self.failureStatus == 403 ? "userRateLimitExceeded" : "backendError", "The fake was told to fail");
-            if (self.retryAfter > 0) { refused.addHeader(f"Retry-After: {self.retryAfter}"); }
-            return refused;
-        }
-        string bearer = request.header("authorization");
-        if (!bearer.startsWith("Bearer ") || !self.tokens.contains(bearer.substring(7, bearer.length - 7))) { return self.refuse(401, "authError", "Invalid Credentials"); }
-        string files = "/drive/v3/files";
-        string uploads = "/upload/drive/v3/files";
-        if (path == files) { return request.isGet() ? self.list(request) : self.make(request); }
-        if (path == f"{files}/root") { return HTTPResponse.json("{\"id\":\"root\"}"); }
-        if (path.startsWith(f"{files}/")) { return self.file(request, HTTPUrl.decode(path.substring(files.length + 1, path.length - files.length - 1))); }
-        if (path == "/drive/v3/changes/startPageToken") { return HTTPResponse.json(f"{{\"startPageToken\":\"{self.position}\"}}"); }
-        if (path == "/drive/v3/changes") { return self.changes(request); }
-        if (path.startsWith("/thumbnails/")) {
-            FakeEntry? found = self.entry(HTTPUrl.decode(path.substring(12, path.length - 12)));
-            if (found == null || found.thumbnail.length == 0) { return self.missing(); }
-            bool png = found.thumbnail.length >= 4 && found.thumbnail.get(0) == 0x89 && found.thumbnail.get(1) == 0x50;
-            return HTTPResponse.bytes(200, png ? "image/png" : "image/jpeg", found.thumbnail);
-        }
-        if (path == uploads) { return self.openUpload(request, ""); }
-        if (path.startsWith(f"{uploads}/")) { return self.openUpload(request, HTTPUrl.decode(path.substring(uploads.length + 1, path.length - uploads.length - 1))); }
-        if (path.startsWith("/upload/session/")) { return self.finishUpload(request, path.substring(16, path.length - 16)); }
-        return self.missing();
-    }
+	private HTTPResponse answer(HTTPRequest request) {
+		if (!request.valid) { return HTTPResponse.error(400, "bad request\n"); }
+		string path = request.path;
+		if (path.startsWith("/__control/")) { return self.control(request, path.substring(11, path.length - 11)); }
+		string range = request.header("range");
+		self.log.push(range.isEmpty() ? f"{request.method} {path}" : f"{request.method} {path} {range}");
+		if (self.rawCount > 0 && (self.rawTarget.isEmpty() || (self.rawTarget == "token" && path == "/token") || (self.rawTarget == "api" && path != "/token"))) {
+			self.rawCount--;
+			return HTTPResponse(self.rawStatus, self.rawContentType, self.rawBody);
+		}
+		if (path == "/token") { return self.token(request); }
+		if (self.failures > 0) {
+			self.failures--;
+			HTTPResponse refused = self.refuse(self.failureStatus, self.failureStatus == 403 ? "userRateLimitExceeded" : "backendError", "The fake was told to fail");
+			if (self.retryAfter > 0) { refused.addHeader(f"Retry-After: {self.retryAfter}"); }
+			return refused;
+		}
+		string bearer = request.header("authorization");
+		if (!bearer.startsWith("Bearer ") || !self.tokens.contains(bearer.substring(7, bearer.length - 7))) { return self.refuse(401, "authError", "Invalid Credentials"); }
+		string files = "/drive/v3/files";
+		string uploads = "/upload/drive/v3/files";
+		if (path == files) { return request.isGet() ? self.list(request) : self.make(request); }
+		if (path == f"{files}/root") { return HTTPResponse.json("{\"id\":\"root\"}"); }
+		if (path.startsWith(f"{files}/")) { return self.file(request, HTTPUrl.decode(path.substring(files.length + 1, path.length - files.length - 1))); }
+		if (path == "/drive/v3/changes/startPageToken") { return HTTPResponse.json(f"{{\"startPageToken\":\"{self.position}\"}}"); }
+		if (path == "/drive/v3/changes") { return self.changes(request); }
+		if (path.startsWith("/thumbnails/")) {
+			FakeEntry? found = self.entry(HTTPUrl.decode(path.substring(12, path.length - 12)));
+			if (found == null || found.thumbnail.length == 0) { return self.missing(); }
+			bool png = found.thumbnail.length >= 4 && found.thumbnail.get(0) == 0x89 && found.thumbnail.get(1) == 0x50;
+			return HTTPResponse.bytes(200, png ? "image/png" : "image/jpeg", found.thumbnail);
+		}
+		if (path == uploads) { return self.openUpload(request, ""); }
+		if (path.startsWith(f"{uploads}/")) { return self.openUpload(request, HTTPUrl.decode(path.substring(uploads.length + 1, path.length - uploads.length - 1))); }
+		if (path.startsWith("/upload/session/")) { return self.finishUpload(request, path.substring(16, path.length - 16)); }
+		return self.missing();
+	}
 
-    public void serve() {
-        if (!self.server.start()) { throw "The fake Drive cannot listen on its port"; }
-        Console.log("READY");
-        Console.flush();  // a test waits for this line
-        while (true) {
-            long long now = MonotonicClock.milliseconds();
-            long long waitMs = 1000LL;
-            if (self.pending.length > 0) {
-                Vector<FakePending> still = [];
-                for item in self.pending {
-                    if (now >= item.deliverAt) {
-                        self.server.respond(item.connection, item.response);
-                        self.server.closeConn(item.connection);
-                    } else {
-                        long long left = item.deliverAt - now;
-                        if (left < waitMs) { waitMs = left; }
-                        still.push(item);
-                    }
-                }
-                self.pending = still;
-            }
-            if (waitMs < 10LL) { waitMs = 10LL; }
-            int connection = SocketPrimitives.acceptConnection(self.server.handle(), MonotonicClock.deadlineAfter(waitMs));
-            if (connection < 0) { continue; }
-            self.delayMs = 0;
-            HTTPResponse response = HTTPResponse.error(500, "the fake Drive failed\n");
-            try { response = self.answer(self.server.readRequest(connection)); } catch (string error) { response = HTTPResponse.error(500, error + "\n"); }
-            if (self.delayMs > 0) {
-                self.pending.push(FakePending(connection, response, MonotonicClock.milliseconds() + (long long)self.delayMs));
-            } else {
-                self.server.respond(connection, response);
-                self.server.closeConn(connection);
-            }
-        }
-    }
+	public void serve() {
+		if (!self.server.start()) { throw "The fake Drive cannot listen on its port"; }
+		Console.log("READY");
+		Console.flush();  // a test waits for this line
+		while (true) {
+			long long now = MonotonicClock.milliseconds();
+			long long waitMs = 1000LL;
+			if (self.pending.length > 0) {
+				Vector<FakePending> still = [];
+				for item in self.pending {
+					if (now >= item.deliverAt) {
+						self.server.respond(item.connection, item.response);
+						self.server.closeConn(item.connection);
+					} else {
+						long long left = item.deliverAt - now;
+						if (left < waitMs) { waitMs = left; }
+						still.push(item);
+					}
+				}
+				self.pending = still;
+			}
+			if (waitMs < 10LL) { waitMs = 10LL; }
+			int connection = SocketPrimitives.acceptConnection(self.server.handle(), MonotonicClock.deadlineAfter(waitMs));
+			if (connection < 0) { continue; }
+			self.delayMs = 0;
+			HTTPResponse response = HTTPResponse.error(500, "the fake Drive failed\n");
+			try { response = self.answer(self.server.readRequest(connection)); } catch (string error) { response = HTTPResponse.error(500, error + "\n"); }
+			if (self.delayMs > 0) {
+				self.pending.push(FakePending(connection, response, MonotonicClock.milliseconds() + (long long)self.delayMs));
+			} else {
+				self.server.respond(connection, response);
+				self.server.closeConn(connection);
+			}
+		}
+	}
 }
 
 int main(Vector<string> given) {
-    try {
-        CLIArgs args = CLIArgs.from(given);
-        FakeDrive(args.require(0, "usage: btrdrive-fake PORT [--reachable]").toInt(), args.length > 1 && args.get(1) == "--reachable").serve();
-    } catch (string error) {
-        Console.error(f"btrdrive-fake: {error}");
-        return 1;
-    }
-    return 0;
+	try {
+		CLIArgs args = CLIArgs.from(given);
+		FakeDrive(args.require(0, "usage: btrdrive-fake PORT [--reachable]").toInt(), args.length > 1 && args.get(1) == "--reachable").serve();
+	} catch (string error) {
+		Console.error(f"btrdrive-fake: {error}");
+		return 1;
+	}
+	return 0;
 }

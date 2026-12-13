@@ -4,7 +4,6 @@ import Library.System.Terminal.Console;
 
 import ../remote/DriveApi.btrc;
 import ../remote/DriveFile.btrc;
-
 import ../store/Store.btrc;
 import ../store/StoreFile.btrc;
 import ../store/Volumes.btrc;
@@ -14,527 +13,527 @@ import ./Uploader.btrc;
 
 // Keeps the store's tree the shape of the Drive: all of it once, then what the change feed reports.
 class Mirror {
-    private DriveApi api;
-    private Store store;
-    public Uploader? uploader = null;  // told when a change from the Drive meets a change made here
-    public int deleteLimit = 50;  // 0: no brake
-    public int deletePercent = 10;
-    public int deleteWindowSeconds = 86400;  // rolling 24-hour window so staggered deletions cannot wipe Drive
-    public bool allowDeletions = false;  // a person said the waiting deletions may go
-    public bool braked = false;
-    public int catchupPages = 200;  // consecutive feed pages before switching to a fresh full listing; 0 disables switching
-    public int feedPages = 0;  // change feed pages read since the store was last current
-    private bool farBehindLogged = false;
-    private Vector<string> pendingGone = [];  // deletions discovered by a catch-up listing, waiting for a yes
-    private string pendingPosition = "";  // feed position that accompanies `pendingGone`
-    private Vector<DeletionLedgerEntry> recentDeletions = [];  // persisted rolling 24h remote deletion ledger
-    private Map<string, bool> keptIds = {};  // Drive ids explicitly kept by per-item keep-item while feed catches up
-    private bool listing = false;  // currently reading the whole Drive a page at a time
-    private bool listReconcile = false;  // true when the listing is a far-behind catch-up (deletions go through the brake)
-    private string listRoot = "";
-    private string listStart = "";
-    private string listToken = "";
-    public int listPages = 0;  // pages read so far in the current whole-Drive listing
-    private Map<string, Vector<DriveFile>> listChildren = {};
+	private DriveApi api;
+	private Store store;
+	public Uploader? uploader = null;  // told when a change from the Drive meets a change made here
+	public int deleteLimit = 50;  // 0: no brake
+	public int deletePercent = 10;
+	public int deleteWindowSeconds = 86400;  // rolling 24-hour window so staggered deletions cannot wipe Drive
+	public bool allowDeletions = false;  // a person said the waiting deletions may go
+	public bool braked = false;
+	public int catchupPages = 200;  // consecutive feed pages before switching to a fresh full listing; 0 disables switching
+	public int feedPages = 0;  // change feed pages read since the store was last current
+	private bool farBehindLogged = false;
+	private Vector<string> pendingGone = [];  // deletions discovered by a catch-up listing, waiting for a yes
+	private string pendingPosition = "";  // feed position that accompanies `pendingGone`
+	private Vector<DeletionLedgerEntry> recentDeletions = [];  // persisted rolling 24h remote deletion ledger
+	private Map<string, bool> keptIds = {};  // Drive ids explicitly kept by per-item keep-item while feed catches up
+	private bool listing = false;  // currently reading the whole Drive a page at a time
+	private bool listReconcile = false;  // true when the listing is a far-behind catch-up (deletions go through the brake)
+	private string listRoot = "";
+	private string listStart = "";
+	private string listToken = "";
+	public int listPages = 0;  // pages read so far in the current whole-Drive listing
+	private Map<string, Vector<DriveFile>> listChildren = {};
 
-    public Mirror(DriveApi api, Store store) {
-        self.api = api;
-        self.store = store;
-        self.recentDeletions = store.loadRemoteDeletions();
-    }
+	public Mirror(DriveApi api, Store store) {
+		self.api = api;
+		self.store = store;
+		self.recentDeletions = store.loadRemoteDeletions();
+	}
 
-    private void pruneRecentDeletions() {
-        if (self.recentDeletions.length == 0) { return; }
-        long long now = StorePaths.nowSeconds();
-        long long cutoff = self.deleteWindowSeconds > 0 ? now - (long long)self.deleteWindowSeconds : now + 1LL;
-        Vector<DeletionLedgerEntry> kept = [];
-        for entry in self.recentDeletions {
-            if (entry.timestamp >= cutoff && entry.timestamp <= now + 60LL && entry.count > 0) { kept.push(entry); }
-        }
-        if (kept.length != self.recentDeletions.length) {
-            self.recentDeletions = kept;
-            self.store.saveRemoteDeletions(self.recentDeletions);
-        }
-    }
+	private void pruneRecentDeletions() {
+		if (self.recentDeletions.length == 0) { return; }
+		long long now = StorePaths.nowSeconds();
+		long long cutoff = self.deleteWindowSeconds > 0 ? now - (long long)self.deleteWindowSeconds : now + 1LL;
+		Vector<DeletionLedgerEntry> kept = [];
+		for entry in self.recentDeletions {
+			if (entry.timestamp >= cutoff && entry.timestamp <= now + 60LL && entry.count > 0) { kept.push(entry); }
+		}
+		if (kept.length != self.recentDeletions.length) {
+			self.recentDeletions = kept;
+			self.store.saveRemoteDeletions(self.recentDeletions);
+		}
+	}
 
-    public int recentDeletionCount() {
-        self.pruneRecentDeletions();
-        int total = 0;
-        for entry in self.recentDeletions { total += entry.count; }
-        return total;
-    }
+	public int recentDeletionCount() {
+		self.pruneRecentDeletions();
+		int total = 0;
+		for entry in self.recentDeletions { total += entry.count; }
+		return total;
+	}
 
-    private void recordRemoteDeletions(int count) {
-        if (count <= 0 || self.deleteLimit <= 0 || self.deleteWindowSeconds <= 0 || self.allowDeletions) { return; }
-        self.recentDeletions.push(DeletionLedgerEntry(StorePaths.nowSeconds(), count));
-        self.store.saveRemoteDeletions(self.recentDeletions);
-    }
+	private void recordRemoteDeletions(int count) {
+		if (count <= 0 || self.deleteLimit <= 0 || self.deleteWindowSeconds <= 0 || self.allowDeletions) { return; }
+		self.recentDeletions.push(DeletionLedgerEntry(StorePaths.nowSeconds(), count));
+		self.store.saveRemoteDeletions(self.recentDeletions);
+	}
 
-    private void clearRecentDeletions() {
-        if (self.recentDeletions.length == 0) { return; }
-        self.recentDeletions.clear();
-        self.store.saveRemoteDeletions(self.recentDeletions);
-    }
+	private void clearRecentDeletions() {
+		if (self.recentDeletions.length == 0) { return; }
+		self.recentDeletions.clear();
+		self.store.saveRemoteDeletions(self.recentDeletions);
+	}
 
-    public void resume() {
-        if (self.braked) { self.allowDeletions = true; }  // a yes covers only the batch that is waiting
-        self.braked = false;
-    }
+	public void resume() {
+		if (self.braked) { self.allowDeletions = true; }  // a yes covers only the batch that is waiting
+		self.braked = false;
+	}
 
-    public bool farBehind() { return self.catchupPages > 0 && self.feedPages * 2 >= self.catchupPages; }
+	public bool farBehind() { return self.catchupPages > 0 && self.feedPages * 2 >= self.catchupPages; }
 
-    public bool listingWhole() { return self.listing; }
+	public bool listingWhole() { return self.listing; }
 
-    private void resetListing() {
-        self.listing = false;
-        self.listReconcile = false;
-        self.listRoot = "";
-        self.listStart = "";
-        self.listToken = "";
-        self.listPages = 0;
-        self.listChildren.clear();
-    }
+	private void resetListing() {
+		self.listing = false;
+		self.listReconcile = false;
+		self.listRoot = "";
+		self.listStart = "";
+		self.listToken = "";
+		self.listPages = 0;
+		self.listChildren.clear();
+	}
 
-    private string why() {
-        DriveError? failure = self.api.failure;
-        return failure == null ? "no reason given" : failure.describe();
-    }
+	private string why() {
+		DriveError? failure = self.api.failure;
+		return failure == null ? "no reason given" : failure.describe();
+	}
 
-    // The whole Drive into an empty store, for one-shot commands. The feed position is taken first, so nothing that changes meanwhile is lost.
-    public void build() {
-        bool waited = self.api.waits;
-        self.api.waits = true;
-        try {
-            int outcome = 1;
-            while (outcome == 1) { outcome = self.buildStep(); }
-            if (outcome == -1) { throw f"The listing stopped: {self.why()}"; }
-            if (outcome == -4) { throw "Cannot record the change feed position"; }
-        } catch (string error) {
-            self.api.waits = waited;
-            throw error;
-        }
-        self.api.waits = waited;
-    }
+	// The whole Drive into an empty store, for one-shot commands. The feed position is taken first, so nothing that changes meanwhile is lost.
+	public void build() {
+		bool waited = self.api.waits;
+		self.api.waits = true;
+		try {
+			int outcome = 1;
+			while (outcome == 1) { outcome = self.buildStep(); }
+			if (outcome == -1) { throw f"The listing stopped: {self.why()}"; }
+			if (outcome == -4) { throw "Cannot record the change feed position"; }
+		} catch (string error) {
+			self.api.waits = waited;
+			throw error;
+		}
+		self.api.waits = waited;
+	}
 
-    // One page of a whole-Drive listing: 0 done, 1 more pages to read, -1 Drive unreachable, -2 deletions held, -4 disk full.
-    public int buildStep() {
-        if (!self.store.canWrite()) { return -4; }
-        if (!self.listing) {
-            if (self.listRoot.isEmpty()) {
-                string? root = self.api.rootId();
-                if (root == null) { return -1; }
-                self.listRoot = root;
-            }
-            if (self.listStart.isEmpty()) {
-                string? start = self.api.startToken();
-                if (start == null) { return -1; }
-                self.listStart = start;
-            }
-            self.listing = true;
-            self.listToken = "";
-            self.listPages = 0;
-            self.listChildren.clear();
-        }
-        DriveListing? page = self.api.list(self.listToken);
-        if (page == null) {
-            DriveError? failure = self.api.failure;
-            if (failure != null && !failure.transient() && failure.kind != DRIVE_UNAUTHORIZED) { self.resetListing(); }
-            return -1;
-        }
-        self.listPages++;
-        for file in page.files {
-            if (file.parent.isEmpty()) {
-                self.store.skipped++;
-                continue;
-            }
-            if (!self.listChildren.has(file.parent)) { self.listChildren.put(file.parent, []); }
-            self.listChildren.get(file.parent).push(file);
-        }
-        self.listToken = page.next;
-        if (!self.listToken.isEmpty()) { return 1; }
-        return self.finishListing();
-    }
+	// One page of a whole-Drive listing: 0 done, 1 more pages to read, -1 Drive unreachable, -2 deletions held, -4 disk full.
+	public int buildStep() {
+		if (!self.store.canWrite()) { return -4; }
+		if (!self.listing) {
+			if (self.listRoot.isEmpty()) {
+				string? root = self.api.rootId();
+				if (root == null) { return -1; }
+				self.listRoot = root;
+			}
+			if (self.listStart.isEmpty()) {
+				string? start = self.api.startToken();
+				if (start == null) { return -1; }
+				self.listStart = start;
+			}
+			self.listing = true;
+			self.listToken = "";
+			self.listPages = 0;
+			self.listChildren.clear();
+		}
+		DriveListing? page = self.api.list(self.listToken);
+		if (page == null) {
+			DriveError? failure = self.api.failure;
+			if (failure != null && !failure.transient() && failure.kind != DRIVE_UNAUTHORIZED) { self.resetListing(); }
+			return -1;
+		}
+		self.listPages++;
+		for file in page.files {
+			if (file.parent.isEmpty()) {
+				self.store.skipped++;
+				continue;
+			}
+			if (!self.listChildren.has(file.parent)) { self.listChildren.put(file.parent, []); }
+			self.listChildren.get(file.parent).push(file);
+		}
+		self.listToken = page.next;
+		if (!self.listToken.isEmpty()) { return 1; }
+		return self.finishListing();
+	}
 
-    private bool deletes(DriveChange change) {  // only what the Drive says in so many words
-        DriveFile? file = change.file;
-        return change.removed || (file != null && file.trashed);
-    }
+	private bool deletes(DriveChange change) {  // only what the Drive says in so many words
+		DriveFile? file = change.file;
+		return change.removed || (file != null && file.trashed);
+	}
 
-    private void renew(DriveFile file) {  // an entry the store has
-        Uploader? uploader = self.uploader;
-        StoreFile? held = self.store.file(file.id);
-        if (uploader != null && !uploader.overwriteConflicts && held != null && self.store.changedHere(file.id) && held.attribute("revision") != file.revision) { uploader.collide(file.id, file); }  // changed on both sides
-        else { self.store.update(file); }
-    }
+	private void renew(DriveFile file) {  // an entry the store has
+		Uploader? uploader = self.uploader;
+		StoreFile? held = self.store.file(file.id);
+		if (uploader != null && !uploader.overwriteConflicts && held != null && self.store.changedHere(file.id) && held.attribute("revision") != file.revision) { uploader.collide(file.id, file); }  // changed on both sides
+		else { self.store.update(file); }
+	}
 
-    // False when the entry is new and its folder is not here yet.
-    private bool apply(DriveChange change) {
-        DriveFile? file = change.file;
-        Uploader? uploader = self.uploader;
-        if (self.deletes(change)) {
-            if (self.keptIds.has(change.id)) { return true; }
-            if (uploader != null && uploader.sending()) { uploader.noteRemoteDelete(change.id); }
-            if (self.store.knows(change.id)) { self.store.discard(change.id); }
-            return true;
-        }
-        if (file == null) {  // neither removed nor described: nothing is known of it
-            Console.error(f"btrdrive: the Drive reported a change to {change.id} that cannot be read; what is here stays as it is");
-            return true;
-        }
-        self.keptIds.remove(file.id);
-        if (uploader != null && uploader.ownUpload(file)) { return true; }
-        if (self.store.knows(file.id)) {
-            self.renew(file);
-            return true;
-        }
-        return !file.parent.isEmpty() && self.store.add(file);
-    }
+	// False when the entry is new and its folder is not here yet.
+	private bool apply(DriveChange change) {
+		DriveFile? file = change.file;
+		Uploader? uploader = self.uploader;
+		if (self.deletes(change)) {
+			if (self.keptIds.has(change.id)) { return true; }
+			if (uploader != null && uploader.sending()) { uploader.noteRemoteDelete(change.id); }
+			if (self.store.knows(change.id)) { self.store.discard(change.id); }
+			return true;
+		}
+		if (file == null) {  // neither removed nor described: nothing is known of it
+			Console.error(f"btrdrive: the Drive reported a change to {change.id} that cannot be read; what is here stays as it is");
+			return true;
+		}
+		self.keptIds.remove(file.id);
+		if (uploader != null && uploader.ownUpload(file)) { return true; }
+		if (self.store.knows(file.id)) {
+			self.renew(file);
+			return true;
+		}
+		return !file.parent.isEmpty() && self.store.add(file);
+	}
 
-    // Apply a completed whole-Drive listing to the store, reconciling deletions through the delete brake when catching up.
-    private int finishListing() {
-        bool reconciling = self.listReconcile;
-        string root = self.listRoot;
-        string start = self.listStart;
-        Map<string, Vector<DriveFile>> children = self.listChildren;
-        self.listChildren = {};
-        self.resetListing();
-        self.store.adoptRoot(root);
-        Map<string, bool> live = {};
-        live.put(root, true);
-        Vector<string> waiting = [root];
-        try {
-            while (waiting.length > 0) {
-                string folder = waiting.pop();
-                if (!children.has(folder)) { continue; }
-                for file in children.get(folder) {
-                    live.put(file.id, true);
-                    self.keptIds.remove(file.id);
-                    Uploader? uploader = self.uploader;
-                    if (uploader != null && uploader.ownUpload(file)) {
-                        if (file.isFolder()) { waiting.push(file.id); }
-                        continue;
-                    }
-                    if (self.store.knows(file.id)) { self.renew(file); }
-                    else { self.store.add(file); }
-                    if (file.isFolder()) { waiting.push(file.id); }
-                }
-                children.remove(folder);
-            }
-        } catch (string error) {
-            if (!self.store.canWrite()) { return -4; }
-            throw error;
-        }
-        for orphans in children.values() { self.store.skipped += orphans.length; }
-        if (!reconciling) {
-            if (!self.store.setPosition(start)) { return -4; }
-            return 0;
-        }
+	// Apply a completed whole-Drive listing to the store, reconciling deletions through the delete brake when catching up.
+	private int finishListing() {
+		bool reconciling = self.listReconcile;
+		string root = self.listRoot;
+		string start = self.listStart;
+		Map<string, Vector<DriveFile>> children = self.listChildren;
+		self.listChildren = {};
+		self.resetListing();
+		self.store.adoptRoot(root);
+		Map<string, bool> live = {};
+		live.put(root, true);
+		Vector<string> waiting = [root];
+		try {
+			while (waiting.length > 0) {
+				string folder = waiting.pop();
+				if (!children.has(folder)) { continue; }
+				for file in children.get(folder) {
+					live.put(file.id, true);
+					self.keptIds.remove(file.id);
+					Uploader? uploader = self.uploader;
+					if (uploader != null && uploader.ownUpload(file)) {
+						if (file.isFolder()) { waiting.push(file.id); }
+						continue;
+					}
+					if (self.store.knows(file.id)) { self.renew(file); }
+					else { self.store.add(file); }
+					if (file.isFolder()) { waiting.push(file.id); }
+				}
+				children.remove(folder);
+			}
+		} catch (string error) {
+			if (!self.store.canWrite()) { return -4; }
+			throw error;
+		}
+		for orphans in children.values() { self.store.skipped += orphans.length; }
+		if (!reconciling) {
+			if (!self.store.setPosition(start)) { return -4; }
+			return 0;
+		}
 
-        // Entries the store still holds that are no longer live in the Drive: apply deletions through the delete brake.
-        Uploader? uploader = self.uploader;
-        Map<string, bool> pendingLocal = uploader == null ? {} : uploader.pendingRemovals();
-        Vector<string> gone = [];
-        int deletions = 0;
-        string placedDeleted = "";
-        for id in self.store.knownFolders() {
-            if (live.has(id) || pendingLocal.has(id) || self.keptIds.has(id)) { continue; }
-            string folder = self.store.folderPath(id);
-            if (folder.isEmpty() || !FileSystem.isDir(folder)) { continue; }
-            StoreFile? held = StoreFile.open(folder);
-            string parent = held == null ? "" : held.attribute("parent");
-            if (!parent.isEmpty() && self.store.knows(parent) && !live.has(parent)) { continue; }  // parent folder goes too
-            gone.push(id);
-            deletions += self.store.weight(id);
-            if (placedDeleted.isEmpty() && self.store.anchorsId(id)) { placedDeleted = self.store.logical(folder); }
-        }
-        for id in self.store.knownFiles() {
-            if (live.has(id) || pendingLocal.has(id) || self.keptIds.has(id) || self.store.changedHere(id)) { continue; }
-            string path = self.store.filePath(id);
-            if (path.isEmpty() || !FileSystem.exists(path)) { continue; }
-            StoreFile? held = self.store.file(id);
-            string parent = held == null ? "" : held.attribute("parent");
-            if (!parent.isEmpty() && self.store.knows(parent) && !live.has(parent)) { continue; }  // parent folder goes too
-            gone.push(id);
-            deletions++;
-        }
-        int prior = self.recentDeletionCount();
-        if (!self.allowDeletions && !placedDeleted.isEmpty()) {
-            if (!self.braked) { Console.error(f"btrdrive: catching up found placed folder {placedDeleted} deleted on the Drive; waiting for 'btrdrive resume'"); }
-            self.pendingGone = gone;
-            self.pendingPosition = start;
-            self.braked = true;
-            return -2;
-        }
-        if (!self.allowDeletions && deletions > 0 && Planner.tooManyDeletions(prior + deletions, self.store.entryCount() + prior, self.deleteLimit, self.deletePercent)) {
-            if (!self.braked) { Console.error(f"btrdrive: catching up found {deletions} deletions ({prior + deletions} in the last {self.deleteWindowSeconds} s) on the Drive; waiting for 'btrdrive resume'"); }
-            self.pendingGone = gone;
-            self.pendingPosition = start;
-            self.braked = true;
-            return -2;
-        }
-        if (deletions > 0 && !self.allowDeletions) { self.recordRemoteDeletions(deletions); }
-        try {
-            for id in gone {
-                if (self.store.knows(id)) { self.store.discard(id); }
-            }
-        } catch (string error) {
-            if (!self.store.canWrite()) { return -4; }
-            throw error;
-        }
-        if (!self.store.setPosition(start)) { return -4; }
-        self.pendingGone.clear();
-        self.pendingPosition = "";
-        self.braked = false;
-        if (self.allowDeletions) { self.clearRecentDeletions(); }
-        self.feedPages = 0;
-        self.farBehindLogged = false;
-        self.allowDeletions = false;
-        return 0;
-    }
+		// Entries the store still holds that are no longer live in the Drive: apply deletions through the delete brake.
+		Uploader? uploader = self.uploader;
+		Map<string, bool> pendingLocal = uploader == null ? {} : uploader.pendingRemovals();
+		Vector<string> gone = [];
+		int deletions = 0;
+		string placedDeleted = "";
+		for id in self.store.knownFolders() {
+			if (live.has(id) || pendingLocal.has(id) || self.keptIds.has(id)) { continue; }
+			string folder = self.store.folderPath(id);
+			if (folder.isEmpty() || !FileSystem.isDir(folder)) { continue; }
+			StoreFile? held = StoreFile.open(folder);
+			string parent = held == null ? "" : held.attribute("parent");
+			if (!parent.isEmpty() && self.store.knows(parent) && !live.has(parent)) { continue; }  // parent folder goes too
+			gone.push(id);
+			deletions += self.store.weight(id);
+			if (placedDeleted.isEmpty() && self.store.anchorsId(id)) { placedDeleted = self.store.logical(folder); }
+		}
+		for id in self.store.knownFiles() {
+			if (live.has(id) || pendingLocal.has(id) || self.keptIds.has(id) || self.store.changedHere(id)) { continue; }
+			string path = self.store.filePath(id);
+			if (path.isEmpty() || !FileSystem.exists(path)) { continue; }
+			StoreFile? held = self.store.file(id);
+			string parent = held == null ? "" : held.attribute("parent");
+			if (!parent.isEmpty() && self.store.knows(parent) && !live.has(parent)) { continue; }  // parent folder goes too
+			gone.push(id);
+			deletions++;
+		}
+		int prior = self.recentDeletionCount();
+		if (!self.allowDeletions && !placedDeleted.isEmpty()) {
+			if (!self.braked) { Console.error(f"btrdrive: catching up found placed folder {placedDeleted} deleted on the Drive; waiting for 'btrdrive resume'"); }
+			self.pendingGone = gone;
+			self.pendingPosition = start;
+			self.braked = true;
+			return -2;
+		}
+		if (!self.allowDeletions && deletions > 0 && Planner.tooManyDeletions(prior + deletions, self.store.entryCount() + prior, self.deleteLimit, self.deletePercent)) {
+			if (!self.braked) { Console.error(f"btrdrive: catching up found {deletions} deletions ({prior + deletions} in the last {self.deleteWindowSeconds} s) on the Drive; waiting for 'btrdrive resume'"); }
+			self.pendingGone = gone;
+			self.pendingPosition = start;
+			self.braked = true;
+			return -2;
+		}
+		if (deletions > 0 && !self.allowDeletions) { self.recordRemoteDeletions(deletions); }
+		try {
+			for id in gone {
+				if (self.store.knows(id)) { self.store.discard(id); }
+			}
+		} catch (string error) {
+			if (!self.store.canWrite()) { return -4; }
+			throw error;
+		}
+		if (!self.store.setPosition(start)) { return -4; }
+		self.pendingGone.clear();
+		self.pendingPosition = "";
+		self.braked = false;
+		if (self.allowDeletions) { self.clearRecentDeletions(); }
+		self.feedPages = 0;
+		self.farBehindLogged = false;
+		self.allowDeletions = false;
+		return 0;
+	}
 
-    // One page of what changed on the Drive since last time: 0 when the store is now current, 1 when there is
-    // more to read, -1 when the Drive could not be reached, -2 when deletions are held for a yes, -3 when the
-    // Drive no longer has the position, -4 when the store's disk has no room to record the position. Below 0
-    // the position stays where it was.
-    public int step() {
-        if (self.pendingGone.length > 0) {
-            if (!self.allowDeletions) {
-                self.braked = true;
-                return -2;
-            }
-            if (!self.store.canWrite()) { return -4; }
-            try {
-                for id in self.pendingGone {
-                    if (self.store.knows(id)) { self.store.discard(id); }
-                }
-            } catch (string error) {
-                if (!self.store.canWrite()) { return -4; }
-                throw error;
-            }
-            if (!self.store.setPosition(self.pendingPosition)) { return -4; }
-            self.pendingGone.clear();
-            self.pendingPosition = "";
-            self.braked = false;
-            self.clearRecentDeletions();
-            self.feedPages = 0;
-            self.farBehindLogged = false;
-            self.allowDeletions = false;
-            return 0;
-        }
-        if (self.listing && self.listReconcile) { return self.buildStep(); }
-        string token = self.store.position();
-        if (token.isEmpty()) { throw "The store has no change feed position; build it first"; }
-        if (self.catchupPages > 0 && self.feedPages >= self.catchupPages) {
-            Console.error(f"btrdrive: still behind after {self.feedPages} change pages; listing the whole Drive to catch up");
-            self.listReconcile = true;
-            return self.buildStep();
-        }
-        DriveChanges? page = self.api.changes(token);
-        if (page == null) {
-            DriveError? failure = self.api.failure;
-            return failure != null && failure.kind == DRIVE_EXPIRED ? -3 : -1;
-        }
-        int deletions = 0;
-        string placedDeleted = "";
-        for change in page.changes {
-            if (self.deletes(change) && !self.keptIds.has(change.id) && self.store.knows(change.id)) {
-                deletions += self.store.weight(change.id);
-                if (placedDeleted.isEmpty() && self.store.anchorsId(change.id)) { placedDeleted = self.store.logical(self.store.folderPath(change.id)); }
-            }
-        }
-        int prior = self.recentDeletionCount();
-        if (!self.allowDeletions && !placedDeleted.isEmpty()) {
-            if (!self.braked) { Console.error(f"btrdrive: the Drive trashed placed folder {placedDeleted}; waiting for 'btrdrive resume'"); }
-            self.braked = true;
-            return -2;
-        }
-        if (!self.allowDeletions && deletions > 0 && Planner.tooManyDeletions(prior + deletions, self.store.entryCount() + prior, self.deleteLimit, self.deletePercent)) {
-            if (!self.braked) { Console.error(f"btrdrive: the Drive reports {deletions} deletions ({prior + deletions} in the last {self.deleteWindowSeconds} s); the rest are waiting for 'btrdrive resume'"); }
-            self.braked = true;
-            return -2;  // the position stays, so nothing is skipped
-        }
-        if (!self.store.canWrite()) { return -4; }  // the Drive answered, but the disk has no room to record the position
-        if (deletions > 0 && !self.allowDeletions) { self.recordRemoteDeletions(deletions); }  // persisted before applying: a restart never loses the rolling 24h count
-        Vector<DriveChange> waiting = [];  // a new folder's contents can be listed before the folder
-        try {
-            for change in page.changes {
-                if (!self.apply(change)) { waiting.push(change); }
-            }
-            bool progress = true;
-            while (progress && waiting.length > 0) {
-                progress = false;
-                Vector<DriveChange> still = [];
-                for change in waiting {
-                    if (self.apply(change)) { progress = true; }
-                    else { still.push(change); }
-                }
-                waiting = still;
-            }
-        } catch (string error) {
-            if (!self.store.canWrite()) { return -4; }
-            throw error;
-        }
-        self.store.skipped += waiting.length;
-        if (!self.store.setPosition(page.next.isEmpty() ? page.resume : page.next)) { return -4; }
-        self.braked = false;
-        if (!page.next.isEmpty()) {
-            self.feedPages++;
-            if (self.farBehind() && !self.farBehindLogged) {
-                Console.error(f"btrdrive: far behind the Drive ({self.feedPages} pages read without reaching the end)");
-                self.farBehindLogged = true;
-            }
-            return 1;
-        }
-        if (self.allowDeletions) { self.clearRecentDeletions(); }
-        self.feedPages = 0;
-        self.farBehindLogged = false;
-        self.allowDeletions = false;  // a yes covers the batch it was given for
-        return 0;
-    }
+	// One page of what changed on the Drive since last time: 0 when the store is now current, 1 when there is
+	// more to read, -1 when the Drive could not be reached, -2 when deletions are held for a yes, -3 when the
+	// Drive no longer has the position, -4 when the store's disk has no room to record the position. Below 0
+	// the position stays where it was.
+	public int step() {
+		if (self.pendingGone.length > 0) {
+			if (!self.allowDeletions) {
+				self.braked = true;
+				return -2;
+			}
+			if (!self.store.canWrite()) { return -4; }
+			try {
+				for id in self.pendingGone {
+					if (self.store.knows(id)) { self.store.discard(id); }
+				}
+			} catch (string error) {
+				if (!self.store.canWrite()) { return -4; }
+				throw error;
+			}
+			if (!self.store.setPosition(self.pendingPosition)) { return -4; }
+			self.pendingGone.clear();
+			self.pendingPosition = "";
+			self.braked = false;
+			self.clearRecentDeletions();
+			self.feedPages = 0;
+			self.farBehindLogged = false;
+			self.allowDeletions = false;
+			return 0;
+		}
+		if (self.listing && self.listReconcile) { return self.buildStep(); }
+		string token = self.store.position();
+		if (token.isEmpty()) { throw "The store has no change feed position; build it first"; }
+		if (self.catchupPages > 0 && self.feedPages >= self.catchupPages) {
+			Console.error(f"btrdrive: still behind after {self.feedPages} change pages; listing the whole Drive to catch up");
+			self.listReconcile = true;
+			return self.buildStep();
+		}
+		DriveChanges? page = self.api.changes(token);
+		if (page == null) {
+			DriveError? failure = self.api.failure;
+			return failure != null && failure.kind == DRIVE_EXPIRED ? -3 : -1;
+		}
+		int deletions = 0;
+		string placedDeleted = "";
+		for change in page.changes {
+			if (self.deletes(change) && !self.keptIds.has(change.id) && self.store.knows(change.id)) {
+				deletions += self.store.weight(change.id);
+				if (placedDeleted.isEmpty() && self.store.anchorsId(change.id)) { placedDeleted = self.store.logical(self.store.folderPath(change.id)); }
+			}
+		}
+		int prior = self.recentDeletionCount();
+		if (!self.allowDeletions && !placedDeleted.isEmpty()) {
+			if (!self.braked) { Console.error(f"btrdrive: the Drive trashed placed folder {placedDeleted}; waiting for 'btrdrive resume'"); }
+			self.braked = true;
+			return -2;
+		}
+		if (!self.allowDeletions && deletions > 0 && Planner.tooManyDeletions(prior + deletions, self.store.entryCount() + prior, self.deleteLimit, self.deletePercent)) {
+			if (!self.braked) { Console.error(f"btrdrive: the Drive reports {deletions} deletions ({prior + deletions} in the last {self.deleteWindowSeconds} s); the rest are waiting for 'btrdrive resume'"); }
+			self.braked = true;
+			return -2;  // the position stays, so nothing is skipped
+		}
+		if (!self.store.canWrite()) { return -4; }  // the Drive answered, but the disk has no room to record the position
+		if (deletions > 0 && !self.allowDeletions) { self.recordRemoteDeletions(deletions); }  // persisted before applying: a restart never loses the rolling 24h count
+		Vector<DriveChange> waiting = [];  // a new folder's contents can be listed before the folder
+		try {
+			for change in page.changes {
+				if (!self.apply(change)) { waiting.push(change); }
+			}
+			bool progress = true;
+			while (progress && waiting.length > 0) {
+				progress = false;
+				Vector<DriveChange> still = [];
+				for change in waiting {
+					if (self.apply(change)) { progress = true; }
+					else { still.push(change); }
+				}
+				waiting = still;
+			}
+		} catch (string error) {
+			if (!self.store.canWrite()) { return -4; }
+			throw error;
+		}
+		self.store.skipped += waiting.length;
+		if (!self.store.setPosition(page.next.isEmpty() ? page.resume : page.next)) { return -4; }
+		self.braked = false;
+		if (!page.next.isEmpty()) {
+			self.feedPages++;
+			if (self.farBehind() && !self.farBehindLogged) {
+				Console.error(f"btrdrive: far behind the Drive ({self.feedPages} pages read without reaching the end)");
+				self.farBehindLogged = true;
+			}
+			return 1;
+		}
+		if (self.allowDeletions) { self.clearRecentDeletions(); }
+		self.feedPages = 0;
+		self.farBehindLogged = false;
+		self.allowDeletions = false;  // a yes covers the batch it was given for
+		return 0;
+	}
 
-    // Collect the Drive IDs currently held by the remote deletion brake, in display order.
-    private Vector<string> heldOrder(int pages, Map<string, DriveFile> arrived) {
-        Vector<string> order = [];
-        Map<string, bool> gone = {};
-        if (self.pendingGone.length > 0) {
-            for id in self.pendingGone {
-                if (!self.keptIds.has(id) && self.store.knows(id)) { order.push(id); }
-            }
-            return order;
-        }
-        string token = self.store.position();
-        for (int page = 0; page < pages && !token.isEmpty(); page++) {
-            DriveChanges? changes = self.api.changes(token);
-            if (changes == null) { break; }
-            for change in changes.changes {
-                DriveFile? file = change.file;
-                if (self.deletes(change)) {
-                    if (!self.keptIds.has(change.id) && self.store.knows(change.id) && !gone.has(change.id)) {
-                        gone.put(change.id, true);
-                        order.push(change.id);
-                    }
-                } else if (file != null && !self.store.knows(file.id)) {
-                    arrived.put(f"{file.parent}\n{StorePaths.normalizeNfc(file.name)}", file);
-                }
-            }
-            token = changes.next;
-        }
-        return order;
-    }
+	// Collect the Drive IDs currently held by the remote deletion brake, in display order.
+	private Vector<string> heldOrder(int pages, Map<string, DriveFile> arrived) {
+		Vector<string> order = [];
+		Map<string, bool> gone = {};
+		if (self.pendingGone.length > 0) {
+			for id in self.pendingGone {
+				if (!self.keptIds.has(id) && self.store.knows(id)) { order.push(id); }
+			}
+			return order;
+		}
+		string token = self.store.position();
+		for (int page = 0; page < pages && !token.isEmpty(); page++) {
+			DriveChanges? changes = self.api.changes(token);
+			if (changes == null) { break; }
+			for change in changes.changes {
+				DriveFile? file = change.file;
+				if (self.deletes(change)) {
+					if (!self.keptIds.has(change.id) && self.store.knows(change.id) && !gone.has(change.id)) {
+						gone.put(change.id, true);
+						order.push(change.id);
+					}
+				} else if (file != null && !self.store.knows(file.id)) {
+					arrived.put(f"{file.parent}\n{StorePaths.normalizeNfc(file.name)}", file);
+				}
+			}
+			token = changes.next;
+		}
+		return order;
+	}
 
-    private string idLogicalPath(string id) {
-        string folder = self.store.folderPath(id);
-        if (!folder.isEmpty()) { return StorePaths.normalizeNfc(self.store.logical(folder)); }
-        string path = self.store.filePath(id);
-        return path.isEmpty() ? "" : StorePaths.normalizeNfc(self.store.logical(path));
-    }
+	private string idLogicalPath(string id) {
+		string folder = self.store.folderPath(id);
+		if (!folder.isEmpty()) { return StorePaths.normalizeNfc(self.store.logical(folder)); }
+		string path = self.store.filePath(id);
+		return path.isEmpty() ? "" : StorePaths.normalizeNfc(self.store.logical(path));
+	}
 
-    private string findHeldId(string targetPath) {
-        string clean = Volumes.cleanRelativePath(targetPath);
-        if (clean.isEmpty()) { return ""; }
-        string targetNfc = StorePaths.normalizeNfc(clean);
-        Map<string, DriveFile> arrived = {};
-        for id in self.heldOrder(50, arrived) {
-            if (self.idLogicalPath(id) == targetNfc) { return id; }
-        }
-        return "";
-    }
+	private string findHeldId(string targetPath) {
+		string clean = Volumes.cleanRelativePath(targetPath);
+		if (clean.isEmpty()) { return ""; }
+		string targetNfc = StorePaths.normalizeNfc(clean);
+		Map<string, DriveFile> arrived = {};
+		for id in self.heldOrder(50, arrived) {
+			if (self.idLogicalPath(id) == targetNfc) { return id; }
+		}
+		return "";
+	}
 
-    private void finalizeSingleHeldChange() {
-        if (self.pendingGone.length == 0 && !self.pendingPosition.isEmpty()) {
-            self.store.setPosition(self.pendingPosition);
-            self.pendingPosition = "";
-            self.braked = false;
-            self.allowDeletions = false;
-            return;
-        }
-        Map<string, DriveFile> arrived = {};
-        if (self.heldOrder(50, arrived).length == 0) { self.braked = false; }
-    }
+	private void finalizeSingleHeldChange() {
+		if (self.pendingGone.length == 0 && !self.pendingPosition.isEmpty()) {
+			self.store.setPosition(self.pendingPosition);
+			self.pendingPosition = "";
+			self.braked = false;
+			self.allowDeletions = false;
+			return;
+		}
+		Map<string, DriveFile> arrived = {};
+		if (self.heldOrder(50, arrived).length == 0) { self.braked = false; }
+	}
 
-    // Approve deleting ONLY one specific Drive-deleted item locally without releasing other held items.
-    // Returns 1 on success, 0 if not found in held remote deletions.
-    public int allowDeleteItem(string targetPath) {
-        if (!self.braked) { return 0; }
-        string id = self.findHeldId(targetPath);
-        if (id.isEmpty()) { return 0; }
-        if (self.store.knows(id)) { self.store.discard(id); }
-        self.pendingGone.removeAll(id);
-        self.finalizeSingleHeldChange();
-        return 1;
-    }
+	// Approve deleting ONLY one specific Drive-deleted item locally without releasing other held items.
+	// Returns 1 on success, 0 if not found in held remote deletions.
+	public int allowDeleteItem(string targetPath) {
+		if (!self.braked) { return 0; }
+		string id = self.findHeldId(targetPath);
+		if (id.isEmpty()) { return 0; }
+		if (self.store.knows(id)) { self.store.discard(id); }
+		self.pendingGone.removeAll(id);
+		self.finalizeSingleHeldChange();
+		return 1;
+	}
 
-    // Keep ONLY one specific Drive-deleted item (restoring it on Google Drive via untrash, or detaching and
-    // re-uploading its local copy if permanently purged on Drive) without affecting any other held items.
-    // Returns 1 on success, 0 if not found, -1 on transient/API error, -2 if permanently gone and cloud-only.
-    public int keepItem(string targetPath) {
-        if (!self.braked) { return 0; }
-        string id = self.findHeldId(targetPath);
-        if (id.isEmpty()) { return 0; }
-        DriveFile? restored = self.api.restore(id);
-        if (restored != null) {
-            self.keptIds.put(id, true);
-            self.pendingGone.removeAll(id);
-            self.finalizeSingleHeldChange();
-            return 1;
-        }
-        DriveError? failure = self.api.failure;
-        if (failure == null || failure.kind != DRIVE_NOT_FOUND) { return -1; }
-        // Permanently purged on Google Drive: re-upload if we hold a local copy, otherwise fail honestly.
-        string folder = self.store.folderPath(id);
-        if (!folder.isEmpty()) { return -2; }
-        string path = self.store.filePath(id);
-        StoreFile? held = self.store.file(id, true);
-        if (path.isEmpty() || held == null || held.attribute("state") != "local") { return -2; }
-        string logical = self.store.logical(path);
-        self.store.unlink(id);
-        for attr in ["id", "revision", "version", "sha256", "synced", "parent", "name"] { held.removeAttribute(attr); }
-        held.close();
-        Uploader? uploader = self.uploader;
-        if (uploader != null && !logical.isEmpty()) { uploader.queue(logical); }
-        self.keptIds.put(id, true);
-        self.pendingGone.removeAll(id);
-        self.finalizeSingleHeldChange();
-        return 1;
-    }
+	// Keep ONLY one specific Drive-deleted item (restoring it on Google Drive via untrash, or detaching and
+	// re-uploading its local copy if permanently purged on Drive) without affecting any other held items.
+	// Returns 1 on success, 0 if not found, -1 on transient/API error, -2 if permanently gone and cloud-only.
+	public int keepItem(string targetPath) {
+		if (!self.braked) { return 0; }
+		string id = self.findHeldId(targetPath);
+		if (id.isEmpty()) { return 0; }
+		DriveFile? restored = self.api.restore(id);
+		if (restored != null) {
+			self.keptIds.put(id, true);
+			self.pendingGone.removeAll(id);
+			self.finalizeSingleHeldChange();
+			return 1;
+		}
+		DriveError? failure = self.api.failure;
+		if (failure == null || failure.kind != DRIVE_NOT_FOUND) { return -1; }
+		// Permanently purged on Google Drive: re-upload if we hold a local copy, otherwise fail honestly.
+		string folder = self.store.folderPath(id);
+		if (!folder.isEmpty()) { return -2; }
+		string path = self.store.filePath(id);
+		StoreFile? held = self.store.file(id, true);
+		if (path.isEmpty() || held == null || held.attribute("state") != "local") { return -2; }
+		string logical = self.store.logical(path);
+		self.store.unlink(id);
+		for attr in ["id", "revision", "version", "sha256", "synced", "parent", "name"] { held.removeAttribute(attr); }
+		held.close();
+		Uploader? uploader = self.uploader;
+		if (uploader != null && !logical.isEmpty()) { uploader.queue(logical); }
+		self.keptIds.put(id, true);
+		self.pendingGone.removeAll(id);
+		self.finalizeSingleHeldChange();
+		return 1;
+	}
 
-    // What the Drive deleted that is still here while the brake holds: the change feed read on from where the
-    // store stands, with nothing applied. Each entry says what is here, and what the Drive now has under the
-    // same name in the same folder, when something took its place.
-    public Vector<HeldEntry> heldEntries(int pages = 50) {
-        Vector<HeldEntry> entries = [];
-        Map<string, DriveFile> arrived = {};  // "folder id, name": an entry the store does not have yet
-        Vector<string> order = self.heldOrder(pages, arrived);
-        for id in order {
-            HeldEntry entry = HeldEntry();
-            string folder = self.store.folderPath(id);
-            if (!folder.isEmpty()) {
-                entry.path = self.store.logical(folder) + "/";
-                entry.entries = self.store.weight(id);
-                entries.push(entry);
-                continue;
-            }
-            StoreFile? here = self.store.file(id);
-            string path = self.store.filePath(id);
-            if (here == null || path.isEmpty()) { continue; }
-            entry.path = self.store.logical(path);
-            entry.wasModified = here.modified();
-            entry.wasSize = here.size();
-            string place = f"{here.attribute("parent")}\n{StorePaths.normalizeNfc(here.attribute("name"))}";
-            if (arrived.has(place)) {
-                DriveFile taken = arrived.get(place);
-                entry.nowModified = taken.modified;
-                entry.nowSize = taken.isFolder() ? -1LL : taken.size;
-            }
-            entries.push(entry);
-        }
-        return entries;
-    }
+	// What the Drive deleted that is still here while the brake holds: the change feed read on from where the
+	// store stands, with nothing applied. Each entry says what is here, and what the Drive now has under the
+	// same name in the same folder, when something took its place.
+	public Vector<HeldEntry> heldEntries(int pages = 50) {
+		Vector<HeldEntry> entries = [];
+		Map<string, DriveFile> arrived = {};  // "folder id, name": an entry the store does not have yet
+		Vector<string> order = self.heldOrder(pages, arrived);
+		for id in order {
+			HeldEntry entry = HeldEntry();
+			string folder = self.store.folderPath(id);
+			if (!folder.isEmpty()) {
+				entry.path = self.store.logical(folder) + "/";
+				entry.entries = self.store.weight(id);
+				entries.push(entry);
+				continue;
+			}
+			StoreFile? here = self.store.file(id);
+			string path = self.store.filePath(id);
+			if (here == null || path.isEmpty()) { continue; }
+			entry.path = self.store.logical(path);
+			entry.wasModified = here.modified();
+			entry.wasSize = here.size();
+			string place = f"{here.attribute("parent")}\n{StorePaths.normalizeNfc(here.attribute("name"))}";
+			if (arrived.has(place)) {
+				DriveFile taken = arrived.get(place);
+				entry.nowModified = taken.modified;
+				entry.nowSize = taken.isFolder() ? -1LL : taken.size;
+			}
+			entries.push(entry);
+		}
+		return entries;
+	}
 
-    // Everything that changed, page after page. False when the Drive could not be reached or deletions are held.
-    public bool follow() {
-        int more = 1;
-        while (more == 1) { more = self.step(); }
-        return more == 0;
-    }
+	// Everything that changed, page after page. False when the Drive could not be reached or deletions are held.
+	public bool follow() {
+		int more = 1;
+		while (more == 1) { more = self.step(); }
+		return more == 0;
+	}
 }

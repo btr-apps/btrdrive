@@ -1,139 +1,140 @@
 import Library.System.CLI;
+
 import testkit.Lab;
 import ../Fixture.btrc;
 
 // The engine is killed in the middle of things. A read that was waiting fails and never returns zeros, an upload
 // the Drive had already taken is not sent again, and a program working in a pinned folder never notices.
 class CrashScenario {
-    private DriveFixture drive;
-    private Guest machine;
-    private string mount;
-    private string engine = "--quiet 1 --budget-files 0 --pin Game";
+	private DriveFixture drive;
+	private Guest machine;
+	private string mount;
+	private string engine = "--quiet 1 --budget-files 0 --pin Game";
 
-    public CrashScenario(Guest machine) {
-        self.machine = machine;
-        self.drive = DriveFixture(machine);
-        self.mount = self.drive.mount;
-    }
+	public CrashScenario(Guest machine) {
+		self.machine = machine;
+		self.drive = DriveFixture(machine);
+		self.mount = self.drive.mount;
+	}
 
-    private string count(string name) { return self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py {name} | grep -c ' False$' || true").trim(); }
+	private string count(string name) { return self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py {name} | grep -c ' False$' || true").trim(); }
 
-    private void restart() {
-        self.machine.succeed("systemctl reset-failed btrdrive-engine.service 2>/dev/null || true");
-        self.drive.startEngine(self.engine);
-        self.drive.connected();
-    }
+	private void restart() {
+		self.machine.succeed("systemctl reset-failed btrdrive-engine.service 2>/dev/null || true");
+		self.drive.startEngine(self.engine);
+		self.drive.connected();
+	}
 
-    private void prepare() {
-        self.drive.prepare();
-        self.machine.succeed(f"head -c 2000000 /dev/urandom > {self.drive.source}/big && head -c 500000 /dev/urandom > {self.drive.source}/rom");
-        self.drive.startFake();
-        self.drive.put("root", "big.bin", "big");
-        self.drive.put(self.drive.folder("root", "Game"), "rom.bin", "rom");
-        self.drive.startEngine(self.engine);
-        self.drive.startDoor();
-        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download' && cmp -s {self.drive.store}/tree/Game/rom.bin {self.drive.source}/rom");
-    }
+	private void prepare() {
+		self.drive.prepare();
+		self.machine.succeed(f"head -c 2000000 /dev/urandom > {self.drive.source}/big && head -c 500000 /dev/urandom > {self.drive.source}/rom");
+		self.drive.startFake();
+		self.drive.put("root", "big.bin", "big");
+		self.drive.put(self.drive.folder("root", "Game"), "rom.bin", "rom");
+		self.drive.startEngine(self.engine);
+		self.drive.startDoor();
+		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download' && cmp -s {self.drive.store}/tree/Game/rom.bin {self.drive.source}/rom");
+	}
 
-    private void duringFetch() {
-        print("Killed while a read waits for its range: the read fails, and what it got is the file's own bytes");
-        self.drive.control("stall?on=download&seconds=8");
-        self.machine.succeed(f"systemd-run --unit reader --collect /run/current-system/sw/bin/sh -c 'cat {self.mount}/big.bin > /tmp/read.out 2> /tmp/read.err; echo $? > /tmp/read.status'");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/log' | grep -q 'big\\|bytes='");
-        self.machine.succeed("sleep 1; systemctl kill --signal=KILL btrdrive-engine.service");
-        self.machine.waitUntil("test -s /tmp/read.status", 60);
-        Check.that(self.machine.succeed("cat /tmp/read.status").trim() != "0", "the read does not succeed");
-        self.machine.succeed(f"cmp -n $(stat -c %s /tmp/read.out) /tmp/read.out {self.drive.source}/big");  // whatever arrived before the stop is real
-        self.restart();
-        self.machine.succeed(f"cmp {self.mount}/big.bin {self.drive.source}/big");
-    }
+	private void duringFetch() {
+		print("Killed while a read waits for its range: the read fails, and what it got is the file's own bytes");
+		self.drive.control("stall?on=download&seconds=8");
+		self.machine.succeed(f"systemd-run --unit reader --collect /run/current-system/sw/bin/sh -c 'cat {self.mount}/big.bin > /tmp/read.out 2> /tmp/read.err; echo $? > /tmp/read.status'");
+		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/log' | grep -q 'big\\|bytes='");
+		self.machine.succeed("sleep 1; systemctl kill --signal=KILL btrdrive-engine.service");
+		self.machine.waitUntil("test -s /tmp/read.status", 60);
+		Check.that(self.machine.succeed("cat /tmp/read.status").trim() != "0", "the read does not succeed");
+		self.machine.succeed(f"cmp -n $(stat -c %s /tmp/read.out) /tmp/read.out {self.drive.source}/big");  // whatever arrived before the stop is real
+		self.restart();
+		self.machine.succeed(f"cmp {self.mount}/big.bin {self.drive.source}/big");
+	}
 
-    private void duringUpload() {
-        print("Killed after the Drive took an upload and before the engine could note it: the file is not sent twice");
-        self.drive.control("stall?on=upload&seconds=8");
-        self.machine.succeed(f"echo 'first save' > {self.mount}/Game/save.dat");
-        self.machine.waitUntil(f"test \"$(curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py save.dat | grep -c ' False$')\" = 1", 60);
-        self.machine.succeed("systemctl kill --signal=KILL btrdrive-engine.service; sleep 8");  // the fake finishes its wait with nobody listening
-        self.restart();
-        self.machine.waitUntil(f"test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.drive.store}/tree/Game/save.dat 2>/dev/null)\" && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
-        self.machine.succeed("sleep 3");
-        Check.equal(self.count("save.dat"), "1", "the Drive holds the save once");
-        Check.equal(self.machine.succeed(f"ls {self.mount}/Game | grep -c save").trim(), "1", "and so does the folder");
-    }
+	private void duringUpload() {
+		print("Killed after the Drive took an upload and before the engine could note it: the file is not sent twice");
+		self.drive.control("stall?on=upload&seconds=8");
+		self.machine.succeed(f"echo 'first save' > {self.mount}/Game/save.dat");
+		self.machine.waitUntil(f"test \"$(curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py save.dat | grep -c ' False$')\" = 1", 60);
+		self.machine.succeed("systemctl kill --signal=KILL btrdrive-engine.service; sleep 8");  // the fake finishes its wait with nobody listening
+		self.restart();
+		self.machine.waitUntil(f"test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.drive.store}/tree/Game/save.dat 2>/dev/null)\" && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+		self.machine.succeed("sleep 3");
+		Check.equal(self.count("save.dat"), "1", "the Drive holds the save once");
+		Check.equal(self.machine.succeed(f"ls {self.mount}/Game | grep -c save").trim(), "1", "and so does the folder");
+	}
 
-    private void whilePlaying() {
-        print("A program reading and saving in a pinned folder does not notice the engine going away and coming back");
-        self.machine.succeed(f"printf 'import hashlib, sys, time\\nrom, save, want = sys.argv[1], sys.argv[2], sys.argv[3]\\nend = time.time() + 14\\nturn = 0\\nwhile time.time() < end:\\n    turn += 1\\n    if hashlib.sha256(open(rom, \"rb\").read()).hexdigest() != want:\\n        sys.exit(\"the rom read wrong\")\\n    open(save, \"w\").write(\"save \" + str(turn))\\n    time.sleep(0.2)\\nprint(\"turns\", turn)\\n' > /tmp/game.py");
-        self.machine.succeed(f"systemd-run --unit game --collect /run/current-system/sw/bin/sh -c 'PATH=/run/current-system/sw/bin; python3 /tmp/game.py {self.mount}/Game/rom.bin {self.mount}/Game/save.dat $(sha256sum < {self.drive.source}/rom | cut -d\" \" -f1) > /tmp/game.out 2>&1; echo $? > /tmp/game.status'");
-        self.machine.succeed("sleep 3; systemctl kill --signal=KILL btrdrive-engine.service; sleep 5");
-        self.restart();
-        self.machine.waitUntil("test -s /tmp/game.status", 60);
-        Check.equal(self.machine.succeed("cat /tmp/game.status").trim(), "0", f"every read and every save worked: {self.machine.succeed("cat /tmp/game.out")}");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py save.dat | grep -q \" $(sha256sum < {self.mount}/Game/save.dat | cut -d' ' -f1) False\"");
-        Check.equal(self.count("save.dat"), "1", "the last save is on the Drive, still as one file");
-    }
+	private void whilePlaying() {
+		print("A program reading and saving in a pinned folder does not notice the engine going away and coming back");
+		self.machine.succeed(f"printf 'import hashlib, sys, time\\nrom, save, want = sys.argv[1], sys.argv[2], sys.argv[3]\\nend = time.time() + 14\\nturn = 0\\nwhile time.time() < end:\\n    turn += 1\\n    if hashlib.sha256(open(rom, \"rb\").read()).hexdigest() != want:\\n        sys.exit(\"the rom read wrong\")\\n    open(save, \"w\").write(\"save \" + str(turn))\\n    time.sleep(0.2)\\nprint(\"turns\", turn)\\n' > /tmp/game.py");
+		self.machine.succeed(f"systemd-run --unit game --collect /run/current-system/sw/bin/sh -c 'PATH=/run/current-system/sw/bin; python3 /tmp/game.py {self.mount}/Game/rom.bin {self.mount}/Game/save.dat $(sha256sum < {self.drive.source}/rom | cut -d\" \" -f1) > /tmp/game.out 2>&1; echo $? > /tmp/game.status'");
+		self.machine.succeed("sleep 3; systemctl kill --signal=KILL btrdrive-engine.service; sleep 5");
+		self.restart();
+		self.machine.waitUntil("test -s /tmp/game.status", 60);
+		Check.equal(self.machine.succeed("cat /tmp/game.status").trim(), "0", f"every read and every save worked: {self.machine.succeed("cat /tmp/game.out")}");
+		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py save.dat | grep -q \" $(sha256sum < {self.mount}/Game/save.dat | cut -d' ' -f1) False\"");
+		Check.equal(self.count("save.dat"), "1", "the last save is on the Drive, still as one file");
+	}
 
-    private void early() {
-        print("Before the engine listens the status says it is starting, and with no engine it says that");
-        string told = "mkdir -p /run/btrdrive-early && printf 'engine %s\\n{0} yes\\n' {1} > /run/btrdrive-early/progress && btrdrive status --runtime /run/btrdrive-early 2>&1";  // what an engine writes, in the name of a process; asked while this shell lives
-        Check.equal(self.machine.succeed(told.replace("{0}", "starting").replace("{1}", "$$")).trim(), "starting: reading what is already on this machine", "an engine still reading its store is not called gone");
-        Check.that(self.machine.fail(told.replace("{0}", "starting").replace("{1}", "$(sh -c 'echo $$')")).contains("The engine is not running"), "an engine that died while starting is not taken for one that starts");
-        Check.that(self.machine.fail(told.replace("{0}", "online").replace("{1}", "$$")).contains("The engine is not running"), "nor is one that stopped listening after it had started");
-    }
+	private void early() {
+		print("Before the engine listens the status says it is starting, and with no engine it says that");
+		string told = "mkdir -p /run/btrdrive-early && printf 'engine %s\\n{0} yes\\n' {1} > /run/btrdrive-early/progress && btrdrive status --runtime /run/btrdrive-early 2>&1";  // what an engine writes, in the name of a process; asked while this shell lives
+		Check.equal(self.machine.succeed(told.replace("{0}", "starting").replace("{1}", "$$")).trim(), "starting: reading what is already on this machine", "an engine still reading its store is not called gone");
+		Check.that(self.machine.fail(told.replace("{0}", "starting").replace("{1}", "$(sh -c 'echo $$')")).contains("The engine is not running"), "an engine that died while starting is not taken for one that starts");
+		Check.that(self.machine.fail(told.replace("{0}", "online").replace("{1}", "$$")).contains("The engine is not running"), "nor is one that stopped listening after it had started");
+	}
 
-    private void beforeTheNetwork() {
-        print("An engine that starts before the Drive can be reached asks again within seconds, not after a whole interval");
-        string closed = "OUTPUT -p tcp -d 127.0.0.1 --dport 18475 -j REJECT --reject-with tcp-reset";  // the fake Drive's port answers nobody
-        self.drive.stop("btrdrive-engine");
-        self.machine.succeed(f"iptables -I {closed} && ! curl -sS -m 2 {self.drive.fake}/ 2>/dev/null");
-        self.drive.startEngine(self.engine);  // as at boot, where the engine no longer waits for the network
-        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q '^offline'", 30);
-        self.machine.succeed(f"sleep 6; iptables -D {closed}");
-        self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q '^online'", 10);  // a whole interval is thirty seconds
-        self.drive.connected();
-    }
+	private void beforeTheNetwork() {
+		print("An engine that starts before the Drive can be reached asks again within seconds, not after a whole interval");
+		string closed = "OUTPUT -p tcp -d 127.0.0.1 --dport 18475 -j REJECT --reject-with tcp-reset";  // the fake Drive's port answers nobody
+		self.drive.stop("btrdrive-engine");
+		self.machine.succeed(f"iptables -I {closed} && ! curl -sS -m 2 {self.drive.fake}/ 2>/dev/null");
+		self.drive.startEngine(self.engine);  // as at boot, where the engine no longer waits for the network
+		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q '^offline'", 30);
+		self.machine.succeed(f"sleep 6; iptables -D {closed}");
+		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q '^online'", 10);  // a whole interval is thirty seconds
+		self.drive.connected();
+	}
 
-    private void cutOff() {
-        print("An upload cut off part-way goes on from the byte the Drive has, also after the engine was killed in between");
-        self.machine.succeed(f"head -c 3000000 /dev/urandom > {self.drive.source}/long");
-        string sum = self.drive.sha(f"{self.drive.source}/long");
-        self.drive.control("log?clear=1");
-        self.drive.control("cut?bytes=1000000&then=fail");  // the line drops a third of the way, and stays down
-        self.machine.succeed(f"cp {self.drive.source}/long {self.mount}/Game/long.bin");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/log' | grep -q 'from 0: 3000000 bytes'", 90);
-        Check.equal(self.machine.succeed(f"grep -l '^3000000 ' {self.drive.store}/uploads/* | wc -l").trim(), "1", "the upload's session is kept on disk");
-        self.machine.succeed("systemctl kill --signal=KILL btrdrive-engine.service");
-        self.restart();
-        self.drive.control("fail?count=0");
-        self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py long.bin | grep -q ' {sum} False$'", 120);
-        string log = self.drive.control("log");
-        Check.that(log.contains("from 1000000: 2000000 bytes"), f"after the restart only what the Drive did not have is sent: {log}");
-        Check.equal(self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/log' | grep -c 'POST /upload/drive/v3/files' || true").trim(), "1", "in the session opened before it");
-        Check.equal(self.count("long.bin"), "1", "the Drive holds the file once");
-        self.machine.waitUntil(f"! grep -q '^3000000 ' {self.drive.store}/uploads/* 2>/dev/null", 30);  // and its session is forgotten
-    }
+	private void cutOff() {
+		print("An upload cut off part-way goes on from the byte the Drive has, also after the engine was killed in between");
+		self.machine.succeed(f"head -c 3000000 /dev/urandom > {self.drive.source}/long");
+		string sum = self.drive.sha(f"{self.drive.source}/long");
+		self.drive.control("log?clear=1");
+		self.drive.control("cut?bytes=1000000&then=fail");  // the line drops a third of the way, and stays down
+		self.machine.succeed(f"cp {self.drive.source}/long {self.mount}/Game/long.bin");
+		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/log' | grep -q 'from 0: 3000000 bytes'", 90);
+		Check.equal(self.machine.succeed(f"grep -l '^3000000 ' {self.drive.store}/uploads/* | wc -l").trim(), "1", "the upload's session is kept on disk");
+		self.machine.succeed("systemctl kill --signal=KILL btrdrive-engine.service");
+		self.restart();
+		self.drive.control("fail?count=0");
+		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py long.bin | grep -q ' {sum} False$'", 120);
+		string log = self.drive.control("log");
+		Check.that(log.contains("from 1000000: 2000000 bytes"), f"after the restart only what the Drive did not have is sent: {log}");
+		Check.equal(self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/log' | grep -c 'POST /upload/drive/v3/files' || true").trim(), "1", "in the session opened before it");
+		Check.equal(self.count("long.bin"), "1", "the Drive holds the file once");
+		self.machine.waitUntil(f"! grep -q '^3000000 ' {self.drive.store}/uploads/* 2>/dev/null", 30);  // and its session is forgotten
+	}
 
-    public void check() {
-        self.prepare();
-        self.early();
-        self.duringFetch();
-        self.duringUpload();
-        self.beforeTheNetwork();
-        self.cutOff();
-        self.whilePlaying();
-    }
+	public void check() {
+		self.prepare();
+		self.early();
+		self.duringFetch();
+		self.duringUpload();
+		self.beforeTheNetwork();
+		self.cutOff();
+		self.whilePlaying();
+	}
 }
 
 int main(Vector<string> given) {
-    try {
-        var lab = Lab(CLIArgs.from(given).require(0, "Supply VM descriptor"));
-        CrashScenario(lab.guest("machine")).check();
-        lab.close();
-        print("PASS: an engine killed mid-read or mid-upload costs nothing and duplicates nothing");
-        return 0;
-    } catch (string error) {
-        print(error);
-        return 1;
-    }
-    return 1;
+	try {
+		var lab = Lab(CLIArgs.from(given).require(0, "Supply VM descriptor"));
+		CrashScenario(lab.guest("machine")).check();
+		lab.close();
+		print("PASS: an engine killed mid-read or mid-upload costs nothing and duplicates nothing");
+		return 0;
+	} catch (string error) {
+		print(error);
+		return 1;
+	}
+	return 1;
 }

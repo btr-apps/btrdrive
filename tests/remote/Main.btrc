@@ -17,466 +17,466 @@ import ../../src/remote/Transport.btrc;
 
 // The Drive API client against the fake Drive: what it asks, what it understands, how it copes.
 class RemoteContract {
-    private string base;
-    private string scratch;
-    private Transport transport;
-    private DriveApi api;
-    private string recorded;  // every argument curl was started with
+	private string base;
+	private string scratch;
+	private Transport transport;
+	private DriveApi api;
+	private string recorded;  // every argument curl was started with
 
-    public RemoteContract(string port, string scratch, string recorded) {
-        self.base = f"http://127.0.0.1:{port}";
-        self.scratch = scratch;
-        self.recorded = recorded;
-        self.transport = Transport(scratch + "/transport");
-        self.transport.allowLocalHttp = true;
-        self.api = self.client("refresh-ok");
-    }
+	public RemoteContract(string port, string scratch, string recorded) {
+		self.base = f"http://127.0.0.1:{port}";
+		self.scratch = scratch;
+		self.recorded = recorded;
+		self.transport = Transport(scratch + "/transport");
+		self.transport.allowLocalHttp = true;
+		self.api = self.client("refresh-ok");
+	}
 
-    private DriveApi client(string refreshToken) {
-        DriveCredentials credentials = DriveCredentials();
-        credentials.clientId = "client";
-        credentials.clientSecret = "secret";
-        credentials.refreshToken = refreshToken;
-        DriveApi api = DriveApi(self.transport, credentials);
-        api.apiBase = self.base;
-        api.tokenUrl = self.base + "/token";
-        api.backoffMilliseconds = 5;
-        return api;
-    }
+	private DriveApi client(string refreshToken) {
+		DriveCredentials credentials = DriveCredentials();
+		credentials.clientId = "client";
+		credentials.clientSecret = "secret";
+		credentials.refreshToken = refreshToken;
+		DriveApi api = DriveApi(self.transport, credentials);
+		api.apiBase = self.base;
+		api.tokenUrl = self.base + "/token";
+		api.backoffMilliseconds = 5;
+		return api;
+	}
 
-    private string control(string action, string body = "") {
-        TransportResponse response = self.transport.send("POST", f"{self.base}/__control/{action}", [], body);
-        Check.that(response.ok(), f"the fake accepts {action}");
-        return response.body;
-    }
+	private string control(string action, string body = "") {
+		TransportResponse response = self.transport.send("POST", f"{self.base}/__control/{action}", [], body);
+		Check.that(response.ok(), f"the fake accepts {action}");
+		return response.body;
+	}
 
-    private string write(string name, string content) {
-        string path = f"{self.scratch}/{name}";
-        Check.that(File(path, "wb").writeBytes(Bytes.fromString(content)), f"wrote {name}");
-        return path;
-    }
+	private string write(string name, string content) {
+		string path = f"{self.scratch}/{name}";
+		Check.that(File(path, "wb").writeBytes(Bytes.fromString(content)), f"wrote {name}");
+		return path;
+	}
 
-    private string why() {
-        DriveError? failure = self.api.failure;
-        return failure == null ? "" : ": " + failure.describe();
-    }
+	private string why() {
+		DriveError? failure = self.api.failure;
+		return failure == null ? "" : ": " + failure.describe();
+	}
 
-    private DriveFile must(DriveFile? file, string what) {
-        if (file == null) { throw f"FAIL: {what}{self.why()}"; }
-        return file;
-    }
+	private DriveFile must(DriveFile? file, string what) {
+		if (file == null) { throw f"FAIL: {what}{self.why()}"; }
+		return file;
+	}
 
-    private DriveListing listed(string token) {
-        DriveListing? page = self.api.list(token);
-        if (page == null) { throw f"FAIL: a page of the listing arrives{self.why()}"; }
-        return page;
-    }
+	private DriveListing listed(string token) {
+		DriveListing? page = self.api.list(token);
+		if (page == null) { throw f"FAIL: a page of the listing arrives{self.why()}"; }
+		return page;
+	}
 
-    private DriveChanges fed(string token) {
-        DriveChanges? page = self.api.changes(token);
-        if (page == null) { throw f"FAIL: the feed is read from {token}{self.why()}"; }
-        return page;
-    }
+	private DriveChanges fed(string token) {
+		DriveChanges? page = self.api.changes(token);
+		if (page == null) { throw f"FAIL: the feed is read from {token}{self.why()}"; }
+		return page;
+	}
 
-    private bool refused(DriveApi api, DriveFailure kind, bool transient) {
-        DriveError? failure = api.failure;
-        return failure != null && failure.kind == kind && failure.transient() == transient;
-    }
+	private bool refused(DriveApi api, DriveFailure kind, bool transient) {
+		DriveError? failure = api.failure;
+		return failure != null && failure.kind == kind && failure.transient() == transient;
+	}
 
-    private void timestamps() {
-        Check.that(Timestamp.parse("2026-01-02T10:00:00.123Z") == 1767348000123LL, "a time with milliseconds parses");
-        Check.that(Timestamp.parse("2026-01-02T10:00:00Z") == 1767348000000LL, "a time without a fraction parses");
-        Check.that(Timestamp.parse("2026-01-02T10:00:00.123456Z") == 1767348000123LL, "finer fractions are cut to milliseconds");
-        Check.that(Timestamp.parse("2026-01-02 10:00:00") == Timestamp.invalid() && Timestamp.parse("") == Timestamp.invalid(), "anything else is refused");
-        Check.equal(Timestamp.format(1767348000123LL), "2026-01-02T10:00:00.123Z", "a time is written the way Drive writes it");
-    }
+	private void timestamps() {
+		Check.that(Timestamp.parse("2026-01-02T10:00:00.123Z") == 1767348000123LL, "a time with milliseconds parses");
+		Check.that(Timestamp.parse("2026-01-02T10:00:00Z") == 1767348000000LL, "a time without a fraction parses");
+		Check.that(Timestamp.parse("2026-01-02T10:00:00.123456Z") == 1767348000123LL, "finer fractions are cut to milliseconds");
+		Check.that(Timestamp.parse("2026-01-02 10:00:00") == Timestamp.invalid() && Timestamp.parse("") == Timestamp.invalid(), "anything else is refused");
+		Check.equal(Timestamp.format(1767348000123LL), "2026-01-02T10:00:00.123Z", "a time is written the way Drive writes it");
+	}
 
-    private void files() {
-        string? root = self.api.rootId();
-        Check.that(root != null && root == "root", "the root folder is found");
-        DriveFile folder = self.must(self.api.createFolder("root", "Documents"), "a folder is made");
-        Check.that(folder.isFolder() && folder.parent == "root" && folder.name == "Documents", "the folder is described as made");
+	private void files() {
+		string? root = self.api.rootId();
+		Check.that(root != null && root == "root", "the root folder is found");
+		DriveFile folder = self.must(self.api.createFolder("root", "Documents"), "a folder is made");
+		Check.that(folder.isFolder() && folder.parent == "root" && folder.name == "Documents", "the folder is described as made");
 
-        string content = "0123456789 the quick brown fox";
-        DriveFile uploaded = self.must(self.api.upload("", folder.id, "notes.txt", self.write("notes.txt", content), 1700000000123LL), "a new file is uploaded");
-        Check.that(uploaded.size == (long long)content.length && uploaded.sha256 == SHA256.digest(content), "the upload arrives whole");
-        Check.that(uploaded.modified == 1700000000123LL && uploaded.parent == folder.id && !uploaded.isFolder(), "its time and place are the ones sent");
+		string content = "0123456789 the quick brown fox";
+		DriveFile uploaded = self.must(self.api.upload("", folder.id, "notes.txt", self.write("notes.txt", content), 1700000000123LL), "a new file is uploaded");
+		Check.that(uploaded.size == (long long)content.length && uploaded.sha256 == SHA256.digest(content), "the upload arrives whole");
+		Check.that(uploaded.modified == 1700000000123LL && uploaded.parent == folder.id && !uploaded.isFolder(), "its time and place are the ones sent");
 
-        DriveFile replaced = self.must(self.api.upload(uploaded.id, "", "", self.write("notes2.txt", "shorter"), -1LL), "new content replaces the old");
-        Check.that(replaced.id == uploaded.id && replaced.size == 7LL && replaced.revision != uploaded.revision && replaced.version > uploaded.version, "the file keeps its id and gets a new revision");
+		DriveFile replaced = self.must(self.api.upload(uploaded.id, "", "", self.write("notes2.txt", "shorter"), -1LL), "new content replaces the old");
+		Check.that(replaced.id == uploaded.id && replaced.size == 7LL && replaced.revision != uploaded.revision && replaced.version > uploaded.version, "the file keeps its id and gets a new revision");
 
-        DriveFile big = self.must(self.api.upload("", "root", "range.bin", self.write("range.bin", content), -1LL), "a second file is uploaded");
-        self.control("log?clear=1");
-        string part = self.scratch + "/part";
-        Check.that(self.api.download(big.id, 11LL, 19LL, part), "a range downloads");
-        Check.equal(FileSystem.readText(part), "the quick", "the range holds exactly the bytes asked for");
-        Check.that(self.control("log").contains(f"GET /drive/v3/files/{big.id} bytes=11-19"), "only that range was asked of the Drive");
+		DriveFile big = self.must(self.api.upload("", "root", "range.bin", self.write("range.bin", content), -1LL), "a second file is uploaded");
+		self.control("log?clear=1");
+		string part = self.scratch + "/part";
+		Check.that(self.api.download(big.id, 11LL, 19LL, part), "a range downloads");
+		Check.equal(FileSystem.readText(part), "the quick", "the range holds exactly the bytes asked for");
+		Check.that(self.control("log").contains(f"GET /drive/v3/files/{big.id} bytes=11-19"), "only that range was asked of the Drive");
 
-        DrivePatch move = DrivePatch();
-        move.name = "renamed.bin";
-        move.addParent = folder.id;
-        move.removeParent = "root";
-        move.modified = 1600000000000LL;
-        DriveFile moved = self.must(self.api.update(big.id, move), "a file is renamed and moved");
-        Check.that(moved.name == "renamed.bin" && moved.parent == folder.id && moved.modified == 1600000000000LL, "name, folder and time changed together");
-        DriveFile again = self.must(self.api.file(big.id), "a file is read back by id");
-        Check.that(again.name == "renamed.bin" && again.sha256 == big.sha256, "and its content is untouched");
-        Check.that(self.api.file("no-such-id") == null && self.refused(self.api, DRIVE_NOT_FOUND, false), "a missing id is reported as missing");
-    }
+		DrivePatch move = DrivePatch();
+		move.name = "renamed.bin";
+		move.addParent = folder.id;
+		move.removeParent = "root";
+		move.modified = 1600000000000LL;
+		DriveFile moved = self.must(self.api.update(big.id, move), "a file is renamed and moved");
+		Check.that(moved.name == "renamed.bin" && moved.parent == folder.id && moved.modified == 1600000000000LL, "name, folder and time changed together");
+		DriveFile again = self.must(self.api.file(big.id), "a file is read back by id");
+		Check.that(again.name == "renamed.bin" && again.sha256 == big.sha256, "and its content is untouched");
+		Check.that(self.api.file("no-such-id") == null && self.refused(self.api, DRIVE_NOT_FOUND, false), "a missing id is reported as missing");
+	}
 
-    private void listing() {
-        self.control("page?size=2");
-        Vector<string> names = [];
-        string token = "";
-        int pages = 0;
-        while (true) {
-            DriveListing page = self.listed(token);
-            for file in page.files { names.push(file.name); }
-            pages++;
-            token = page.next;
-            if (token.isEmpty()) { break; }
-        }
-        Check.equal(Strings.join(names.sorted(), ","), "Documents,notes.txt,renamed.bin", "every page of the listing is read");
-        Check.that(pages >= 2, "the listing came in more than one page");
-        self.control("page?size=1000");
-    }
+	private void listing() {
+		self.control("page?size=2");
+		Vector<string> names = [];
+		string token = "";
+		int pages = 0;
+		while (true) {
+			DriveListing page = self.listed(token);
+			for file in page.files { names.push(file.name); }
+			pages++;
+			token = page.next;
+			if (token.isEmpty()) { break; }
+		}
+		Check.equal(Strings.join(names.sorted(), ","), "Documents,notes.txt,renamed.bin", "every page of the listing is read");
+		Check.that(pages >= 2, "the listing came in more than one page");
+		self.control("page?size=1000");
+	}
 
-    private void changes() {
-        string? asked = self.api.startToken();
-        if (asked == null || asked.isEmpty()) { throw f"FAIL: the feed gives a position to start from{self.why()}"; }
-        string start = asked;
-        DriveFile added = self.must(self.api.upload("", "root", "later.txt", self.write("later.txt", "later"), -1LL), "a file is added after the position");
-        self.must(self.api.trash(added.id), "a file is trashed");
-        JSONValue other = JSONValue.parse(self.control("put?parent=root&name=elsewhere.txt", "written elsewhere"));
-        self.control(f"delete?id={other.get("id").asString()}");
-        DriveChanges page = self.fed(start);
-        Check.that(page.next.isEmpty() && !page.resume.isEmpty(), "the feed is read to its end");
-        Vector<string> seen = [];
-        for change in page.changes {
-            DriveFile? file = change.file;
-            seen.push(change.removed ? "removed" : file == null ? "?" : file.trashed ? "trashed " + file.name : file.name);
-        }
-        Check.equal(Strings.join(seen, ","), "trashed later.txt,removed", "each changed file arrives once, in its latest state");
-        DriveChanges quiet = self.fed(page.resume);
-        Check.that(quiet.changes.length == 0 && quiet.resume == page.resume, "nothing new means an empty page at the same position");
-        self.control("page?size=1");
-        DriveChanges first = self.fed(start);
-        Check.that(first.changes.length == 1 && !first.next.isEmpty() && first.resume.isEmpty(), "a long feed comes a page at a time");
-        DriveChanges second = self.fed(first.next);
-        Check.that(second.changes.length == 1 && second.next.isEmpty() && second.resume == page.resume, "and its last page says where to resume");
-        self.control("page?size=1000");
-        Check.that(self.api.changes("999999") == null && self.refused(self.api, DRIVE_EXPIRED, false), "a position the Drive no longer has is reported as expired");
-    }
+	private void changes() {
+		string? asked = self.api.startToken();
+		if (asked == null || asked.isEmpty()) { throw f"FAIL: the feed gives a position to start from{self.why()}"; }
+		string start = asked;
+		DriveFile added = self.must(self.api.upload("", "root", "later.txt", self.write("later.txt", "later"), -1LL), "a file is added after the position");
+		self.must(self.api.trash(added.id), "a file is trashed");
+		JSONValue other = JSONValue.parse(self.control("put?parent=root&name=elsewhere.txt", "written elsewhere"));
+		self.control(f"delete?id={other.get("id").asString()}");
+		DriveChanges page = self.fed(start);
+		Check.that(page.next.isEmpty() && !page.resume.isEmpty(), "the feed is read to its end");
+		Vector<string> seen = [];
+		for change in page.changes {
+			DriveFile? file = change.file;
+			seen.push(change.removed ? "removed" : file == null ? "?" : file.trashed ? "trashed " + file.name : file.name);
+		}
+		Check.equal(Strings.join(seen, ","), "trashed later.txt,removed", "each changed file arrives once, in its latest state");
+		DriveChanges quiet = self.fed(page.resume);
+		Check.that(quiet.changes.length == 0 && quiet.resume == page.resume, "nothing new means an empty page at the same position");
+		self.control("page?size=1");
+		DriveChanges first = self.fed(start);
+		Check.that(first.changes.length == 1 && !first.next.isEmpty() && first.resume.isEmpty(), "a long feed comes a page at a time");
+		DriveChanges second = self.fed(first.next);
+		Check.that(second.changes.length == 1 && second.next.isEmpty() && second.resume == page.resume, "and its last page says where to resume");
+		self.control("page?size=1000");
+		Check.that(self.api.changes("999999") == null && self.refused(self.api, DRIVE_EXPIRED, false), "a position the Drive no longer has is reported as expired");
+	}
 
-    private void faults() {
-        self.control("fail?count=2&status=503");
-        Check.that(self.api.rootId() != null, "two server errors are retried through");
-        self.control("fail?count=1&status=429&retry-after=1");
-        Check.that(self.api.rootId() != null, "a rate limit is waited out");
-        self.control("fail?count=1&status=403");
-        Check.that(self.api.rootId() != null, "a rate limit reported as forbidden is retried too");
-        self.api.attempts = 3;
-        self.control("fail?count=5&status=500");
-        Check.that(self.api.rootId() == null && self.refused(self.api, DRIVE_SERVER, true), "a server that keeps failing is given up on, as something to try again later");
-        self.control("fail?count=0");
-        self.api.attempts = 6;
+	private void faults() {
+		self.control("fail?count=2&status=503");
+		Check.that(self.api.rootId() != null, "two server errors are retried through");
+		self.control("fail?count=1&status=429&retry-after=1");
+		Check.that(self.api.rootId() != null, "a rate limit is waited out");
+		self.control("fail?count=1&status=403");
+		Check.that(self.api.rootId() != null, "a rate limit reported as forbidden is retried too");
+		self.api.attempts = 3;
+		self.control("fail?count=5&status=500");
+		Check.that(self.api.rootId() == null && self.refused(self.api, DRIVE_SERVER, true), "a server that keeps failing is given up on, as something to try again later");
+		self.control("fail?count=0");
+		self.api.attempts = 6;
 
-        self.control("expire");
-        Check.that(self.api.rootId() != null, "an expired sign-in is renewed without the caller noticing");
-        DriveApi stranger = self.client("refresh-wrong");
-        Check.that(stranger.rootId() == null && self.refused(stranger, DRIVE_UNAUTHORIZED, false), "a sign-in Google refuses is reported and not retried");
+		self.control("expire");
+		Check.that(self.api.rootId() != null, "an expired sign-in is renewed without the caller noticing");
+		DriveApi stranger = self.client("refresh-wrong");
+		Check.that(stranger.rootId() == null && self.refused(stranger, DRIVE_UNAUTHORIZED, false), "a sign-in Google refuses is reported and not retried");
 
-        DriveFile file = self.must(self.api.upload("", "root", "cut.bin", self.write("cut.bin", "abcdefghijklmnopqrstuvwxyz"), -1LL), "a file to cut off is uploaded");
-        self.control("short?bytes=4");
-        string part = self.scratch + "/cut";
-        Check.that(self.api.download(file.id, 0LL, 25LL, part), "a transfer that ends early is fetched again");
-        Check.equal(FileSystem.readText(part), "abcdefghijklmnopqrstuvwxyz", "and what is kept is the whole range");
+		DriveFile file = self.must(self.api.upload("", "root", "cut.bin", self.write("cut.bin", "abcdefghijklmnopqrstuvwxyz"), -1LL), "a file to cut off is uploaded");
+		self.control("short?bytes=4");
+		string part = self.scratch + "/cut";
+		Check.that(self.api.download(file.id, 0LL, 25LL, part), "a transfer that ends early is fetched again");
+		Check.equal(FileSystem.readText(part), "abcdefghijklmnopqrstuvwxyz", "and what is kept is the whole range");
 
-        DriveApi nowhere = self.client("refresh-ok");
-        nowhere.apiBase = "http://127.0.0.1:9";
-        nowhere.tokenUrl = "http://127.0.0.1:9/token";
-        nowhere.attempts = 2;
-        Check.that(nowhere.rootId() == null && self.refused(nowhere, DRIVE_NETWORK, true), "no network is reported as something to try again later");
-    }
+		DriveApi nowhere = self.client("refresh-ok");
+		nowhere.apiBase = "http://127.0.0.1:9";
+		nowhere.tokenUrl = "http://127.0.0.1:9/token";
+		nowhere.attempts = 2;
+		Check.that(nowhere.rootId() == null && self.refused(nowhere, DRIVE_NETWORK, true), "no network is reported as something to try again later");
+	}
 
-    private int times(string text, string part) { return Strings.split(text, part).length - 1; }
+	private int times(string text, string part) { return Strings.split(text, part).length - 1; }
 
-    private DriveFile sent(DriveApi api, DriveFile? file, string what) {
-        DriveError? failure = api.failure;
-        if (file == null) { throw f"FAIL: {what}{failure == null ? "" : ": " + failure.describe()}\n{self.control("log")}"; }
-        return file;
-    }
+	private DriveFile sent(DriveApi api, DriveFile? file, string what) {
+		DriveError? failure = api.failure;
+		if (file == null) { throw f"FAIL: {what}{failure == null ? "" : ": " + failure.describe()}\n{self.control("log")}"; }
+		return file;
+	}
 
-    // An upload that is cut off goes on from the byte the Drive has, in the session it had opened.
-    private void resumed() {
-        string sessions = self.scratch + "/sessions";
-        DriveApi once = self.client("refresh-ok");  // one try for each call, as the engine makes them
-        once.sessions = sessions;
-        once.attempts = 1;
-        string content = "";
-        for (int line = 0; line < 20; line++) { content = content + f"line {line + 10} of a file that is sent in two goes.........\n"; }
-        string path = self.write("resume.bin", content);
-        int size = content.length;
-        long long modified = 1700000000000LL;
-        self.control("log?clear=1");
-        self.control("cut?bytes=300");
-        Check.that(once.upload("", "root", "resume.bin", path, modified) == null && self.refused(once, DRIVE_SERVER, true), "a sending that is cut off is something to try again");
-        Check.that(FileSystem.listDir(sessions).length == 1, "and its session is kept");
-        DriveFile whole = self.sent(once, once.upload("", "root", "resume.bin", path, modified), "the next try finishes it");
-        string log = self.control("log?clear=1");
-        Check.that(log.contains(f"from 0: {size} bytes") && log.contains(f"from 300: {size - 300} bytes"), f"by sending only what the Drive did not have: {log}");
-        Check.that(self.times(log, "POST /upload/drive/v3/files") == 1, "in the one session it had opened");
-        string back = self.scratch + "/resumed";
-        Check.that(self.api.download(whole.id, 0LL, (long long)size - 1LL, back) && FileSystem.readText(back) == content, "and the file on the Drive is the file");
-        Check.that(FileSystem.listDir(sessions).length == 0, "after which the session is forgotten");
+	// An upload that is cut off goes on from the byte the Drive has, in the session it had opened.
+	private void resumed() {
+		string sessions = self.scratch + "/sessions";
+		DriveApi once = self.client("refresh-ok");  // one try for each call, as the engine makes them
+		once.sessions = sessions;
+		once.attempts = 1;
+		string content = "";
+		for (int line = 0; line < 20; line++) { content = content + f"line {line + 10} of a file that is sent in two goes.........\n"; }
+		string path = self.write("resume.bin", content);
+		int size = content.length;
+		long long modified = 1700000000000LL;
+		self.control("log?clear=1");
+		self.control("cut?bytes=300");
+		Check.that(once.upload("", "root", "resume.bin", path, modified) == null && self.refused(once, DRIVE_SERVER, true), "a sending that is cut off is something to try again");
+		Check.that(FileSystem.listDir(sessions).length == 1, "and its session is kept");
+		DriveFile whole = self.sent(once, once.upload("", "root", "resume.bin", path, modified), "the next try finishes it");
+		string log = self.control("log?clear=1");
+		Check.that(log.contains(f"from 0: {size} bytes") && log.contains(f"from 300: {size - 300} bytes"), f"by sending only what the Drive did not have: {log}");
+		Check.that(self.times(log, "POST /upload/drive/v3/files") == 1, "in the one session it had opened");
+		string back = self.scratch + "/resumed";
+		Check.that(self.api.download(whole.id, 0LL, (long long)size - 1LL, back) && FileSystem.readText(back) == content, "and the file on the Drive is the file");
+		Check.that(FileSystem.listDir(sessions).length == 0, "after which the session is forgotten");
 
-        DriveApi patient = self.client("refresh-ok");  // a caller that waits gets through a cut in one call
-        patient.sessions = sessions;
-        patient.attempts = 3;
-        self.control("cut?bytes=10");
-        self.sent(patient, patient.upload("", "root", "patient.bin", path, modified), "a caller that retries is cut off and finishes in the same call");
-        log = self.control("log?clear=1");
-        Check.that(log.contains(f"from 10: {size - 10} bytes") && self.times(log, "POST /upload/drive/v3/files") == 1, "again from where the Drive had it");
+		DriveApi patient = self.client("refresh-ok");  // a caller that waits gets through a cut in one call
+		patient.sessions = sessions;
+		patient.attempts = 3;
+		self.control("cut?bytes=10");
+		self.sent(patient, patient.upload("", "root", "patient.bin", path, modified), "a caller that retries is cut off and finishes in the same call");
+		log = self.control("log?clear=1");
+		Check.that(log.contains(f"from 10: {size - 10} bytes") && self.times(log, "POST /upload/drive/v3/files") == 1, "again from where the Drive had it");
 
-        self.control("cut?bytes=300");
-        Check.that(once.upload("", "root", "changed.bin", path, modified) == null, "a third file is cut off");
-        string other = self.write("resume-longer.bin", content + "and one line more\n");
-        self.sent(once, once.upload("", "root", "changed.bin", other, modified + 1000LL), "the file changed before the next try, and is sent");
-        log = self.control("log?clear=1");
-        Check.that(self.times(log, "POST /upload/drive/v3/files") == 2 && log.contains(f"from 0: {size + 18} bytes") && !log.contains("from 300:"), "whole, in a new session: the old one held the start of another file");
+		self.control("cut?bytes=300");
+		Check.that(once.upload("", "root", "changed.bin", path, modified) == null, "a third file is cut off");
+		string other = self.write("resume-longer.bin", content + "and one line more\n");
+		self.sent(once, once.upload("", "root", "changed.bin", other, modified + 1000LL), "the file changed before the next try, and is sent");
+		log = self.control("log?clear=1");
+		Check.that(self.times(log, "POST /upload/drive/v3/files") == 2 && log.contains(f"from 0: {size + 18} bytes") && !log.contains("from 300:"), "whole, in a new session: the old one held the start of another file");
 
-        self.control("cut?bytes=300");
-        Check.that(once.upload("", "root", "forgotten.bin", other, modified) == null, "a fourth is cut off");
-        self.control("forget");
-        self.sent(once, once.upload("", "root", "forgotten.bin", other, modified), "a session the Drive no longer has is replaced by a new one");
-        Check.that(FileSystem.listDir(sessions).length == 0, "and nothing of the old one is kept");
+		self.control("cut?bytes=300");
+		Check.that(once.upload("", "root", "forgotten.bin", other, modified) == null, "a fourth is cut off");
+		self.control("forget");
+		self.sent(once, once.upload("", "root", "forgotten.bin", other, modified), "a session the Drive no longer has is replaced by a new one");
+		Check.that(FileSystem.listDir(sessions).length == 0, "and nothing of the old one is kept");
 
-        self.control("lose?count=1&status=503");
-        self.control("log?clear=1");
-        Check.that(once.upload("", "root", "answered.bin", other, modified) == null, "a fifth arrives, and its answer is lost");
-        DriveFile answered = self.sent(once, once.upload("", "root", "answered.bin", other, modified), "the next try asks the session, which has it all");
-        log = self.control("log?clear=1");
-        Check.that(self.times(log, "sent ") == 1 && self.times(log, "POST /upload/drive/v3/files") == 1, f"so nothing is sent twice and no second file is made: {log}");
-        DriveListing? named = self.api.named("root", "answered.bin");
-        Check.that(named != null && named.files.length == 1 && named.files.get(0).id == answered.id, "there is one file of that name");
+		self.control("lose?count=1&status=503");
+		self.control("log?clear=1");
+		Check.that(once.upload("", "root", "answered.bin", other, modified) == null, "a fifth arrives, and its answer is lost");
+		DriveFile answered = self.sent(once, once.upload("", "root", "answered.bin", other, modified), "the next try asks the session, which has it all");
+		log = self.control("log?clear=1");
+		Check.that(self.times(log, "sent ") == 1 && self.times(log, "POST /upload/drive/v3/files") == 1, f"so nothing is sent twice and no second file is made: {log}");
+		DriveListing? named = self.api.named("root", "answered.bin");
+		Check.that(named != null && named.files.length == 1 && named.files.get(0).id == answered.id, "there is one file of that name");
 
-        DriveApi plain = self.client("refresh-ok");  // without a folder for sessions nothing is kept
-        plain.attempts = 1;
-        self.control("cut?bytes=300");
-        Check.that(plain.upload("", "root", "plain.bin", path, modified) == null, "a caller that keeps no sessions is cut off");
-        self.sent(plain, plain.upload("", "root", "plain.bin", path, modified), "and sends the file again");
-        Check.that(self.control("log?clear=1").contains(f"from 0: {size} bytes") && FileSystem.listDir(sessions).length == 0, "from the start");
-    }
+		DriveApi plain = self.client("refresh-ok");  // without a folder for sessions nothing is kept
+		plain.attempts = 1;
+		self.control("cut?bytes=300");
+		Check.that(plain.upload("", "root", "plain.bin", path, modified) == null, "a caller that keeps no sessions is cut off");
+		self.sent(plain, plain.upload("", "root", "plain.bin", path, modified), "and sends the file again");
+		Check.that(self.control("log?clear=1").contains(f"from 0: {size} bytes") && FileSystem.listDir(sessions).length == 0, "from the start");
+	}
 
-    private void several() {
-        DriveFile one = self.must(self.api.upload("", "root", "one.bin", self.write("one.bin", "first of two"), -1LL), "a first file to fetch whole is uploaded");
-        DriveFile two = self.must(self.api.upload("", "root", "two.bin", self.write("two.bin", "second"), -1LL), "and a second");
-        Vector<bool> arrived = self.api.downloadWhole([one.id, two.id, "no-such-id"], [self.scratch + "/whole-1", self.scratch + "/whole-2", self.scratch + "/whole-3"]);
-        Check.that(arrived.get(0) && arrived.get(1) && !arrived.get(2), "several files are fetched at once, and a missing one is told apart");
-        Check.equal(FileSystem.readText(self.scratch + "/whole-1") + "|" + FileSystem.readText(self.scratch + "/whole-2"), "first of two|second", "each file lands under its own name");
-    }
+	private void several() {
+		DriveFile one = self.must(self.api.upload("", "root", "one.bin", self.write("one.bin", "first of two"), -1LL), "a first file to fetch whole is uploaded");
+		DriveFile two = self.must(self.api.upload("", "root", "two.bin", self.write("two.bin", "second"), -1LL), "and a second");
+		Vector<bool> arrived = self.api.downloadWhole([one.id, two.id, "no-such-id"], [self.scratch + "/whole-1", self.scratch + "/whole-2", self.scratch + "/whole-3"]);
+		Check.that(arrived.get(0) && arrived.get(1) && !arrived.get(2), "several files are fetched at once, and a missing one is told apart");
+		Check.equal(FileSystem.readText(self.scratch + "/whole-1") + "|" + FileSystem.readText(self.scratch + "/whole-2"), "first of two|second", "each file lands under its own name");
+	}
 
-    private void auth() {
-        string consoleFile = self.write("google-desktop.json", "{\"installed\":{\"client_id\":\"12345-desktop.apps.googleusercontent.com\",\"client_secret\":\"desktop-secret-value\"}}");
-        DriveCredentials? fromConsole = DriveCredentials.fromClientFile(consoleFile);
-        Check.that(fromConsole != null && fromConsole.clientId == "12345-desktop.apps.googleusercontent.com" && fromConsole.clientSecret == "desktop-secret-value", "Google Cloud Console desktop JSON provides an OAuth client");
-        Check.that(DriveCredentials.load(consoleFile) == null, "a client-only file is not accepted as a signed-in credential");
+	private void auth() {
+		string consoleFile = self.write("google-desktop.json", "{\"installed\":{\"client_id\":\"12345-desktop.apps.googleusercontent.com\",\"client_secret\":\"desktop-secret-value\"}}");
+		DriveCredentials? fromConsole = DriveCredentials.fromClientFile(consoleFile);
+		Check.that(fromConsole != null && fromConsole.clientId == "12345-desktop.apps.googleusercontent.com" && fromConsole.clientSecret == "desktop-secret-value", "Google Cloud Console desktop JSON provides an OAuth client");
+		Check.that(DriveCredentials.load(consoleFile) == null, "a client-only file is not accepted as a signed-in credential");
 
-        string flatFile = self.write("client-only.json", "{\"client_id\":\"flat-id\",\"client_secret\":\"flat-secret\"}");
-        DriveCredentials? fromFlat = DriveCredentials.fromClientFile(flatFile);
-        Check.that(fromFlat != null && fromFlat.clientId == "flat-id" && fromFlat.clientSecret == "flat-secret", "a flat client-only credentials file provides an OAuth client");
-        Check.that(DriveCredentials.fromClientFile(self.write("broken.json", "{bad")) == null, "broken JSON is refused as an OAuth client");
+		string flatFile = self.write("client-only.json", "{\"client_id\":\"flat-id\",\"client_secret\":\"flat-secret\"}");
+		DriveCredentials? fromFlat = DriveCredentials.fromClientFile(flatFile);
+		Check.that(fromFlat != null && fromFlat.clientId == "flat-id" && fromFlat.clientSecret == "flat-secret", "a flat client-only credentials file provides an OAuth client");
+		Check.that(DriveCredentials.fromClientFile(self.write("broken.json", "{bad")) == null, "broken JSON is refused as an OAuth client");
 
-        DriveCredentials? direct = DriveCredentials.fromClient(" direct-id ", " direct-secret \n");
-        Check.that(direct != null && direct.clientId == "direct-id" && direct.clientSecret == "direct-secret", "direct client options trim whitespace");
-        Check.that(DriveCredentials.fromClient("   ", "secret") == null, "an empty client id is refused");
+		DriveCredentials? direct = DriveCredentials.fromClient(" direct-id ", " direct-secret \n");
+		Check.that(direct != null && direct.clientId == "direct-id" && direct.clientSecret == "direct-secret", "direct client options trim whitespace");
+		Check.that(DriveCredentials.fromClient("   ", "secret") == null, "an empty client id is refused");
 
-        string rcloneFile = self.write("rclone.conf", "[gdrive]\nclient_id = rclone-id\nclient_secret = rclone-secret\ntoken = {\"refresh_token\":\"refresh-ok\"}\n[clientonly]\nclient_id = only-id\nclient_secret = only-secret\n");
-        DriveCredentials? rcloneFull = DriveCredentials.fromRclone(rcloneFile, "gdrive");
-        Check.that(rcloneFull != null && rcloneFull.clientId == "rclone-id" && rcloneFull.clientSecret == "rclone-secret" && rcloneFull.refreshToken == "refresh-ok", "--rclone with a token still loads");
-        Check.that(DriveCredentials.fromRclone(rcloneFile, "clientonly") == null, "Drive.api still refuses an rclone remote without a refresh token");
-        DriveCredentials? rcloneClient = DriveCredentials.fromRclone(rcloneFile, "clientonly", false);
-        Check.that(rcloneClient != null && rcloneClient.clientId == "only-id" && rcloneClient.clientSecret == "only-secret", "btrdrive auth --rclone accepts a client-only rclone remote");
+		string rcloneFile = self.write("rclone.conf", "[gdrive]\nclient_id = rclone-id\nclient_secret = rclone-secret\ntoken = {\"refresh_token\":\"refresh-ok\"}\n[clientonly]\nclient_id = only-id\nclient_secret = only-secret\n");
+		DriveCredentials? rcloneFull = DriveCredentials.fromRclone(rcloneFile, "gdrive");
+		Check.that(rcloneFull != null && rcloneFull.clientId == "rclone-id" && rcloneFull.clientSecret == "rclone-secret" && rcloneFull.refreshToken == "refresh-ok", "--rclone with a token still loads");
+		Check.that(DriveCredentials.fromRclone(rcloneFile, "clientonly") == null, "Drive.api still refuses an rclone remote without a refresh token");
+		DriveCredentials? rcloneClient = DriveCredentials.fromRclone(rcloneFile, "clientonly", false);
+		Check.that(rcloneClient != null && rcloneClient.clientId == "only-id" && rcloneClient.clientSecret == "only-secret", "btrdrive auth --rclone accepts a client-only rclone remote");
 
-        // Full PKCE sign-in against FakeDrive using the Google desktop client JSON (no rclone).
-        if (fromConsole == null) { throw "FAIL: expected desktop OAuth client from Google JSON"; }
-        DriveCredentials client = fromConsole;
-        int callbackPort = 18484;
-        string redirect = f"http://127.0.0.1:{callbackPort}/";
-        string verifier = Login.random(48);
-        string state = Login.random(18);
-        string challenge = Login.urlSafe(Login.fromHex(SHA256.digest(verifier)));
-        Vector<string> scopes = ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/pubsub"];
-        string authUrl = Login.authorizationUrl(client, scopes, redirect, state, challenge);
-        Check.that(authUrl.contains("client_id=12345-desktop.apps.googleusercontent.com") && authUrl.contains(f"state={state}") && authUrl.contains(f"code_challenge={challenge}"), "authorization URL carries client, state and PKCE challenge");
+		// Full PKCE sign-in against FakeDrive using the Google desktop client JSON (no rclone).
+		if (fromConsole == null) { throw "FAIL: expected desktop OAuth client from Google JSON"; }
+		DriveCredentials client = fromConsole;
+		int callbackPort = 18484;
+		string redirect = f"http://127.0.0.1:{callbackPort}/";
+		string verifier = Login.random(48);
+		string state = Login.random(18);
+		string challenge = Login.urlSafe(Login.fromHex(SHA256.digest(verifier)));
+		Vector<string> scopes = ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/pubsub"];
+		string authUrl = Login.authorizationUrl(client, scopes, redirect, state, challenge);
+		Check.that(authUrl.contains("client_id=12345-desktop.apps.googleusercontent.com") && authUrl.contains(f"state={state}") && authUrl.contains(f"code_challenge={challenge}"), "authorization URL carries client, state and PKCE challenge");
 
-        HTTPServer callback = HTTPServer(callbackPort);
-        callback.timeoutSecs = 2;
-        Check.that(callback.start(), "loopback OAuth callback listener starts");
-        // Queue a wrong-state request followed by the matching browser redirect before listen() drains both.
-        TCPStream wrong = TCPStream.connectHost("127.0.0.1", callbackPort, 2000);
-        Check.that(wrong.isOpen() && wrong.writeBytes(Bytes.fromString("GET /?state=wrong&code=bad HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), 2000), "wrong-state callback queued");
-        TCPStream right = TCPStream.connectHost("127.0.0.1", callbackPort, 2000);
-        Check.that(right.isOpen() && right.writeBytes(Bytes.fromString(f"GET /?state={state}&code=auth-code-ok HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), 2000), "valid callback queued");
-        string code = "";
-        try {
-            code = Login.listen(callback, state, 10);
-        } finally {
-            callback.stop();
-        }
-        Check.equal(code, "auth-code-ok", "listener ignores wrong state and returns the authorization code");
+		HTTPServer callback = HTTPServer(callbackPort);
+		callback.timeoutSecs = 2;
+		Check.that(callback.start(), "loopback OAuth callback listener starts");
+		// Queue a wrong-state request followed by the matching browser redirect before listen() drains both.
+		TCPStream wrong = TCPStream.connectHost("127.0.0.1", callbackPort, 2000);
+		Check.that(wrong.isOpen() && wrong.writeBytes(Bytes.fromString("GET /?state=wrong&code=bad HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), 2000), "wrong-state callback queued");
+		TCPStream right = TCPStream.connectHost("127.0.0.1", callbackPort, 2000);
+		Check.that(right.isOpen() && right.writeBytes(Bytes.fromString(f"GET /?state={state}&code=auth-code-ok HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), 2000), "valid callback queued");
+		string code = "";
+		try {
+			code = Login.listen(callback, state, 10);
+		} finally {
+			callback.stop();
+		}
+		Check.equal(code, "auth-code-ok", "listener ignores wrong state and returns the authorization code");
 
-        DriveCredentials granted = Login.exchange(client, code, redirect, verifier, self.transport, self.base + "/token");
-        Check.equal(granted.clientId, client.clientId, "exchanged credentials keep the client id");
-        Check.equal(granted.clientSecret, client.clientSecret, "exchanged credentials keep the client secret");
-        Check.equal(granted.refreshToken, "refresh-ok", "exchanged credentials receive the refresh token");
-        Check.that(granted.scope.contains("drive"), "exchanged credentials record granted scope");
+		DriveCredentials granted = Login.exchange(client, code, redirect, verifier, self.transport, self.base + "/token");
+		Check.equal(granted.clientId, client.clientId, "exchanged credentials keep the client id");
+		Check.equal(granted.clientSecret, client.clientSecret, "exchanged credentials keep the client secret");
+		Check.equal(granted.refreshToken, "refresh-ok", "exchanged credentials receive the refresh token");
+		Check.that(granted.scope.contains("drive"), "exchanged credentials record granted scope");
 
-        string savedPath = self.scratch + "/signed-in.json";
-        Login.save(granted, savedPath);
-        Check.that(FileSystem.stat(savedPath).permissions() == 0o600, "saved credentials are readable by owner only");
-        DriveCredentials? reloaded = DriveCredentials.load(savedPath);
-        Check.that(reloaded != null && reloaded.refreshToken == "refresh-ok", "saved credentials reload cleanly");
-        if (reloaded == null) { throw "FAIL: saved credentials failed to reload"; }
-        DriveApi signedIn = DriveApi(self.transport, reloaded);
-        signedIn.apiBase = self.base;
-        signedIn.tokenUrl = self.base + "/token";
-        string? root = signedIn.rootId();
-        Check.that(root != null && root == "root", "signed-in credentials access the Drive API");
-    }
+		string savedPath = self.scratch + "/signed-in.json";
+		Login.save(granted, savedPath);
+		Check.that(FileSystem.stat(savedPath).permissions() == 0o600, "saved credentials are readable by owner only");
+		DriveCredentials? reloaded = DriveCredentials.load(savedPath);
+		Check.that(reloaded != null && reloaded.refreshToken == "refresh-ok", "saved credentials reload cleanly");
+		if (reloaded == null) { throw "FAIL: saved credentials failed to reload"; }
+		DriveApi signedIn = DriveApi(self.transport, reloaded);
+		signedIn.apiBase = self.base;
+		signedIn.tokenUrl = self.base + "/token";
+		string? root = signedIn.rootId();
+		Check.that(root != null && root == "root", "signed-in credentials access the Drive API");
+	}
 
-    private void thumbnails() {
-        Image sample = Image(12, 8);
-        sample.fill(RGBA(220, 40, 60));
-        Bytes rawPng = PNG.encode(sample);
+	private void thumbnails() {
+		Image sample = Image(12, 8);
+		sample.fill(RGBA(220, 40, 60));
+		Bytes rawPng = PNG.encode(sample);
 
-        DriveFile photo = self.must(self.api.upload("", "root", "thumb-test.png", self.write("thumb-test.png", "not-fetched-content"), -1LL), "a file for thumbnail test is uploaded");
-        string thumbFile = self.scratch + "/raw-thumb.png";
-        Check.that(File(thumbFile, "wb").writeBytes(rawPng), "wrote raw thumbnail");
-        TransportResponse attached = self.transport.upload("POST", f"{self.base}/__control/thumbnail?id={photo.id}", [], thumbFile, 0LL);
-        Check.that(attached.ok(), "fake Drive accepts a thumbnail for the file");
-        DriveFile described = self.must(self.api.file(photo.id), "file metadata returns thumbnailLink");
-        Check.that(described.thumbnailLink.contains(f"/thumbnails/{photo.id}"), f"thumbnailLink points at the preview endpoint: {described.thumbnailLink}");
-        self.control("log?clear=1");
-        string fetched = self.scratch + "/fetched-thumb.png";
-        Check.that(self.api.downloadThumbnail(described.thumbnailLink, fetched) == 200, "downloadThumbnail fetches the preview");
-        Check.that(FileSystem.readBytes(fetched) == rawPng, "downloaded thumbnail matches exactly");
-        Check.that(!self.control("log").contains("bytes="), "fetching a thumbnail never fetches file content");
-    }
+		DriveFile photo = self.must(self.api.upload("", "root", "thumb-test.png", self.write("thumb-test.png", "not-fetched-content"), -1LL), "a file for thumbnail test is uploaded");
+		string thumbFile = self.scratch + "/raw-thumb.png";
+		Check.that(File(thumbFile, "wb").writeBytes(rawPng), "wrote raw thumbnail");
+		TransportResponse attached = self.transport.upload("POST", f"{self.base}/__control/thumbnail?id={photo.id}", [], thumbFile, 0LL);
+		Check.that(attached.ok(), "fake Drive accepts a thumbnail for the file");
+		DriveFile described = self.must(self.api.file(photo.id), "file metadata returns thumbnailLink");
+		Check.that(described.thumbnailLink.contains(f"/thumbnails/{photo.id}"), f"thumbnailLink points at the preview endpoint: {described.thumbnailLink}");
+		self.control("log?clear=1");
+		string fetched = self.scratch + "/fetched-thumb.png";
+		Check.that(self.api.downloadThumbnail(described.thumbnailLink, fetched) == 200, "downloadThumbnail fetches the preview");
+		Check.that(FileSystem.readBytes(fetched) == rawPng, "downloaded thumbnail matches exactly");
+		Check.that(!self.control("log").contains("bytes="), "fetching a thumbnail never fetches file content");
+	}
 
-    private void securityHardening() {
-        // 1. Scratch dir is 0700 and production Transport strictly refuses HTTP and non-HTTPS schemes.
-        Check.that(FileSystem.stat(self.scratch + "/transport").permissions() == 0o700, "transport scratch directory is locked to 0700");
-        Transport strict = Transport(self.scratch + "/strict-transport");
-        Check.that(FileSystem.stat(self.scratch + "/strict-transport").permissions() == 0o700, "strict transport scratch directory is locked to 0700");
-        Check.that(!strict.isUrlAllowed(self.base + "/drive/v3/files/root"), "production Transport rejects http://127.0.0.1 by default");
-        Check.that(!strict.isUrlAllowed("http://example.com/drive"), "production Transport rejects remote http://");
-        Check.that(!strict.isUrlAllowed("file:///etc/passwd"), "production Transport rejects file://");
-        Check.that(strict.isUrlAllowed("https://www.googleapis.com/drive/v3/files/root"), "production Transport allows https://");
-        TransportResponse refusedHttp = strict.send("GET", self.base + "/drive/v3/files/root", []);
-        Check.that(!refusedHttp.answered() && refusedHttp.error.contains("non-HTTPS"), f"strict Transport refuses HTTP before invoking curl: {refusedHttp.error}");
-        TransportFlight refusedFlight = strict.beginDownload(self.base + "/drive/v3/files/root", [], self.scratch + "/never-written");
-        TransportResponse refusedDownload = strict.landedDownload(refusedFlight);
-        Check.that(!refusedDownload.answered() && refusedDownload.error.contains("non-HTTPS"), "strict Transport refuses HTTP downloads");
-        Check.that(!FileSystem.exists(self.scratch + "/never-written"), "refused download creates no output file");
+	private void securityHardening() {
+		// 1. Scratch dir is 0700 and production Transport strictly refuses HTTP and non-HTTPS schemes.
+		Check.that(FileSystem.stat(self.scratch + "/transport").permissions() == 0o700, "transport scratch directory is locked to 0700");
+		Transport strict = Transport(self.scratch + "/strict-transport");
+		Check.that(FileSystem.stat(self.scratch + "/strict-transport").permissions() == 0o700, "strict transport scratch directory is locked to 0700");
+		Check.that(!strict.isUrlAllowed(self.base + "/drive/v3/files/root"), "production Transport rejects http://127.0.0.1 by default");
+		Check.that(!strict.isUrlAllowed("http://example.com/drive"), "production Transport rejects remote http://");
+		Check.that(!strict.isUrlAllowed("file:///etc/passwd"), "production Transport rejects file://");
+		Check.that(strict.isUrlAllowed("https://www.googleapis.com/drive/v3/files/root"), "production Transport allows https://");
+		TransportResponse refusedHttp = strict.send("GET", self.base + "/drive/v3/files/root", []);
+		Check.that(!refusedHttp.answered() && refusedHttp.error.contains("non-HTTPS"), f"strict Transport refuses HTTP before invoking curl: {refusedHttp.error}");
+		TransportFlight refusedFlight = strict.beginDownload(self.base + "/drive/v3/files/root", [], self.scratch + "/never-written");
+		TransportResponse refusedDownload = strict.landedDownload(refusedFlight);
+		Check.that(!refusedDownload.answered() && refusedDownload.error.contains("non-HTTPS"), "strict Transport refuses HTTP downloads");
+		Check.that(!FileSystem.exists(self.scratch + "/never-written"), "refused download creates no output file");
 
-        // 2. DriveFile.isValidId allowlist rejects traversal, slashes, whitespace, empty, and >256-char IDs.
-        Check.that(DriveFile.isValidId("root") && DriveFile.isValidId("1aB_-99"), "valid Drive IDs pass allowlist");
-        Check.that(!DriveFile.isValidId("") && !DriveFile.isValidId("../etc") && !DriveFile.isValidId("a/b") && !DriveFile.isValidId("bad id") && !DriveFile.isValidId("a.b"), "unsafe Drive IDs are rejected");
-        string tooLong = "";
-        for (int i = 0; i < 257; i++) { tooLong = tooLong + "a"; }
-        Check.that(!DriveFile.isValidId(tooLong), "Drive IDs longer than 256 characters are rejected");
-        self.control("log?clear=1");
-        Check.that(self.api.file("../etc/passwd") == null && self.refused(self.api, DRIVE_INVALID, false), "DriveApi refuses invalid file id locally");
-        Check.that(self.control("log").trim().isEmpty(), "rejected invalid file id sends zero HTTP requests");
+		// 2. DriveFile.isValidId allowlist rejects traversal, slashes, whitespace, empty, and >256-char IDs.
+		Check.that(DriveFile.isValidId("root") && DriveFile.isValidId("1aB_-99"), "valid Drive IDs pass allowlist");
+		Check.that(!DriveFile.isValidId("") && !DriveFile.isValidId("../etc") && !DriveFile.isValidId("a/b") && !DriveFile.isValidId("bad id") && !DriveFile.isValidId("a.b"), "unsafe Drive IDs are rejected");
+		string tooLong = "";
+		for (int i = 0; i < 257; i++) { tooLong = tooLong + "a"; }
+		Check.that(!DriveFile.isValidId(tooLong), "Drive IDs longer than 256 characters are rejected");
+		self.control("log?clear=1");
+		Check.that(self.api.file("../etc/passwd") == null && self.refused(self.api, DRIVE_INVALID, false), "DriveApi refuses invalid file id locally");
+		Check.that(self.control("log").trim().isEmpty(), "rejected invalid file id sends zero HTTP requests");
 
-        // 3. Non-JSON 502 and captive-portal HTML responses never crash or falsely revoke OAuth credentials.
-        DriveApi once = self.client("refresh-ok");
-        once.attempts = 1;
-        Check.that(once.rootId() != null, "fresh client acquires access token before HTML fault tests");
-        long long nowUnix = DateTime.nowUtc().toUnix();
-        long long expUnix = once.accessExpiresUnixSeconds();
-        Check.that(expUnix >= nowUnix + 3400LL && expUnix <= nowUnix + 3700LL, f"OAuth token expiry uses wall-clock Unix epoch ({expUnix} vs now {nowUnix})");
+		// 3. Non-JSON 502 and captive-portal HTML responses never crash or falsely revoke OAuth credentials.
+		DriveApi once = self.client("refresh-ok");
+		once.attempts = 1;
+		Check.that(once.rootId() != null, "fresh client acquires access token before HTML fault tests");
+		long long nowUnix = DateTime.nowUtc().toUnix();
+		long long expUnix = once.accessExpiresUnixSeconds();
+		Check.that(expUnix >= nowUnix + 3400LL && expUnix <= nowUnix + 3700LL, f"OAuth token expiry uses wall-clock Unix epoch ({expUnix} vs now {nowUnix})");
 
-        self.control("raw?count=1&status=502&target=api", "<html><body><h1>502 Bad Gateway</h1></body></html>");
-        Check.that(once.rootId() == null && self.refused(once, DRIVE_SERVER, true), "502 HTML on API endpoint is classified as transient server error without JSON parse crash");
+		self.control("raw?count=1&status=502&target=api", "<html><body><h1>502 Bad Gateway</h1></body></html>");
+		Check.that(once.rootId() == null && self.refused(once, DRIVE_SERVER, true), "502 HTML on API endpoint is classified as transient server error without JSON parse crash");
 
-        self.control("raw?count=1&status=200&target=api", "<html><body>Captive Portal Wi-Fi Sign In</body></html>");
-        Check.that(once.rootId() == null && self.refused(once, DRIVE_NETWORK, true), "200 captive-portal HTML on API endpoint is classified as transient network error without crash");
+		self.control("raw?count=1&status=200&target=api", "<html><body>Captive Portal Wi-Fi Sign In</body></html>");
+		Check.that(once.rootId() == null && self.refused(once, DRIVE_NETWORK, true), "200 captive-portal HTML on API endpoint is classified as transient network error without crash");
 
-        self.control("expire");
-        once.setAccessExpiresUnixSeconds(0LL);
-        self.control("raw?count=1&status=502&target=token", "<html><body>502 Bad Gateway</body></html>");
-        Check.that(once.rootId() == null && self.refused(once, DRIVE_SERVER, true), "502 HTML on token endpoint does NOT falsely revoke sign-in");
+		self.control("expire");
+		once.setAccessExpiresUnixSeconds(0LL);
+		self.control("raw?count=1&status=502&target=token", "<html><body>502 Bad Gateway</body></html>");
+		Check.that(once.rootId() == null && self.refused(once, DRIVE_SERVER, true), "502 HTML on token endpoint does NOT falsely revoke sign-in");
 
-        self.control("raw?count=1&status=200&target=token", "<html><body>Captive Portal</body></html>");
-        Check.that(once.rootId() == null && self.refused(once, DRIVE_NETWORK, true), "200 captive-portal HTML on token endpoint is transient network error and does not crash");
+		self.control("raw?count=1&status=200&target=token", "<html><body>Captive Portal</body></html>");
+		Check.that(once.rootId() == null && self.refused(once, DRIVE_NETWORK, true), "200 captive-portal HTML on token endpoint is transient network error and does not crash");
 
-        // 4. Token directory is locked to 0700 and credentials file to 0600.
-        string tokenDir = self.scratch + "/secure-tokens/nested";
-        string tokenPath = tokenDir + "/credentials.json";
-        DriveCredentials creds = DriveCredentials();
-        creds.clientId = "cid";
-        creds.clientSecret = "csec";
-        creds.refreshToken = "refresh-ok";
-        Login.save(creds, tokenPath);
-        Check.that(FileSystem.stat(tokenDir).permissions() == 0o700, "token directory is locked to 0700");
-        Check.that(FileSystem.stat(tokenPath).permissions() == 0o600, "token file is locked to 0600");
+		// 4. Token directory is locked to 0700 and credentials file to 0600.
+		string tokenDir = self.scratch + "/secure-tokens/nested";
+		string tokenPath = tokenDir + "/credentials.json";
+		DriveCredentials creds = DriveCredentials();
+		creds.clientId = "cid";
+		creds.clientSecret = "csec";
+		creds.refreshToken = "refresh-ok";
+		Login.save(creds, tokenPath);
+		Check.that(FileSystem.stat(tokenDir).permissions() == 0o700, "token directory is locked to 0700");
+		Check.that(FileSystem.stat(tokenPath).permissions() == 0o600, "token file is locked to 0600");
 
-        // 5. Transport.abandon() cleanly terminates a stalled curl download and removes temp files.
-        DriveFile slowFile = self.must(self.api.upload("", "root", "stalled.bin", self.write("stalled.bin", "payload"), -1LL), "upload file for abandon test");
-        self.control(f"stall?on=download&target={slowFile.id}&seconds=8");
-        string abandonOut = self.scratch + "/abandoned.bin";
-        TransportFlight flight = self.transport.beginDownload(f"{self.base}/drive/v3/files/{slowFile.id}?alt=media", ["Authorization: Bearer access-1"], abandonOut);
-        Check.that(self.transport.flying(flight), "stalled download flight is running before abandon");
-        self.transport.abandon(flight);
-        Check.that(!self.transport.flying(flight), "abandoned download flight is stopped immediately");
-        Check.that(!FileSystem.exists(abandonOut), "abandoned download removes partial target file");
-    }
+		// 5. Transport.abandon() cleanly terminates a stalled curl download and removes temp files.
+		DriveFile slowFile = self.must(self.api.upload("", "root", "stalled.bin", self.write("stalled.bin", "payload"), -1LL), "upload file for abandon test");
+		self.control(f"stall?on=download&target={slowFile.id}&seconds=8");
+		string abandonOut = self.scratch + "/abandoned.bin";
+		TransportFlight flight = self.transport.beginDownload(f"{self.base}/drive/v3/files/{slowFile.id}?alt=media", ["Authorization: Bearer access-1"], abandonOut);
+		Check.that(self.transport.flying(flight), "stalled download flight is running before abandon");
+		self.transport.abandon(flight);
+		Check.that(!self.transport.flying(flight), "abandoned download flight is stopped immediately");
+		Check.that(!FileSystem.exists(abandonOut), "abandoned download removes partial target file");
+	}
 
-    private void secrets() {  // last: judges every request made above
-        Vector<string> arguments = Strings.split(FileSystem.readText(self.recorded), "\n");
-        int requests = 0;
-        bool sawProto = false;
-        bool sawFailWithBody = false;
-        for argument in arguments {
-            if (argument == "--config") { requests++; }
-            if (argument == "--proto") { sawProto = true; }
-            if (argument == "--fail-with-body") { sawFailWithBody = true; }
-            Check.that(!argument.contains("Bearer") && !argument.toLower().contains("authorization") && !argument.contains("access-"), f"no command line carries the sign-in: {argument}");
-            Check.that(!argument.contains("desktop-secret-value") && !argument.contains("refresh-ok"), f"no command line carries OAuth secrets: {argument}");
-            Check.that(!argument.contains("://"), f"no command line carries an address, which may hold an upload session: {argument}");
-        }
-        Check.that(sawProto && sawFailWithBody, "curl invocations enforce --proto and --fail-with-body");
-        Check.that(requests > 40, f"the requests above were recorded ({requests})");
-        Check.that(FileSystem.listDir(self.scratch + "/transport").length == 0, "and no request's private file is left behind");
-    }
+	private void secrets() {  // last: judges every request made above
+		Vector<string> arguments = Strings.split(FileSystem.readText(self.recorded), "\n");
+		int requests = 0;
+		bool sawProto = false;
+		bool sawFailWithBody = false;
+		for argument in arguments {
+			if (argument == "--config") { requests++; }
+			if (argument == "--proto") { sawProto = true; }
+			if (argument == "--fail-with-body") { sawFailWithBody = true; }
+			Check.that(!argument.contains("Bearer") && !argument.toLower().contains("authorization") && !argument.contains("access-"), f"no command line carries the sign-in: {argument}");
+			Check.that(!argument.contains("desktop-secret-value") && !argument.contains("refresh-ok"), f"no command line carries OAuth secrets: {argument}");
+			Check.that(!argument.contains("://"), f"no command line carries an address, which may hold an upload session: {argument}");
+		}
+		Check.that(sawProto && sawFailWithBody, "curl invocations enforce --proto and --fail-with-body");
+		Check.that(requests > 40, f"the requests above were recorded ({requests})");
+		Check.that(FileSystem.listDir(self.scratch + "/transport").length == 0, "and no request's private file is left behind");
+	}
 
-    public void run() {
-        self.timestamps();
-        self.files();
-        self.listing();
-        self.changes();
-        self.faults();
-        self.resumed();
-        self.several();
-        self.auth();
-        self.thumbnails();
-        self.securityHardening();
-        self.secrets();
-    }
+	public void run() {
+		self.timestamps();
+		self.files();
+		self.listing();
+		self.changes();
+		self.faults();
+		self.resumed();
+		self.several();
+		self.auth();
+		self.thumbnails();
+		self.securityHardening();
+		self.secrets();
+	}
 }
 
 int main(Vector<string> given) {
-    try {
-        CLIArgs args = CLIArgs.from(given);
-        string usage = "usage: btrdrive-remote-contract PORT SCRATCH CURL-ARGUMENTS";
-        RemoteContract(args.require(0, usage), args.require(1, usage), args.require(2, usage)).run();
-        print("PASS: the Drive API client");
-        return 0;
-    } catch (string error) {
-        print(error);
-        return 1;
-    }
-    return 1;
+	try {
+		CLIArgs args = CLIArgs.from(given);
+		string usage = "usage: btrdrive-remote-contract PORT SCRATCH CURL-ARGUMENTS";
+		RemoteContract(args.require(0, usage), args.require(1, usage), args.require(2, usage)).run();
+		print("PASS: the Drive API client");
+		return 0;
+	} catch (string error) {
+		print(error);
+		return 1;
+	}
+	return 1;
 }

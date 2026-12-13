@@ -3,18 +3,18 @@ import Library.System.FileSystem;
 import ./StoreFile.btrc;
 
 class StoreFormat {  // which shape of store this client reads and writes
-    class int current() { return 1; }  // raised when what is kept on disk changes shape
+	class int current() { return 1; }  // raised when what is kept on disk changes shape
 
-    // Before anything in a store is touched. A store with no word of its format is one from before there was a word: format 1.
-    class void accept(string root) {
-        string file = root + "/format";
-        if (!FileSystem.exists(file)) { return; }
-        string written = FileSystem.readText(file).trim();
-        if (written != f"{StoreFormat.current()}") { throw f"The store at {root} is in format '{written}' and this client reads format {StoreFormat.current()}; nothing in it was touched"; }
-    }
+	// Before anything in a store is touched. A store with no word of its format is one from before there was a word: format 1.
+	class void accept(string root) {
+		string file = root + "/format";
+		if (!FileSystem.exists(file)) { return; }
+		string written = FileSystem.readText(file).trim();
+		if (written != f"{StoreFormat.current()}") { throw f"The store at {root} is in format '{written}' and this client reads format {StoreFormat.current()}; nothing in it was touched"; }
+	}
 
-    class void mark(string root) {  // once its folders are there
-        string file = root + "/format";
-        if (!FileSystem.exists(file) && !StorePaths.writeAtomic(file, f"{StoreFormat.current()}\n", 0o600)) { throw f"Cannot prepare the store at {root}"; }
-    }
+	class void mark(string root) {  // once its folders are there
+		string file = root + "/format";
+		if (!FileSystem.exists(file) && !StorePaths.writeAtomic(file, f"{StoreFormat.current()}\n", 0o600)) { throw f"Cannot prepare the store at {root}"; }
+	}
 }

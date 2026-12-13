@@ -2,249 +2,249 @@
 // One file or folder of the store, open. Everything the client knows about an
 // entry is kept on the entry itself, as attributes and as which ranges hold data.
 class StoreFile {
-    private int descriptor = -1;
+	private int descriptor = -1;
 
-    private StoreFile(int descriptor) { self.descriptor = descriptor; }
+	private StoreFile(int descriptor) { self.descriptor = descriptor; }
 
-    class StoreFile? open(string path, bool write = false, bool create = false) {
-        int descriptor = btrdriveOpen(path, create ? 2 : write ? 1 : 0);
-        return descriptor < 0 ? null : StoreFile(descriptor);
-    }
+	class StoreFile? open(string path, bool write = false, bool create = false) {
+		int descriptor = btrdriveOpen(path, create ? 2 : write ? 1 : 0);
+		return descriptor < 0 ? null : StoreFile(descriptor);
+	}
 
-    // The file a path descriptor names, such as one a forwarding filesystem holds.
-    class StoreFile? reopen(int pathDescriptor, bool write = false) {
-        int descriptor = btrdriveReopen(pathDescriptor, write ? 1 : 0);
-        return descriptor < 0 ? null : StoreFile(descriptor);
-    }
+	// The file a path descriptor names, such as one a forwarding filesystem holds.
+	class StoreFile? reopen(int pathDescriptor, bool write = false) {
+		int descriptor = btrdriveReopen(pathDescriptor, write ? 1 : 0);
+		return descriptor < 0 ? null : StoreFile(descriptor);
+	}
 
-    // The same, opened the way a program asked for: to write, to append, emptied.
-    class StoreFile? reopenAs(int pathDescriptor, int flags) {
-        int descriptor = btrdriveReopenFlags(pathDescriptor, flags);
-        return descriptor < 0 ? null : StoreFile(descriptor);
-    }
+	// The same, opened the way a program asked for: to write, to append, emptied.
+	class StoreFile? reopenAs(int pathDescriptor, int flags) {
+		int descriptor = btrdriveReopenFlags(pathDescriptor, flags);
+		return descriptor < 0 ? null : StoreFile(descriptor);
+	}
 
-    public int handle() { return self.descriptor; }
+	public int handle() { return self.descriptor; }
 
-    // The size and time as one value: what a file looked like when both sides last agreed on it.
-    public string shape() { return f"{self.size()}:{self.modified()}"; }
+	// The size and time as one value: what a file looked like when both sides last agreed on it.
+	public string shape() { return f"{self.size()}:{self.modified()}"; }
 
-    // Give the descriptor to someone who will close it.
-    public int detach() {
-        int descriptor = self.descriptor;
-        self.descriptor = -1;
-        return descriptor;
-    }
+	// Give the descriptor to someone who will close it.
+	public int detach() {
+		int descriptor = self.descriptor;
+		self.descriptor = -1;
+		return descriptor;
+	}
 
-    // Read up to `size` bytes at `offset`. Returns null on I/O error (check StorePaths.lastErrno());
-    // returns empty Bytes() on genuine EOF.
-    public Bytes? tryRead(long long offset, int size) {
-        BtrDriveBufferHandle? buffer = btrdriveReadAtBytes(self.descriptor, size, offset);
-        if (buffer == null) { return null; }
-        Bytes? out = btrdriveBufferBytes(buffer);
-        return out == null ? Bytes() : out;
-    }
+	// Read up to `size` bytes at `offset`. Returns null on I/O error (check StorePaths.lastErrno());
+	// returns empty Bytes() on genuine EOF.
+	public Bytes? tryRead(long long offset, int size) {
+		BtrDriveBufferHandle? buffer = btrdriveReadAtBytes(self.descriptor, size, offset);
+		if (buffer == null) { return null; }
+		Bytes? out = btrdriveBufferBytes(buffer);
+		return out == null ? Bytes() : out;
+	}
 
-    // Read up to `size` bytes at `offset`, throwing on I/O error rather than masking it as EOF.
-    public Bytes read(long long offset, int size) {
-        Bytes? data = self.tryRead(offset, size);
-        if (data == null) { throw f"Read failed at offset {offset} (errno {StorePaths.lastErrno()})"; }
-        return data;
-    }
+	// Read up to `size` bytes at `offset`, throwing on I/O error rather than masking it as EOF.
+	public Bytes read(long long offset, int size) {
+		Bytes? data = self.tryRead(offset, size);
+		if (data == null) { throw f"Read failed at offset {offset} (errno {StorePaths.lastErrno()})"; }
+		return data;
+	}
 
-    public void close() {
-        if (self.descriptor >= 0) { btrdriveCloseDescriptor(self.descriptor); }
-        self.descriptor = -1;
-    }
+	public void close() {
+		if (self.descriptor >= 0) { btrdriveCloseDescriptor(self.descriptor); }
+		self.descriptor = -1;
+	}
 
-    public void __del__() { self.close(); }
+	public void __del__() { self.close(); }
 
-    public string attribute(string name) {  // empty when unset
-        BtrDriveTextHandle? text = btrdriveAttributeText(self.descriptor, f"user.drive.{name}");
-        if (text == null) { return ""; }
-        string? out = btrdriveTextValue(text);
-        return out == null ? "" : out;
-    }
+	public string attribute(string name) {  // empty when unset
+		BtrDriveTextHandle? text = btrdriveAttributeText(self.descriptor, f"user.drive.{name}");
+		if (text == null) { return ""; }
+		string? out = btrdriveTextValue(text);
+		return out == null ? "" : out;
+	}
 
-    public bool setAttribute(string name, string value) { return btrdriveSetAttribute(self.descriptor, f"user.drive.{name}", value) == 0; }
+	public bool setAttribute(string name, string value) { return btrdriveSetAttribute(self.descriptor, f"user.drive.{name}", value) == 0; }
 
-    public bool removeAttribute(string name) { return btrdriveRemoveAttribute(self.descriptor, f"user.drive.{name}") == 0; }
+	public bool removeAttribute(string name) { return btrdriveRemoveAttribute(self.descriptor, f"user.drive.{name}") == 0; }
 
-    public long long size() { return btrdriveStatSize(self.descriptor); }
+	public long long size() { return btrdriveStatSize(self.descriptor); }
 
-    public long long blocks() { return btrdriveStatBlocks(self.descriptor); }  // 512-byte units actually on disk
+	public long long blocks() { return btrdriveStatBlocks(self.descriptor); }  // 512-byte units actually on disk
 
-    public int links() { return btrdriveStatLinks(self.descriptor); }  // how many names the file has
+	public int links() { return btrdriveStatLinks(self.descriptor); }  // how many names the file has
 
-    public long long number() { return btrdriveStatNumber(self.descriptor); }
+	public long long number() { return btrdriveStatNumber(self.descriptor); }
 
-    public long long modified() { return btrdriveStatModifiedMs(self.descriptor); }  // milliseconds
+	public long long modified() { return btrdriveStatModifiedMs(self.descriptor); }  // milliseconds
 
-    public long long accessed() { return btrdriveStatAccessedSec(self.descriptor); }  // seconds
+	public long long accessed() { return btrdriveStatAccessedSec(self.descriptor); }  // seconds
 
-    public bool setAccessed(long long seconds) { return btrdriveSetAccessed(self.descriptor, (long)seconds) == 0; }
+	public bool setAccessed(long long seconds) { return btrdriveSetAccessed(self.descriptor, (long)seconds) == 0; }
 
-    // Give back the file's blocks and mark it not downloaded. False, and nothing done, while anything has it open.
-    public bool evict() { return btrdriveEvict(self.descriptor) == 0; }
+	// Give back the file's blocks and mark it not downloaded. False, and nothing done, while anything has it open.
+	public bool evict() { return btrdriveEvict(self.descriptor) == 0; }
 
-    // Take `source`'s contents without copying them, where the filesystem can share blocks.
-    public bool cloneFrom(StoreFile source) { return btrdriveClone(self.descriptor, source.handle()) == 0; }
+	// Take `source`'s contents without copying them, where the filesystem can share blocks.
+	public bool cloneFrom(StoreFile source) { return btrdriveClone(self.descriptor, source.handle()) == 0; }
 
-    public bool resize(long long size) { return btrdriveResize(self.descriptor, (long)size) == 0; }
+	public bool resize(long long size) { return btrdriveResize(self.descriptor, (long)size) == 0; }
 
-    public bool setModified(long long milliseconds) { return btrdriveSetModified(self.descriptor, (long)(milliseconds / 1000LL), (long)(milliseconds % 1000LL) * 1000000L) == 0; }
+	public bool setModified(long long milliseconds) { return btrdriveSetModified(self.descriptor, (long)(milliseconds / 1000LL), (long)(milliseconds % 1000LL) * 1000000L) == 0; }
 
-    // Forget the downloaded bytes of a range. Only whole 4 KiB blocks can go; a punch that is not aligned would write zeros instead.
-    public bool drop(long long offset, long long length) {
-        long long first = (offset + 4095LL) / 4096LL * 4096LL;
-        long long last = (offset + length) / 4096LL * 4096LL;
-        return last <= first || btrdriveRelease(self.descriptor, (long)first, (long)(last - first)) == 0;
-    }
+	// Forget the downloaded bytes of a range. Only whole 4 KiB blocks can go; a punch that is not aligned would write zeros instead.
+	public bool drop(long long offset, long long length) {
+		long long first = (offset + 4095LL) / 4096LL * 4096LL;
+		long long last = (offset + length) / 4096LL * 4096LL;
+		return last <= first || btrdriveRelease(self.descriptor, (long)first, (long)(last - first)) == 0;
+	}
 
-    // Forget everything downloaded and take a new size.
-    public bool empty(long long size) { return btrdriveResize(self.descriptor, 0L) == 0 && btrdriveResize(self.descriptor, (long)size) == 0; }
+	// Forget everything downloaded and take a new size.
+	public bool empty(long long size) { return btrdriveResize(self.descriptor, 0L) == 0 && btrdriveResize(self.descriptor, (long)size) == 0; }
 
-    // The first byte at or after `offset` that is not downloaded, or -1 when the rest is.
-    public long long firstMissing(long long offset) {
-        long long size = self.size();
-        if (offset >= size) { return -1LL; }
-        long hole = btrdriveSeek(self.descriptor, (long)offset, 1);
-        return hole < 0L || (long long)hole >= size ? -1LL : (long long)hole;
-    }
+	// The first byte at or after `offset` that is not downloaded, or -1 when the rest is.
+	public long long firstMissing(long long offset) {
+		long long size = self.size();
+		if (offset >= size) { return -1LL; }
+		long hole = btrdriveSeek(self.descriptor, (long)offset, 1);
+		return hole < 0L || (long long)hole >= size ? -1LL : (long long)hole;
+	}
 
-    // Where the downloaded bytes at or after `offset` start, or the size when there are none.
-    public long long firstPresent(long long offset) {
-        long data = btrdriveSeek(self.descriptor, (long)offset, 0);
-        return data < 0L ? self.size() : (long long)data;
-    }
+	// Where the downloaded bytes at or after `offset` start, or the size when there are none.
+	public long long firstPresent(long long offset) {
+		long data = btrdriveSeek(self.descriptor, (long)offset, 0);
+		return data < 0L ? self.size() : (long long)data;
+	}
 
-    public bool has(long long offset, long long length) {
-        long long missing = self.firstMissing(offset);
-        return missing < 0LL || missing >= offset + length;
-    }
+	public bool has(long long offset, long long length) {
+		long long missing = self.firstMissing(offset);
+		return missing < 0LL || missing >= offset + length;
+	}
 
-    public bool complete() { return self.firstMissing(0LL) < 0LL; }
+	public bool complete() { return self.firstMissing(0LL) < 0LL; }
 
-    public long long lacking() {  // how many of its bytes are not downloaded
-        long long size = self.size();
-        long long lacking = 0LL;
-        long long at = 0LL;
-        while (at < size) {
-            long long missing = self.firstMissing(at);
-            if (missing < 0LL) { break; }
-            at = self.firstPresent(missing);
-            lacking += at - missing;
-        }
-        return lacking;
-    }
+	public long long lacking() {  // how many of its bytes are not downloaded
+		long long size = self.size();
+		long long lacking = 0LL;
+		long long at = 0LL;
+		while (at < size) {
+			long long missing = self.firstMissing(at);
+			if (missing < 0LL) { break; }
+			at = self.firstPresent(missing);
+			lacking += at - missing;
+		}
+		return lacking;
+	}
 
-    // Put `length` bytes from `sourceOffset` in `source` at `targetOffset`.
-    public bool copyRange(long long targetOffset, StoreFile source, long long sourceOffset, long long length) { return btrdriveCopyRange(self.descriptor, (long)targetOffset, source.handle(), (long)sourceOffset, (long)length) == 0; }
+	// Put `length` bytes from `sourceOffset` in `source` at `targetOffset`.
+	public bool copyRange(long long targetOffset, StoreFile source, long long sourceOffset, long long length) { return btrdriveCopyRange(self.descriptor, (long)targetOffset, source.handle(), (long)sourceOffset, (long)length) == 0; }
 
-    // Put the first `length` bytes of the file `source` at `offset`.
-    public bool fill(long long offset, StoreFile source, long long length) { return btrdriveCopyInto(self.descriptor, (long)offset, source.handle(), (long)length) == 0; }
+	// Put the first `length` bytes of the file `source` at `offset`.
+	public bool fill(long long offset, StoreFile source, long long length) { return btrdriveCopyInto(self.descriptor, (long)offset, source.handle(), (long)length) == 0; }
 
-    public bool synchronize() { return btrdriveSynchronize(self.descriptor) == 0; }
+	public bool synchronize() { return btrdriveSynchronize(self.descriptor) == 0; }
 }
 
 class StorePaths {  // the calls on paths the store needs
-    class bool append(string path, string line) { return btrdriveAppend(path, line + "\n") == 0; }
+	class bool append(string path, string line) { return btrdriveAppend(path, line + "\n") == 0; }
 
-    // Atomic durable write (temp file with explicit mode, F_FULLFSYNC/fsync, rename, parent-dir fsync).
-    class bool writeAtomic(string path, string content, int mode = 0o600) { return btrdriveWriteAtomicDurable(path, content, mode) == 0; }
+	// Atomic durable write (temp file with explicit mode, F_FULLFSYNC/fsync, rename, parent-dir fsync).
+	class bool writeAtomic(string path, string content, int mode = 0o600) { return btrdriveWriteAtomicDurable(path, content, mode) == 0; }
 
-    class bool syncDir(string dirPath) { return btrdriveSyncDir(dirPath) == 0; }
+	class bool syncDir(string dirPath) { return btrdriveSyncDir(dirPath) == 0; }
 
-    class bool removeDurable(string path) { return btrdriveRemoveDurable(path) == 0; }
+	class bool removeDurable(string path) { return btrdriveRemoveDurable(path) == 0; }
 
-    // Read a file to full EOF; returns null on open/read error instead of masking failure as EOF.
-    class Bytes? tryContents(string path) {
-        BtrDriveBufferHandle? buffer = btrdriveReadAllBytes(path);
-        if (buffer == null) { return null; }
-        Bytes? out = btrdriveBufferBytes(buffer);
-        return out == null ? Bytes() : out;
-    }
+	// Read a file to full EOF; returns null on open/read error instead of masking failure as EOF.
+	class Bytes? tryContents(string path) {
+		BtrDriveBufferHandle? buffer = btrdriveReadAllBytes(path);
+		if (buffer == null) { return null; }
+		Bytes? out = btrdriveBufferBytes(buffer);
+		return out == null ? Bytes() : out;
+	}
 
-    class Bytes contents(string path) {  // a file whose size may not be known ahead of time
-        Bytes? data = StorePaths.tryContents(path);
-        return data == null ? Bytes() : data;
-    }
+	class Bytes contents(string path) {  // a file whose size may not be known ahead of time
+		Bytes? data = StorePaths.tryContents(path);
+		return data == null ? Bytes() : data;
+	}
 
-    class string processPath(int pid) {
-        BtrDriveTextHandle? text = btrdriveProcessPath(pid);
-        if (text == null) { return ""; }
-        string? out = btrdriveTextValue(text);
-        return out == null ? "" : out;
-    }
+	class string processPath(int pid) {
+		BtrDriveTextHandle? text = btrdriveProcessPath(pid);
+		if (text == null) { return ""; }
+		string? out = btrdriveTextValue(text);
+		return out == null ? "" : out;
+	}
 
-    class Bytes processArguments(int pid) {
-        BtrDriveBufferHandle? buffer = btrdriveProcessArguments(pid);
-        if (buffer == null) { return Bytes(); }
-        Bytes? out = btrdriveBufferBytes(buffer);
-        return out == null ? Bytes() : out;
-    }
+	class Bytes processArguments(int pid) {
+		BtrDriveBufferHandle? buffer = btrdriveProcessArguments(pid);
+		if (buffer == null) { return Bytes(); }
+		Bytes? out = btrdriveBufferBytes(buffer);
+		return out == null ? Bytes() : out;
+	}
 
-    class string normalizeNfc(string text) {
-        BtrDriveTextHandle? normalized = btrdriveNormalizeNfc(text);
-        if (normalized == null) { return text; }
-        string? out = btrdriveTextValue(normalized);
-        return out == null ? text : out;
-    }
+	class string normalizeNfc(string text) {
+		BtrDriveTextHandle? normalized = btrdriveNormalizeNfc(text);
+		if (normalized == null) { return text; }
+		string? out = btrdriveTextValue(normalized);
+		return out == null ? text : out;
+	}
 
-    // A directory's entries, each with its kind as the first character of its name: d a folder, l a link,
-    // f anything else. The kinds come with the listing, so a tree of hundreds of thousands of files is
-    // walked without a call per file.
-    class Vector<string> kinds(string path, bool foldersOnly = false) {
-        Vector<string> entries = [];
-        BtrDriveBufferHandle? buffer = btrdriveListKinds(path, foldersOnly ? 1 : 0);
-        if (buffer == null) { return entries; }
-        Bytes? listed = btrdriveBufferBytes(buffer);
-        if (listed == null) { return entries; }
-        int start = 0;
-        for (int at = 0; at < listed.length; at++) {
-            if (listed.get(at) != 0) { continue; }
-            entries.push(listed.slice(start, at).toString());
-            start = at + 1;
-        }
-        return entries;
-    }
+	// A directory's entries, each with its kind as the first character of its name: d a folder, l a link,
+	// f anything else. The kinds come with the listing, so a tree of hundreds of thousands of files is
+	// walked without a call per file.
+	class Vector<string> kinds(string path, bool foldersOnly = false) {
+		Vector<string> entries = [];
+		BtrDriveBufferHandle? buffer = btrdriveListKinds(path, foldersOnly ? 1 : 0);
+		if (buffer == null) { return entries; }
+		Bytes? listed = btrdriveBufferBytes(buffer);
+		if (listed == null) { return entries; }
+		int start = 0;
+		for (int at = 0; at < listed.length; at++) {
+			if (listed.get(at) != 0) { continue; }
+			entries.push(listed.slice(start, at).toString());
+			start = at + 1;
+		}
+		return entries;
+	}
 
-    class long long count(string path) { return btrdriveCountEntries(path); }  // entries of a directory, without a name made for each; -1 unreadable
+	class long long count(string path) { return btrdriveCountEntries(path); }  // entries of a directory, without a name made for each; -1 unreadable
 
-    class string formatLocalTime(long long seconds) {
-        BtrDriveTextHandle? text = btrdriveFormatLocalTime(seconds);
-        if (text == null) { return ""; }
-        string? out = btrdriveTextValue(text);
-        return out == null ? "" : out;
-    }
+	class string formatLocalTime(long long seconds) {
+		BtrDriveTextHandle? text = btrdriveFormatLocalTime(seconds);
+		if (text == null) { return ""; }
+		string? out = btrdriveTextValue(text);
+		return out == null ? "" : out;
+	}
 
-    class long long nowSeconds() { return btrdriveNowSeconds(); }
+	class long long nowSeconds() { return btrdriveNowSeconds(); }
 
-    class int lastErrno() { return btrdriveLastErrno(); }
+	class int lastErrno() { return btrdriveLastErrno(); }
 
-    class bool openTruncating(int flags) { return btrdriveOpenTruncating(flags); }
+	class bool openTruncating(int flags) { return btrdriveOpenTruncating(flags); }
 
-    class bool openWriting(int flags) { return btrdriveOpenWriting(flags); }
+	class bool openWriting(int flags) { return btrdriveOpenWriting(flags); }
 
-    class int errnoRofs() { return btrdriveErrnoRofs(); }
+	class int errnoRofs() { return btrdriveErrnoRofs(); }
 
-    class int errnoBusy() { return btrdriveErrnoBusy(); }
+	class int errnoBusy() { return btrdriveErrnoBusy(); }
 
-    class int errnoNxio() { return btrdriveErrnoNxio(); }
+	class int errnoNxio() { return btrdriveErrnoNxio(); }
 
-    // Be the only process of its kind on a store, for as long as this process lives. False when another is.
-    class bool lock(string path) { return btrdriveLock(path) >= 0; }
+	// Be the only process of its kind on a store, for as long as this process lives. False when another is.
+	class bool lock(string path) { return btrdriveLock(path) >= 0; }
 
-    class bool ownerWritable(string path) { return btrdriveOwnerWritable(path) == 0; }  // a file the store keeps must take its facts, read-only or not
+	class bool ownerWritable(string path) { return btrdriveOwnerWritable(path) == 0; }  // a file the store keeps must take its facts, read-only or not
 
-    class bool syncVolume(string path) { return btrdriveSyncVolume(path) == 0; }
+	class bool syncVolume(string path) { return btrdriveSyncVolume(path) == 0; }
 
-    class long long freeBytes(string path) { return (long long)btrdriveFreeBytes(path); }
+	class long long freeBytes(string path) { return (long long)btrdriveFreeBytes(path); }
 
-    class bool link(string existing, string created) { return btrdriveLink(existing, created) == 0; }
+	class bool link(string existing, string created) { return btrdriveLink(existing, created) == 0; }
 
-    class bool rename(string from, string to) { return btrdriveRename(from, to) == 0; }
+	class bool rename(string from, string to) { return btrdriveRename(from, to) == 0; }
 
-    class bool remove(string path) { return btrdriveRemove(path) == 0; }
+	class bool remove(string path) { return btrdriveRemove(path) == 0; }
 
-    class bool removeDirectory(string path) { return btrdriveRemoveDirectory(path) == 0; }
+	class bool removeDirectory(string path) { return btrdriveRemoveDirectory(path) == 0; }
 }

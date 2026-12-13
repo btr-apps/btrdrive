@@ -8,741 +8,741 @@ import ./Timestamp.btrc;
 import ./Transport.btrc;
 
 enum DriveFailure {
-    DRIVE_NETWORK = 0,
-    DRIVE_UNAUTHORIZED = 1,
-    DRIVE_FORBIDDEN = 2,
-    DRIVE_NOT_FOUND = 3,
-    DRIVE_RATE_LIMITED = 4,
-    DRIVE_SERVER = 5,
-    DRIVE_INVALID = 6,
-    DRIVE_EXPIRED = 7,
-    DRIVE_FULL = 8  // the account has no room for what was sent
+	DRIVE_NETWORK = 0,
+	DRIVE_UNAUTHORIZED = 1,
+	DRIVE_FORBIDDEN = 2,
+	DRIVE_NOT_FOUND = 3,
+	DRIVE_RATE_LIMITED = 4,
+	DRIVE_SERVER = 5,
+	DRIVE_INVALID = 6,
+	DRIVE_EXPIRED = 7,
+	DRIVE_FULL = 8  // the account has no room for what was sent
 };
 
 class DriveError {
-    public DriveFailure kind;
-    public int status;
-    public string message;
+	public DriveFailure kind;
+	public int status;
+	public string message;
 
-    public DriveError(DriveFailure kind, int status, string message) {
-        self.kind = kind;
-        self.status = status;
-        self.message = message;
-    }
+	public DriveError(DriveFailure kind, int status, string message) {
+		self.kind = kind;
+		self.status = status;
+		self.message = message;
+	}
 
-    public bool transient() { return self.kind == DRIVE_NETWORK || self.kind == DRIVE_RATE_LIMITED || self.kind == DRIVE_SERVER; }
+	public bool transient() { return self.kind == DRIVE_NETWORK || self.kind == DRIVE_RATE_LIMITED || self.kind == DRIVE_SERVER; }
 
-    public string describe() { return self.status == 0 ? self.message : f"{self.message} (HTTP {self.status})"; }
+	public string describe() { return self.status == 0 ? self.message : f"{self.message} (HTTP {self.status})"; }
 }
 
 class DriveCredentials {
-    public string clientId = "";
-    public string clientSecret = "";
-    public string refreshToken = "";
-    public string scope = "";  // what the sign-in was granted, when known
+	public string clientId = "";
+	public string clientSecret = "";
+	public string refreshToken = "";
+	public string scope = "";  // what the sign-in was granted, when known
 
-    // The OAuth client and refresh token rclone keeps for one of its remotes.
-    class DriveCredentials? fromRclone(string path, string remote, bool requireToken = true) {
-        DriveCredentials credentials = DriveCredentials();
-        bool inside = false;
-        for line in Strings.split(FileSystem.readText(path), "\n") {
-            string text = line.trim();
-            if (text.startsWith("[")) {
-                inside = text == f"[{remote}]";
-                continue;
-            }
-            int equals = text.indexOf("=");
-            if (!inside || equals <= 0) { continue; }
-            string key = text.substring(0, equals).trim();
-            string value = text.substring(equals + 1, text.length - equals - 1).trim();
-            if (key == "client_id") { credentials.clientId = value; }
-            else if (key == "client_secret") { credentials.clientSecret = value; }
-            else if (key == "token") {
-                JSONValue parsed = JSONValue.parse(value);
-                if (!parsed.isError() && parsed.isObject()) { credentials.refreshToken = parsed.get("refresh_token").asString(); }
-            }
-        }
-        if (credentials.clientId.isEmpty()) { return null; }
-        if (requireToken && credentials.refreshToken.isEmpty()) { return null; }
-        return credentials;
-    }
+	// The OAuth client and refresh token rclone keeps for one of its remotes.
+	class DriveCredentials? fromRclone(string path, string remote, bool requireToken = true) {
+		DriveCredentials credentials = DriveCredentials();
+		bool inside = false;
+		for line in Strings.split(FileSystem.readText(path), "\n") {
+			string text = line.trim();
+			if (text.startsWith("[")) {
+				inside = text == f"[{remote}]";
+				continue;
+			}
+			int equals = text.indexOf("=");
+			if (!inside || equals <= 0) { continue; }
+			string key = text.substring(0, equals).trim();
+			string value = text.substring(equals + 1, text.length - equals - 1).trim();
+			if (key == "client_id") { credentials.clientId = value; }
+			else if (key == "client_secret") { credentials.clientSecret = value; }
+			else if (key == "token") {
+				JSONValue parsed = JSONValue.parse(value);
+				if (!parsed.isError() && parsed.isObject()) { credentials.refreshToken = parsed.get("refresh_token").asString(); }
+			}
+		}
+		if (credentials.clientId.isEmpty()) { return null; }
+		if (requireToken && credentials.refreshToken.isEmpty()) { return null; }
+		return credentials;
+	}
 
-    // An OAuth client without requiring a refresh token: accepts Google Cloud Console's
-    // downloaded desktop client JSON (`{"installed": {...}}`), `"web"`, or a flat
-    // credentials file holding `client_id` and `client_secret`.
-    class DriveCredentials? fromClientFile(string path) {
-        JSONValue stored = Path.readJSON(path);
-        if (stored.isError() || !stored.isObject()) { return null; }
-        JSONValue block = stored.get("installed").isObject() ? stored.get("installed") : stored.get("web").isObject() ? stored.get("web") : stored;
-        if (!block.get("client_id").isString()) { return null; }
-        DriveCredentials credentials = DriveCredentials();
-        credentials.clientId = block.get("client_id").asString().trim();
-        credentials.clientSecret = block.get("client_secret").asString().trim();
-        credentials.refreshToken = block.get("refresh_token").asString().trim();
-        credentials.scope = block.get("scope").asString().trim();
-        return credentials.clientId.isEmpty() ? null : credentials;
-    }
+	// An OAuth client without requiring a refresh token: accepts Google Cloud Console's
+	// downloaded desktop client JSON (`{"installed": {...}}`), `"web"`, or a flat
+	// credentials file holding `client_id` and `client_secret`.
+	class DriveCredentials? fromClientFile(string path) {
+		JSONValue stored = Path.readJSON(path);
+		if (stored.isError() || !stored.isObject()) { return null; }
+		JSONValue block = stored.get("installed").isObject() ? stored.get("installed") : stored.get("web").isObject() ? stored.get("web") : stored;
+		if (!block.get("client_id").isString()) { return null; }
+		DriveCredentials credentials = DriveCredentials();
+		credentials.clientId = block.get("client_id").asString().trim();
+		credentials.clientSecret = block.get("client_secret").asString().trim();
+		credentials.refreshToken = block.get("refresh_token").asString().trim();
+		credentials.scope = block.get("scope").asString().trim();
+		return credentials.clientId.isEmpty() ? null : credentials;
+	}
 
-    class DriveCredentials? fromClient(string clientId, string clientSecret) {
-        string id = clientId.trim();
-        string secret = clientSecret.trim();
-        if (id.isEmpty()) { return null; }
-        DriveCredentials credentials = DriveCredentials();
-        credentials.clientId = id;
-        credentials.clientSecret = secret;
-        return credentials;
-    }
+	class DriveCredentials? fromClient(string clientId, string clientSecret) {
+		string id = clientId.trim();
+		string secret = clientSecret.trim();
+		if (id.isEmpty()) { return null; }
+		DriveCredentials credentials = DriveCredentials();
+		credentials.clientId = id;
+		credentials.clientSecret = secret;
+		return credentials;
+	}
 
-    class DriveCredentials? load(string path) {
-        JSONValue stored = Path.readJSON(path);
-        if (stored.isError() || !stored.isObject() || !stored.get("refresh_token").isString()) { return null; }
-        DriveCredentials credentials = DriveCredentials();
-        credentials.clientId = stored.get("client_id").asString();
-        credentials.clientSecret = stored.get("client_secret").asString();
-        credentials.refreshToken = stored.get("refresh_token").asString();
-        credentials.scope = stored.get("scope").asString();
-        return credentials;
-    }
+	class DriveCredentials? load(string path) {
+		JSONValue stored = Path.readJSON(path);
+		if (stored.isError() || !stored.isObject() || !stored.get("refresh_token").isString()) { return null; }
+		DriveCredentials credentials = DriveCredentials();
+		credentials.clientId = stored.get("client_id").asString();
+		credentials.clientSecret = stored.get("client_secret").asString();
+		credentials.refreshToken = stored.get("refresh_token").asString();
+		credentials.scope = stored.get("scope").asString();
+		return credentials;
+	}
 }
 
 // An upload on its way: the session it goes to, from which byte, and the curl that carries it when it was
 // begun and left to run. With `file` set the Drive turned out to have all of it already.
 class DriveSending {
-    public string kept = "";  // where the session's address is kept, when sessions are
-    public string session = "";
-    public long long offset = 0LL;
-    public long long size = 0LL;
-    public DriveFile? file = null;
-    public TransportFlight? flight = null;
+	public string kept = "";  // where the session's address is kept, when sessions are
+	public string session = "";
+	public long long offset = 0LL;
+	public long long size = 0LL;
+	public DriveFile? file = null;
+	public TransportFlight? flight = null;
 }
 
 // A ranged download running beside its caller: `downloading` says whether its curl is still running,
 // and `downloaded` reads what it came to.
 class DriveDownloading {
-    public string id = "";
-    public long long first = 0LL;
-    public long long last = 0LL;
-    public string path = "";
-    public bool reauthorized = false;
-    public TransportFlight? flight = null;
+	public string id = "";
+	public long long first = 0LL;
+	public long long last = 0LL;
+	public string path = "";
+	public bool reauthorized = false;
+	public TransportFlight? flight = null;
 }
 
 // Several whole-file downloads running together beside their caller.
 class DriveBatchDownloading {
-    public Vector<string> ids = [];
-    public Vector<string> paths = [];
-    public TransportFlight? flight = null;
+	public Vector<string> ids = [];
+	public Vector<string> paths = [];
+	public TransportFlight? flight = null;
 }
 
 class DriveApi {
-    private Transport transport;
-    private DriveCredentials credentials;
-    private string accessToken = "";
-    private long long accessExpiresEpoch = 0LL;  // wall-clock UTC seconds (advances across sleep/wake)
-    public string apiBase = "https://www.googleapis.com";
-    public string tokenUrl = "https://oauth2.googleapis.com/token";
-    public int attempts = 6;
-    public int backoffMilliseconds = 500;  // doubles per attempt
-    public bool waits = true;  // sleep between attempts; the engine's loop must not, and asks again when `quietUntil` has passed
-    public long long quietUntil = 0LL;  // monotonic milliseconds: not before this, when `waits` is off
-    private int strikes = 0;  // failures worth retrying since the last answer
-    public string signInFile = "";  // the sign-in, when it is a file of this client's own: read again before each new token, so signing in again needs no restart
-    public DriveError? failure = null;  // why the last call returned nothing
-    public string sessions = "";  // a folder: an upload that was cut off goes on from where the Drive has it; empty: each one starts anew
-    private DriveFile? landed = null;  // the file of an upload its session turned out to have finished
+	private Transport transport;
+	private DriveCredentials credentials;
+	private string accessToken = "";
+	private long long accessExpiresEpoch = 0LL;  // wall-clock UTC seconds (advances across sleep/wake)
+	public string apiBase = "https://www.googleapis.com";
+	public string tokenUrl = "https://oauth2.googleapis.com/token";
+	public int attempts = 6;
+	public int backoffMilliseconds = 500;  // doubles per attempt
+	public bool waits = true;  // sleep between attempts; the engine's loop must not, and asks again when `quietUntil` has passed
+	public long long quietUntil = 0LL;  // monotonic milliseconds: not before this, when `waits` is off
+	private int strikes = 0;  // failures worth retrying since the last answer
+	public string signInFile = "";  // the sign-in, when it is a file of this client's own: read again before each new token, so signing in again needs no restart
+	public DriveError? failure = null;  // why the last call returned nothing
+	public string sessions = "";  // a folder: an upload that was cut off goes on from where the Drive has it; empty: each one starts anew
+	private DriveFile? landed = null;  // the file of an upload its session turned out to have finished
 
-    public DriveApi(Transport transport, DriveCredentials credentials) {
-        self.transport = transport;
-        self.credentials = credentials;
-    }
+	public DriveApi(Transport transport, DriveCredentials credentials) {
+		self.transport = transport;
+		self.credentials = credentials;
+	}
 
-    public long long accessExpiresUnixSeconds() { return self.accessExpiresEpoch; }
+	public long long accessExpiresUnixSeconds() { return self.accessExpiresEpoch; }
 
-    public void setAccessExpiresUnixSeconds(long long epochSeconds) { self.accessExpiresEpoch = epochSeconds; }
+	public void setAccessExpiresUnixSeconds(long long epochSeconds) { self.accessExpiresEpoch = epochSeconds; }
 
-    private bool fail(DriveFailure kind, int status, string message) {
-        self.failure = DriveError(kind, status, message);
-        return false;
-    }
+	private bool fail(DriveFailure kind, int status, string message) {
+		self.failure = DriveError(kind, status, message);
+		return false;
+	}
 
-    private bool authorize() {
-        long long nowEpoch = DateTime.nowUtc().toUnix();
-        if (!self.accessToken.isEmpty() && nowEpoch < self.accessExpiresEpoch) { return true; }
-        DriveCredentials? stored = self.signInFile.isEmpty() ? null : DriveCredentials.load(self.signInFile);
-        if (stored != null) { self.credentials = stored; }
-        string form = f"client_id={HTTPUrl.encode(self.credentials.clientId)}&client_secret={HTTPUrl.encode(self.credentials.clientSecret)}&refresh_token={HTTPUrl.encode(self.credentials.refreshToken)}&grant_type=refresh_token";
-        TransportResponse response = self.transport.send("POST", self.tokenUrl, ["Content-Type: application/x-www-form-urlencoded"], form);
-        if (!response.answered()) { return self.fail(DRIVE_NETWORK, 0, response.error); }
-        JSONValue answer = JSONValue.parse(response.body);
-        if (answer.isError() || !answer.isObject()) {
-            // Non-JSON responses (502/503 proxy pages or 200 captive-portal HTML) are transient, never revoked credentials.
-            DriveFailure kind = response.status >= 500 ? DRIVE_SERVER : DRIVE_NETWORK;
-            return self.fail(kind, response.status, "Sign-in endpoint answered with a non-JSON response");
-        }
-        if (!response.ok() || !answer.get("access_token").isString()) {
-            string errDesc = answer.get("error_description").asString();
-            string reason = errDesc.isEmpty() ? "Google refused the stored sign-in" : f"Google refused the stored sign-in: {errDesc}";
-            return self.fail(response.status >= 500 ? DRIVE_SERVER : DRIVE_UNAUTHORIZED, response.status, reason);
-        }
-        self.accessToken = answer.get("access_token").asString();
-        long long lifetime = (long long)answer.get("expires_in").asFloat();
-        long long safeTtl = lifetime > 120LL ? (lifetime - 60LL) : (lifetime > 10LL ? lifetime / 2LL : 60LL);
-        self.accessExpiresEpoch = DateTime.nowUtc().toUnix() + safeTtl;
-        return true;
-    }
+	private bool authorize() {
+		long long nowEpoch = DateTime.nowUtc().toUnix();
+		if (!self.accessToken.isEmpty() && nowEpoch < self.accessExpiresEpoch) { return true; }
+		DriveCredentials? stored = self.signInFile.isEmpty() ? null : DriveCredentials.load(self.signInFile);
+		if (stored != null) { self.credentials = stored; }
+		string form = f"client_id={HTTPUrl.encode(self.credentials.clientId)}&client_secret={HTTPUrl.encode(self.credentials.clientSecret)}&refresh_token={HTTPUrl.encode(self.credentials.refreshToken)}&grant_type=refresh_token";
+		TransportResponse response = self.transport.send("POST", self.tokenUrl, ["Content-Type: application/x-www-form-urlencoded"], form);
+		if (!response.answered()) { return self.fail(DRIVE_NETWORK, 0, response.error); }
+		JSONValue answer = JSONValue.parse(response.body);
+		if (answer.isError() || !answer.isObject()) {
+			// Non-JSON responses (502/503 proxy pages or 200 captive-portal HTML) are transient, never revoked credentials.
+			DriveFailure kind = response.status >= 500 ? DRIVE_SERVER : DRIVE_NETWORK;
+			return self.fail(kind, response.status, "Sign-in endpoint answered with a non-JSON response");
+		}
+		if (!response.ok() || !answer.get("access_token").isString()) {
+			string errDesc = answer.get("error_description").asString();
+			string reason = errDesc.isEmpty() ? "Google refused the stored sign-in" : f"Google refused the stored sign-in: {errDesc}";
+			return self.fail(response.status >= 500 ? DRIVE_SERVER : DRIVE_UNAUTHORIZED, response.status, reason);
+		}
+		self.accessToken = answer.get("access_token").asString();
+		long long lifetime = (long long)answer.get("expires_in").asFloat();
+		long long safeTtl = lifetime > 120LL ? (lifetime - 60LL) : (lifetime > 10LL ? lifetime / 2LL : 60LL);
+		self.accessExpiresEpoch = DateTime.nowUtc().toUnix() + safeTtl;
+		return true;
+	}
 
-    private DriveError classify(TransportResponse response) {
-        if (!response.answered()) { return DriveError(DRIVE_NETWORK, 0, response.error); }
-        string reason = "";
-        string message = "";
-        JSONValue parsed = JSONValue.parse(response.body);
-        if (!parsed.isError() && parsed.isObject()) {
-            JSONValue errObj = parsed.get("error");
-            if (errObj.isObject()) {
-                JSONValue errors = errObj.get("errors");
-                if (errors.isArray() && errors.length > 0) { reason = errors.at(0).get("reason").asString(); }
-                message = errObj.get("message").asString();
-            } else if (errObj.isString()) {
-                message = errObj.asString();
-            }
-        }
-        if (message.isEmpty()) {
-            message = (parsed.isError() || !parsed.isObject()) ? "Drive answered with a non-JSON error page" : "Drive refused the request";
-        }
-        if (response.status == 401) { return DriveError(DRIVE_UNAUTHORIZED, 401, message); }
-        if (response.status == 404) { return DriveError(DRIVE_NOT_FOUND, 404, message); }
-        if (response.status == 410) { return DriveError(DRIVE_EXPIRED, 410, message); }
-        if (response.status == 429 || (response.status == 403 && reason.contains("ateLimitExceeded"))) { return DriveError(DRIVE_RATE_LIMITED, response.status, message); }
-        if (response.status == 403 && reason == "storageQuotaExceeded") { return DriveError(DRIVE_FULL, 403, message); }
-        if (response.status == 403) { return DriveError(DRIVE_FORBIDDEN, 403, message); }
-        if (response.status >= 500) { return DriveError(DRIVE_SERVER, response.status, message); }
-        return DriveError(DRIVE_INVALID, response.status, message);
-    }
+	private DriveError classify(TransportResponse response) {
+		if (!response.answered()) { return DriveError(DRIVE_NETWORK, 0, response.error); }
+		string reason = "";
+		string message = "";
+		JSONValue parsed = JSONValue.parse(response.body);
+		if (!parsed.isError() && parsed.isObject()) {
+			JSONValue errObj = parsed.get("error");
+			if (errObj.isObject()) {
+				JSONValue errors = errObj.get("errors");
+				if (errors.isArray() && errors.length > 0) { reason = errors.at(0).get("reason").asString(); }
+				message = errObj.get("message").asString();
+			} else if (errObj.isString()) {
+				message = errObj.asString();
+			}
+		}
+		if (message.isEmpty()) {
+			message = (parsed.isError() || !parsed.isObject()) ? "Drive answered with a non-JSON error page" : "Drive refused the request";
+		}
+		if (response.status == 401) { return DriveError(DRIVE_UNAUTHORIZED, 401, message); }
+		if (response.status == 404) { return DriveError(DRIVE_NOT_FOUND, 404, message); }
+		if (response.status == 410) { return DriveError(DRIVE_EXPIRED, 410, message); }
+		if (response.status == 429 || (response.status == 403 && reason.contains("ateLimitExceeded"))) { return DriveError(DRIVE_RATE_LIMITED, response.status, message); }
+		if (response.status == 403 && reason == "storageQuotaExceeded") { return DriveError(DRIVE_FULL, 403, message); }
+		if (response.status == 403) { return DriveError(DRIVE_FORBIDDEN, 403, message); }
+		if (response.status >= 500) { return DriveError(DRIVE_SERVER, response.status, message); }
+		return DriveError(DRIVE_INVALID, response.status, message);
+	}
 
-    // True when the caller may try again now. A caller that waits has slept; one that does not is told no,
-    // and `quietUntil` says when the next call will really ask the Drive.
-    private bool pause(int attempt, TransportResponse response) {
-        int step = self.waits ? attempt : (self.strikes < 5 ? self.strikes : 5);
-        long long wait = (long long)self.backoffMilliseconds << step;
-        string asked = response.header("retry-after");
-        if (!asked.isEmpty() && asked.toLong() * 1000LL > wait) { wait = asked.toLong() * 1000LL; }
-        if (wait > 60000LL) { wait = 60000LL; }
-        self.strikes++;
-        if (self.waits) {
-            Timer.sleepMillis((int)wait);
-            return true;
-        }
-        self.quietUntil = MonotonicClock.milliseconds() + wait;
-        return false;
-    }
+	// True when the caller may try again now. A caller that waits has slept; one that does not is told no,
+	// and `quietUntil` says when the next call will really ask the Drive.
+	private bool pause(int attempt, TransportResponse response) {
+		int step = self.waits ? attempt : (self.strikes < 5 ? self.strikes : 5);
+		long long wait = (long long)self.backoffMilliseconds << step;
+		string asked = response.header("retry-after");
+		if (!asked.isEmpty() && asked.toLong() * 1000LL > wait) { wait = asked.toLong() * 1000LL; }
+		if (wait > 60000LL) { wait = 60000LL; }
+		self.strikes++;
+		if (self.waits) {
+			Timer.sleepMillis((int)wait);
+			return true;
+		}
+		self.quietUntil = MonotonicClock.milliseconds() + wait;
+		return false;
+	}
 
-    private Vector<string> headers(Vector<string> extra) {
-        Vector<string> headers = [f"Authorization: Bearer {self.accessToken}"];
-        headers.extend(extra);
-        return headers;
-    }
+	private Vector<string> headers(Vector<string> extra) {
+		Vector<string> headers = [f"Authorization: Bearer {self.accessToken}"];
+		headers.extend(extra);
+		return headers;
+	}
 
-    // kind: 0 text call, 1 download to path, 2 upload from path. Retries what is worth retrying.
-    private TransportResponse? exchange(int kind, string method, string url, Vector<string> extra, string body, string path, long long offset = 0LL) {
-        bool reauthorized = false;
-        if (!self.waits && MonotonicClock.milliseconds() < self.quietUntil) { return null; }  // `failure` still says why
-        for (int attempt = 0; attempt < self.attempts; attempt++) {
-            if (!self.authorize()) {
-                DriveError? refused = self.failure;
-                if (refused != null && refused.transient() && attempt + 1 < self.attempts && self.pause(attempt, TransportResponse())) { continue; }
-                return null;
-            }
-            TransportResponse response = kind == 0 ? self.transport.send(method, url, self.headers(extra), body) : kind == 1 ? self.transport.download(url, self.headers(extra), path) : self.transport.upload(method, url, self.headers(extra), path, offset);
-            if (response.ok() || response.status == 308) {
-                self.failure = null;
-                self.strikes = 0;
-                return response;
-            }
-            if (kind == 1 && response.answered()) { response.body = FileSystem.readText(path); }  // the error went to the file
-            DriveError error = self.classify(response);
-            self.failure = error;
-            if (error.kind == DRIVE_UNAUTHORIZED && !reauthorized) {
-                reauthorized = true;
-                self.accessToken = "";
-                continue;
-            }
-            if (!error.transient() || attempt + 1 >= self.attempts || !self.pause(attempt, response)) { return null; }
-        }
-        return null;
-    }
+	// kind: 0 text call, 1 download to path, 2 upload from path. Retries what is worth retrying.
+	private TransportResponse? exchange(int kind, string method, string url, Vector<string> extra, string body, string path, long long offset = 0LL) {
+		bool reauthorized = false;
+		if (!self.waits && MonotonicClock.milliseconds() < self.quietUntil) { return null; }  // `failure` still says why
+		for (int attempt = 0; attempt < self.attempts; attempt++) {
+			if (!self.authorize()) {
+				DriveError? refused = self.failure;
+				if (refused != null && refused.transient() && attempt + 1 < self.attempts && self.pause(attempt, TransportResponse())) { continue; }
+				return null;
+			}
+			TransportResponse response = kind == 0 ? self.transport.send(method, url, self.headers(extra), body) : kind == 1 ? self.transport.download(url, self.headers(extra), path) : self.transport.upload(method, url, self.headers(extra), path, offset);
+			if (response.ok() || response.status == 308) {
+				self.failure = null;
+				self.strikes = 0;
+				return response;
+			}
+			if (kind == 1 && response.answered()) { response.body = FileSystem.readText(path); }  // the error went to the file
+			DriveError error = self.classify(response);
+			self.failure = error;
+			if (error.kind == DRIVE_UNAUTHORIZED && !reauthorized) {
+				reauthorized = true;
+				self.accessToken = "";
+				continue;
+			}
+			if (!error.transient() || attempt + 1 >= self.attempts || !self.pause(attempt, response)) { return null; }
+		}
+		return null;
+	}
 
-    // Any Google API with this sign-in: the answer as JSON, or null with `failure` set.
-    public JSONValue? request(string method, string url, string body = "") { return self.call(method, url, body); }
+	// Any Google API with this sign-in: the answer as JSON, or null with `failure` set.
+	public JSONValue? request(string method, string url, string body = "") { return self.call(method, url, body); }
 
-    private JSONValue? call(string method, string url, string body = "") {
-        Vector<string> extra = body.isEmpty() ? [] : ["Content-Type: application/json; charset=UTF-8"];
-        TransportResponse? response = self.exchange(0, method, url, extra, body, "");
-        if (response == null) { return null; }
-        JSONValue answer = JSONValue.parse(response.body);
-        if (answer.isError() || !answer.isObject()) {
-            self.fail(DRIVE_NETWORK, response.status, "Drive answered with something that is not JSON");
-            return null;
-        }
-        return answer;
-    }
+	private JSONValue? call(string method, string url, string body = "") {
+		Vector<string> extra = body.isEmpty() ? [] : ["Content-Type: application/json; charset=UTF-8"];
+		TransportResponse? response = self.exchange(0, method, url, extra, body, "");
+		if (response == null) { return null; }
+		JSONValue answer = JSONValue.parse(response.body);
+		if (answer.isError() || !answer.isObject()) {
+			self.fail(DRIVE_NETWORK, response.status, "Drive answered with something that is not JSON");
+			return null;
+		}
+		return answer;
+	}
 
-    private DriveFile? described(JSONValue? answer) {
-        if (answer == null) { return null; }
-        DriveFile? file = DriveFile.parse(answer);
-        if (file == null) { self.fail(DRIVE_INVALID, 200, "Drive answered without a valid file"); }
-        return file;
-    }
+	private DriveFile? described(JSONValue? answer) {
+		if (answer == null) { return null; }
+		DriveFile? file = DriveFile.parse(answer);
+		if (file == null) { self.fail(DRIVE_INVALID, 200, "Drive answered without a valid file"); }
+		return file;
+	}
 
-    private string files() { return f"{self.apiBase}/drive/v3/files"; }
+	private string files() { return f"{self.apiBase}/drive/v3/files"; }
 
-    public string? rootId() {
-        JSONValue? answer = self.call("GET", f"{self.files()}/root?fields=id");
-        if (answer == null) { return null; }
-        string id = answer.get("id").asString();
-        if (!DriveFile.isValidId(id)) {
-            self.fail(DRIVE_INVALID, 200, "Drive answered with an invalid root id");
-            return null;
-        }
-        return id;
-    }
+	public string? rootId() {
+		JSONValue? answer = self.call("GET", f"{self.files()}/root?fields=id");
+		if (answer == null) { return null; }
+		string id = answer.get("id").asString();
+		if (!DriveFile.isValidId(id)) {
+			self.fail(DRIVE_INVALID, 200, "Drive answered with an invalid root id");
+			return null;
+		}
+		return id;
+	}
 
-    public DriveFile? file(string id) {
-        if (!DriveFile.isValidId(id)) {
-            self.fail(DRIVE_INVALID, 0, "Invalid Drive file id");
-            return null;
-        }
-        return self.described(self.call("GET", f"{self.files()}/{HTTPUrl.encode(id)}?fields={DriveFile.fields()}"));
-    }
+	public DriveFile? file(string id) {
+		if (!DriveFile.isValidId(id)) {
+			self.fail(DRIVE_INVALID, 0, "Invalid Drive file id");
+			return null;
+		}
+		return self.described(self.call("GET", f"{self.files()}/{HTTPUrl.encode(id)}?fields={DriveFile.fields()}"));
+	}
 
-    public DriveListing? list(string pageToken = "") {  // everything not trashed, a page at a time
-        string url = f"{self.files()}?pageSize=1000&spaces=drive&corpora=user&q={HTTPUrl.encode("trashed = false")}&fields={HTTPUrl.encode("nextPageToken,files(" + DriveFile.fields() + ")")}";
-        if (!pageToken.isEmpty()) { url = url + "&pageToken=" + HTTPUrl.encode(pageToken); }
-        JSONValue? answer = self.call("GET", url);
-        if (answer == null) { return null; }
-        DriveListing listing = DriveListing();
-        for value in answer.get("files").elements() {
-            DriveFile? file = DriveFile.parse(value);
-            if (file != null) { listing.files.push(file); }
-        }
-        listing.next = answer.get("nextPageToken").asString();
-        return listing;
-    }
+	public DriveListing? list(string pageToken = "") {  // everything not trashed, a page at a time
+		string url = f"{self.files()}?pageSize=1000&spaces=drive&corpora=user&q={HTTPUrl.encode("trashed = false")}&fields={HTTPUrl.encode("nextPageToken,files(" + DriveFile.fields() + ")")}";
+		if (!pageToken.isEmpty()) { url = url + "&pageToken=" + HTTPUrl.encode(pageToken); }
+		JSONValue? answer = self.call("GET", url);
+		if (answer == null) { return null; }
+		DriveListing listing = DriveListing();
+		for value in answer.get("files").elements() {
+			DriveFile? file = DriveFile.parse(value);
+			if (file != null) { listing.files.push(file); }
+		}
+		listing.next = answer.get("nextPageToken").asString();
+		return listing;
+	}
 
-    public DriveListing? named(string parent, string name) {  // what one folder holds under one name
-        if (!DriveFile.isValidId(parent)) {
-            self.fail(DRIVE_INVALID, 0, "Invalid parent folder id");
-            return null;
-        }
-        string quoted = name.replace("\\", "\\\\").replace("'", "\\'");
-        JSONValue? answer = self.call("GET", f"{self.files()}?pageSize=100&q={HTTPUrl.encode("'" + parent + "' in parents and name = '" + quoted + "' and trashed = false")}&fields={HTTPUrl.encode("files(" + DriveFile.fields() + ")")}");
-        if (answer == null) { return null; }
-        DriveListing listing = DriveListing();
-        for value in answer.get("files").elements() {
-            DriveFile? file = DriveFile.parse(value);
-            if (file != null) { listing.files.push(file); }
-        }
-        return listing;
-    }
+	public DriveListing? named(string parent, string name) {  // what one folder holds under one name
+		if (!DriveFile.isValidId(parent)) {
+			self.fail(DRIVE_INVALID, 0, "Invalid parent folder id");
+			return null;
+		}
+		string quoted = name.replace("\\", "\\\\").replace("'", "\\'");
+		JSONValue? answer = self.call("GET", f"{self.files()}?pageSize=100&q={HTTPUrl.encode("'" + parent + "' in parents and name = '" + quoted + "' and trashed = false")}&fields={HTTPUrl.encode("files(" + DriveFile.fields() + ")")}");
+		if (answer == null) { return null; }
+		DriveListing listing = DriveListing();
+		for value in answer.get("files").elements() {
+			DriveFile? file = DriveFile.parse(value);
+			if (file != null) { listing.files.push(file); }
+		}
+		return listing;
+	}
 
-    public DriveListing? folders(string parent) {  // the folders directly inside one folder
-        if (!DriveFile.isValidId(parent)) {
-            self.fail(DRIVE_INVALID, 0, "Invalid parent folder id");
-            return null;
-        }
-        JSONValue? answer = self.call("GET", f"{self.files()}?pageSize=1000&q={HTTPUrl.encode("'" + parent + "' in parents and mimeType = '" + DriveFile.folderType() + "' and trashed = false")}&fields={HTTPUrl.encode("files(" + DriveFile.fields() + ")")}");
-        if (answer == null) { return null; }
-        DriveListing listing = DriveListing();
-        for value in answer.get("files").elements() {
-            DriveFile? file = DriveFile.parse(value);
-            if (file != null) { listing.files.push(file); }
-        }
-        return listing;
-    }
+	public DriveListing? folders(string parent) {  // the folders directly inside one folder
+		if (!DriveFile.isValidId(parent)) {
+			self.fail(DRIVE_INVALID, 0, "Invalid parent folder id");
+			return null;
+		}
+		JSONValue? answer = self.call("GET", f"{self.files()}?pageSize=1000&q={HTTPUrl.encode("'" + parent + "' in parents and mimeType = '" + DriveFile.folderType() + "' and trashed = false")}&fields={HTTPUrl.encode("files(" + DriveFile.fields() + ")")}");
+		if (answer == null) { return null; }
+		DriveListing listing = DriveListing();
+		for value in answer.get("files").elements() {
+			DriveFile? file = DriveFile.parse(value);
+			if (file != null) { listing.files.push(file); }
+		}
+		return listing;
+	}
 
-    public string? startToken() {
-        JSONValue? answer = self.call("GET", f"{self.apiBase}/drive/v3/changes/startPageToken");
-        return answer == null ? null : answer.get("startPageToken").asString();
-    }
+	public string? startToken() {
+		JSONValue? answer = self.call("GET", f"{self.apiBase}/drive/v3/changes/startPageToken");
+		return answer == null ? null : answer.get("startPageToken").asString();
+	}
 
-    public DriveChanges? changes(string pageToken) {
-        string url = f"{self.apiBase}/drive/v3/changes?pageToken={HTTPUrl.encode(pageToken)}&pageSize=1000&spaces=drive&restrictToMyDrive=true&includeRemoved=true&fields={HTTPUrl.encode("nextPageToken,newStartPageToken,changes(fileId,removed,file(" + DriveFile.fields() + "))")}";
-        JSONValue? answer = self.call("GET", url);
-        if (answer == null) { return null; }
-        DriveChanges page = DriveChanges();
-        for value in answer.get("changes").elements() {
-            string id = value.get("fileId").asString();
-            if (!DriveFile.isValidId(id)) { continue; }
-            DriveChange change = DriveChange();
-            change.id = id;
-            change.removed = value.get("removed").asBool();
-            change.file = DriveFile.parse(value.get("file"));
-            page.changes.push(change);
-        }
-        page.next = answer.get("nextPageToken").asString();
-        page.resume = answer.get("newStartPageToken").asString();
-        return page;
-    }
+	public DriveChanges? changes(string pageToken) {
+		string url = f"{self.apiBase}/drive/v3/changes?pageToken={HTTPUrl.encode(pageToken)}&pageSize=1000&spaces=drive&restrictToMyDrive=true&includeRemoved=true&fields={HTTPUrl.encode("nextPageToken,newStartPageToken,changes(fileId,removed,file(" + DriveFile.fields() + "))")}";
+		JSONValue? answer = self.call("GET", url);
+		if (answer == null) { return null; }
+		DriveChanges page = DriveChanges();
+		for value in answer.get("changes").elements() {
+			string id = value.get("fileId").asString();
+			if (!DriveFile.isValidId(id)) { continue; }
+			DriveChange change = DriveChange();
+			change.id = id;
+			change.removed = value.get("removed").asBool();
+			change.file = DriveFile.parse(value.get("file"));
+			page.changes.push(change);
+		}
+		page.next = answer.get("nextPageToken").asString();
+		page.resume = answer.get("newStartPageToken").asString();
+		return page;
+	}
 
-    // Download a Drive `thumbnailLink` into `path` without touching `failure` or `strikes`: a missing preview is not an offline Drive.
-    // Links on `apiBase` carry the Bearer token; external signed Google thumbnail hosts are fetched unauthenticated first.
-    public int downloadThumbnail(string url, string path) {
-        if (url.isEmpty()) { return 0; }
-        bool sameHost = url.startsWith(self.apiBase + "/");
-        if (!sameHost) {
-            TransportResponse response = self.transport.download(url, [], path);
-            if (response.status != 401 && response.status != 403) { return response.status; }
-        }
-        if (!self.authorize()) { return 0; }
-        TransportResponse response = self.transport.download(url, self.headers([]), path);
-        if (response.status == 401) {
-            self.accessToken = "";
-            if (!self.authorize()) { return 0; }
-            response = self.transport.download(url, self.headers([]), path);
-        }
-        return response.status;
-    }
+	// Download a Drive `thumbnailLink` into `path` without touching `failure` or `strikes`: a missing preview is not an offline Drive.
+	// Links on `apiBase` carry the Bearer token; external signed Google thumbnail hosts are fetched unauthenticated first.
+	public int downloadThumbnail(string url, string path) {
+		if (url.isEmpty()) { return 0; }
+		bool sameHost = url.startsWith(self.apiBase + "/");
+		if (!sameHost) {
+			TransportResponse response = self.transport.download(url, [], path);
+			if (response.status != 401 && response.status != 403) { return response.status; }
+		}
+		if (!self.authorize()) { return 0; }
+		TransportResponse response = self.transport.download(url, self.headers([]), path);
+		if (response.status == 401) {
+			self.accessToken = "";
+			if (!self.authorize()) { return 0; }
+			response = self.transport.download(url, self.headers([]), path);
+		}
+		return response.status;
+	}
 
-    private bool completeRange(string path, long long first, long long last) {
-        return FileSystem.stat(path).size == last - first + 1LL;  // a cut-off transfer still answers 206
-    }
+	private bool completeRange(string path, long long first, long long last) {
+		return FileSystem.stat(path).size == last - first + 1LL;  // a cut-off transfer still answers 206
+	}
 
-    // Bytes first..last of a file's content into `path`. False leaves `failure` set.
-    public bool download(string id, long long first, long long last, string path) {
-        if (!DriveFile.isValidId(id)) { return self.fail(DRIVE_INVALID, 0, "Invalid Drive file id"); }
-        for (int attempt = 0; attempt < self.attempts; attempt++) {
-            TransportResponse? response = self.exchange(1, "GET", f"{self.files()}/{HTTPUrl.encode(id)}?alt=media", [f"Range: bytes={first}-{last}"], "", path);
-            if (response == null) { return false; }
-            if (self.completeRange(path, first, last)) { return true; }
-            self.fail(DRIVE_NETWORK, response.status, "the transfer ended early");
-        }
-        return false;
-    }
+	// Bytes first..last of a file's content into `path`. False leaves `failure` set.
+	public bool download(string id, long long first, long long last, string path) {
+		if (!DriveFile.isValidId(id)) { return self.fail(DRIVE_INVALID, 0, "Invalid Drive file id"); }
+		for (int attempt = 0; attempt < self.attempts; attempt++) {
+			TransportResponse? response = self.exchange(1, "GET", f"{self.files()}/{HTTPUrl.encode(id)}?alt=media", [f"Range: bytes={first}-{last}"], "", path);
+			if (response == null) { return false; }
+			if (self.completeRange(path, first, last)) { return true; }
+			self.fail(DRIVE_NETWORK, response.status, "the transfer ended early");
+		}
+		return false;
+	}
 
-    // The same ranged download begun and left to run beside the caller.
-    public DriveDownloading? beginDownload(string id, long long first, long long last, string path) {
-        if (!DriveFile.isValidId(id)) {
-            self.fail(DRIVE_INVALID, 0, "Invalid Drive file id");
-            return null;
-        }
-        if (!self.waits && MonotonicClock.milliseconds() < self.quietUntil) { return null; }
-        if (!self.authorize()) { return null; }
-        DriveDownloading going = DriveDownloading();
-        going.id = id;
-        going.first = first;
-        going.last = last;
-        going.path = path;
-        going.flight = self.transport.beginDownload(f"{self.files()}/{HTTPUrl.encode(id)}?alt=media", self.headers([f"Range: bytes={first}-{last}"]), path);
-        return going;
-    }
+	// The same ranged download begun and left to run beside the caller.
+	public DriveDownloading? beginDownload(string id, long long first, long long last, string path) {
+		if (!DriveFile.isValidId(id)) {
+			self.fail(DRIVE_INVALID, 0, "Invalid Drive file id");
+			return null;
+		}
+		if (!self.waits && MonotonicClock.milliseconds() < self.quietUntil) { return null; }
+		if (!self.authorize()) { return null; }
+		DriveDownloading going = DriveDownloading();
+		going.id = id;
+		going.first = first;
+		going.last = last;
+		going.path = path;
+		going.flight = self.transport.beginDownload(f"{self.files()}/{HTTPUrl.encode(id)}?alt=media", self.headers([f"Range: bytes={first}-{last}"]), path);
+		return going;
+	}
 
-    public bool downloading(DriveDownloading going) {
-        TransportFlight? flight = going.flight;
-        return flight != null && self.transport.flying(flight);
-    }
+	public bool downloading(DriveDownloading going) {
+		TransportFlight? flight = going.flight;
+		return flight != null && self.transport.flying(flight);
+	}
 
-    // 1: full range arrived cleanly; 0: access token refreshed and restarted (still flying); -1: failed (`failure` set).
-    public int downloaded(DriveDownloading going) {
-        TransportFlight? flight = going.flight;
-        if (flight == null) { return -1; }
-        TransportResponse response = self.transport.landedDownload(flight);
-        going.flight = null;
-        if (response.ok()) {
-            self.failure = null;
-            self.strikes = 0;
-            if (self.completeRange(going.path, going.first, going.last)) { return 1; }
-            self.fail(DRIVE_NETWORK, response.status, "the transfer ended early");
-            return -1;
-        }
-        if (response.answered() && FileSystem.exists(going.path)) { response.body = FileSystem.readText(going.path); }
-        DriveError error = self.classify(response);
-        self.failure = error;
-        if (error.kind == DRIVE_UNAUTHORIZED && !going.reauthorized) {
-            going.reauthorized = true;
-            self.accessToken = "";
-            if (self.authorize()) {
-                going.flight = self.transport.beginDownload(f"{self.files()}/{HTTPUrl.encode(going.id)}?alt=media", self.headers([f"Range: bytes={going.first}-{going.last}"]), going.path);
-                return 0;
-            }
-            return -1;
-        }
-        if (error.transient()) { self.pause(0, response); }
-        return -1;
-    }
+	// 1: full range arrived cleanly; 0: access token refreshed and restarted (still flying); -1: failed (`failure` set).
+	public int downloaded(DriveDownloading going) {
+		TransportFlight? flight = going.flight;
+		if (flight == null) { return -1; }
+		TransportResponse response = self.transport.landedDownload(flight);
+		going.flight = null;
+		if (response.ok()) {
+			self.failure = null;
+			self.strikes = 0;
+			if (self.completeRange(going.path, going.first, going.last)) { return 1; }
+			self.fail(DRIVE_NETWORK, response.status, "the transfer ended early");
+			return -1;
+		}
+		if (response.answered() && FileSystem.exists(going.path)) { response.body = FileSystem.readText(going.path); }
+		DriveError error = self.classify(response);
+		self.failure = error;
+		if (error.kind == DRIVE_UNAUTHORIZED && !going.reauthorized) {
+			going.reauthorized = true;
+			self.accessToken = "";
+			if (self.authorize()) {
+				going.flight = self.transport.beginDownload(f"{self.files()}/{HTTPUrl.encode(going.id)}?alt=media", self.headers([f"Range: bytes={going.first}-{going.last}"]), going.path);
+				return 0;
+			}
+			return -1;
+		}
+		if (error.transient()) { self.pause(0, response); }
+		return -1;
+	}
 
-    public void abandonDownload(DriveDownloading going) {
-        TransportFlight? flight = going.flight;
-        if (flight != null) { self.transport.abandon(flight); }
-        going.flight = null;
-    }
+	public void abandonDownload(DriveDownloading going) {
+		TransportFlight? flight = going.flight;
+		if (flight != null) { self.transport.abandon(flight); }
+		going.flight = null;
+	}
 
-    // The whole content of several files, each into its path, in one go. True for each that arrived with a
-    // plain yes; the others are left to be asked for one at a time, which is where a refusal gets its reason.
-    public DriveBatchDownloading? beginDownloadWhole(Vector<string> ids, Vector<string> paths) {
-        if (!self.waits && MonotonicClock.milliseconds() < self.quietUntil) { return null; }
-        if (!self.authorize()) { return null; }
-        Vector<string> urls = [];
-        for id in ids {
-            if (!DriveFile.isValidId(id)) {
-                self.fail(DRIVE_INVALID, 0, "Invalid Drive file id");
-                return null;
-            }
-            urls.push(f"{self.files()}/{HTTPUrl.encode(id)}?alt=media");
-        }
-        DriveBatchDownloading going = DriveBatchDownloading();
-        going.ids = ids;
-        going.paths = paths;
-        going.flight = self.transport.beginDownloadSeveral(urls, self.headers([]), paths);
-        return going;
-    }
+	// The whole content of several files, each into its path, in one go. True for each that arrived with a
+	// plain yes; the others are left to be asked for one at a time, which is where a refusal gets its reason.
+	public DriveBatchDownloading? beginDownloadWhole(Vector<string> ids, Vector<string> paths) {
+		if (!self.waits && MonotonicClock.milliseconds() < self.quietUntil) { return null; }
+		if (!self.authorize()) { return null; }
+		Vector<string> urls = [];
+		for id in ids {
+			if (!DriveFile.isValidId(id)) {
+				self.fail(DRIVE_INVALID, 0, "Invalid Drive file id");
+				return null;
+			}
+			urls.push(f"{self.files()}/{HTTPUrl.encode(id)}?alt=media");
+		}
+		DriveBatchDownloading going = DriveBatchDownloading();
+		going.ids = ids;
+		going.paths = paths;
+		going.flight = self.transport.beginDownloadSeveral(urls, self.headers([]), paths);
+		return going;
+	}
 
-    public bool downloadingBatch(DriveBatchDownloading going) {
-        TransportFlight? flight = going.flight;
-        return flight != null && self.transport.flying(flight);
-    }
+	public bool downloadingBatch(DriveBatchDownloading going) {
+		TransportFlight? flight = going.flight;
+		return flight != null && self.transport.flying(flight);
+	}
 
-    public Vector<bool> downloadedBatch(DriveBatchDownloading going) {
-        Vector<bool> arrived = [];
-        TransportFlight? flight = going.flight;
-        going.flight = null;
-        if (flight == null) {
-            for id in going.ids { arrived.push(false); }
-            return arrived;
-        }
-        for status in self.transport.landedDownloadSeveral(flight) { arrived.push(status == 200); }
-        return arrived;
-    }
+	public Vector<bool> downloadedBatch(DriveBatchDownloading going) {
+		Vector<bool> arrived = [];
+		TransportFlight? flight = going.flight;
+		going.flight = null;
+		if (flight == null) {
+			for id in going.ids { arrived.push(false); }
+			return arrived;
+		}
+		for status in self.transport.landedDownloadSeveral(flight) { arrived.push(status == 200); }
+		return arrived;
+	}
 
-    public void abandonBatch(DriveBatchDownloading going) {
-        TransportFlight? flight = going.flight;
-        if (flight != null) { self.transport.abandon(flight); }
-        going.flight = null;
-    }
+	public void abandonBatch(DriveBatchDownloading going) {
+		TransportFlight? flight = going.flight;
+		if (flight != null) { self.transport.abandon(flight); }
+		going.flight = null;
+	}
 
-    public Vector<bool> downloadWhole(Vector<string> ids, Vector<string> paths) {
-        DriveBatchDownloading? going = self.beginDownloadWhole(ids, paths);
-        if (going == null) {
-            Vector<bool> arrived = [];
-            for id in ids { arrived.push(false); }
-            return arrived;
-        }
-        return self.downloadedBatch(going);
-    }
+	public Vector<bool> downloadWhole(Vector<string> ids, Vector<string> paths) {
+		DriveBatchDownloading? going = self.beginDownloadWhole(ids, paths);
+		if (going == null) {
+			Vector<bool> arrived = [];
+			for id in ids { arrived.push(false); }
+			return arrived;
+		}
+		return self.downloadedBatch(going);
+	}
 
-    public DriveFile? createFolder(string parent, string name) {
-        if (!DriveFile.isValidId(parent)) {
-            self.fail(DRIVE_INVALID, 0, "Invalid parent folder id");
-            return null;
-        }
-        JSONValue body = JSONValue.makeObject();
-        body.set("name", JSONValue.makeString(name));
-        body.set("mimeType", JSONValue.makeString(DriveFile.folderType()));
-        JSONValue parents = JSONValue.makeArray();
-        parents.push(JSONValue.makeString(parent));
-        body.set("parents", parents);
-        return self.described(self.call("POST", f"{self.files()}?fields={DriveFile.fields()}", body.stringify()));
-    }
+	public DriveFile? createFolder(string parent, string name) {
+		if (!DriveFile.isValidId(parent)) {
+			self.fail(DRIVE_INVALID, 0, "Invalid parent folder id");
+			return null;
+		}
+		JSONValue body = JSONValue.makeObject();
+		body.set("name", JSONValue.makeString(name));
+		body.set("mimeType", JSONValue.makeString(DriveFile.folderType()));
+		JSONValue parents = JSONValue.makeArray();
+		parents.push(JSONValue.makeString(parent));
+		body.set("parents", parents);
+		return self.described(self.call("POST", f"{self.files()}?fields={DriveFile.fields()}", body.stringify()));
+	}
 
-    public DriveFile? update(string id, DrivePatch patch) {  // rename, move, set the time, trash, or untrash
-        if (!DriveFile.isValidId(id)) {
-            self.fail(DRIVE_INVALID, 0, "Invalid Drive file id");
-            return null;
-        }
-        JSONValue body = JSONValue.makeObject();
-        if (!patch.name.isEmpty()) { body.set("name", JSONValue.makeString(patch.name)); }
-        if (patch.modified >= 0LL) { body.set("modifiedTime", JSONValue.makeString(Timestamp.format(patch.modified))); }
-        if (patch.trash) { body.set("trashed", JSONValue.makeBool(true)); }
-        else if (patch.untrash) { body.set("trashed", JSONValue.makeBool(false)); }
-        string url = f"{self.files()}/{HTTPUrl.encode(id)}?fields={DriveFile.fields()}";
-        if (!patch.addParent.isEmpty()) { url = url + "&addParents=" + HTTPUrl.encode(patch.addParent); }
-        if (!patch.removeParent.isEmpty()) { url = url + "&removeParents=" + HTTPUrl.encode(patch.removeParent); }
-        return self.described(self.call("PATCH", url, body.stringify()));
-    }
+	public DriveFile? update(string id, DrivePatch patch) {  // rename, move, set the time, trash, or untrash
+		if (!DriveFile.isValidId(id)) {
+			self.fail(DRIVE_INVALID, 0, "Invalid Drive file id");
+			return null;
+		}
+		JSONValue body = JSONValue.makeObject();
+		if (!patch.name.isEmpty()) { body.set("name", JSONValue.makeString(patch.name)); }
+		if (patch.modified >= 0LL) { body.set("modifiedTime", JSONValue.makeString(Timestamp.format(patch.modified))); }
+		if (patch.trash) { body.set("trashed", JSONValue.makeBool(true)); }
+		else if (patch.untrash) { body.set("trashed", JSONValue.makeBool(false)); }
+		string url = f"{self.files()}/{HTTPUrl.encode(id)}?fields={DriveFile.fields()}";
+		if (!patch.addParent.isEmpty()) { url = url + "&addParents=" + HTTPUrl.encode(patch.addParent); }
+		if (!patch.removeParent.isEmpty()) { url = url + "&removeParents=" + HTTPUrl.encode(patch.removeParent); }
+		return self.described(self.call("PATCH", url, body.stringify()));
+	}
 
-    public DriveFile? trash(string id) {
-        DrivePatch patch = DrivePatch();
-        patch.trash = true;
-        return self.update(id, patch);
-    }
+	public DriveFile? trash(string id) {
+		DrivePatch patch = DrivePatch();
+		patch.trash = true;
+		return self.update(id, patch);
+	}
 
-    public DriveFile? restore(string id) {
-        DrivePatch patch = DrivePatch();
-        patch.untrash = true;
-        return self.update(id, patch);
-    }
+	public DriveFile? restore(string id) {
+		DrivePatch patch = DrivePatch();
+		patch.untrash = true;
+		return self.update(id, patch);
+	}
 
-    // How many bytes of an upload its session holds. -1: the session is of no use, or could not be asked
-    // (`failure` says which). With `landed` set, the Drive had all of it and that is its file.
-    private long long heldBy(string session, long long size) {
-        self.landed = null;
-        TransportResponse? asked = self.exchange(0, "PUT", session, [f"Content-Range: bytes */{size}"], "", "");
-        if (asked == null) { return -1LL; }
-        if (asked.status != 308) {
-            JSONValue answer = JSONValue.parse(asked.body);
-            self.landed = self.described(answer.isError() || !answer.isObject() ? null : answer);
-            return self.landed == null ? -1LL : size;
-        }
-        string range = asked.header("range");  // "bytes=0-41": 42 bytes are there; no header: none
-        int dash = range.indexOf("-");
-        return dash < 0 ? 0LL : range.substring(dash + 1, range.length - dash - 1).toLong() + 1LL;
-    }
+	// How many bytes of an upload its session holds. -1: the session is of no use, or could not be asked
+	// (`failure` says which). With `landed` set, the Drive had all of it and that is its file.
+	private long long heldBy(string session, long long size) {
+		self.landed = null;
+		TransportResponse? asked = self.exchange(0, "PUT", session, [f"Content-Range: bytes */{size}"], "", "");
+		if (asked == null) { return -1LL; }
+		if (asked.status != 308) {
+			JSONValue answer = JSONValue.parse(asked.body);
+			self.landed = self.described(answer.isError() || !answer.isObject() ? null : answer);
+			return self.landed == null ? -1LL : size;
+		}
+		string range = asked.header("range");  // "bytes=0-41": 42 bytes are there; no header: none
+		int dash = range.indexOf("-");
+		return dash < 0 ? 0LL : range.substring(dash + 1, range.length - dash - 1).toLong() + 1LL;
+	}
 
-    // Send a file's content: a new file under `parent`, or new content for `id`. One of the two is empty.
-    // With `sessions` set, a sending that was cut off, by a lost line or by this program stopping, is taken
-    // up again from the byte the Drive says it has, for as long as the file is the size and time it was.
-    private DriveSending? opened(string id, string parent, string name, string path, long long modified) {
-        if (!id.isEmpty() && !DriveFile.isValidId(id)) {
-            self.fail(DRIVE_INVALID, 0, "Invalid Drive file id");
-            return null;
-        }
-        if (id.isEmpty() && !DriveFile.isValidId(parent)) {
-            self.fail(DRIVE_INVALID, 0, "Invalid parent folder id");
-            return null;
-        }
-        long long size = FileSystem.stat(path).size;
-        string kept = self.sessions.isEmpty() ? "" : f"{self.sessions}/{SHA256.digest(id.isEmpty() ? f"{parent}/{name}" : id)}";
-        string mark = f"{size} {modified}";
-        string session = "";
-        long long offset = 0LL;
-        if (!kept.isEmpty() && FileSystem.exists(kept)) {
-            Vector<string> lines = Strings.split(FileSystem.readText(kept), "\n");
-            if (lines.length >= 2 && lines.get(1) == mark) {
-                offset = self.heldBy(lines.get(0), size);
-                if (self.landed != null) {
-                    FileSystem.removeIfExists(kept);
-                    DriveSending arrived = DriveSending();
-                    arrived.file = self.landed;
-                    return arrived;
-                }
-                DriveError? why = self.failure;
-                if (offset < 0LL && why != null && why.transient()) { return null; }  // the Drive could not be asked: the session waits
-                if (offset >= 0LL) { session = lines.get(0); }
-            }
-            if (session.isEmpty()) {  // another file by now, or a session the Drive no longer has
-                FileSystem.removeIfExists(kept);
-                offset = 0LL;
-            }
-        }
-        if (session.isEmpty()) {
-            JSONValue body = JSONValue.makeObject();
-            if (modified >= 0LL) { body.set("modifiedTime", JSONValue.makeString(Timestamp.format(modified))); }
-            string url = f"{self.apiBase}/upload/drive/v3/files";
-            if (id.isEmpty()) {
-                body.set("name", JSONValue.makeString(name));
-                JSONValue parents = JSONValue.makeArray();
-                parents.push(JSONValue.makeString(parent));
-                body.set("parents", parents);
-            } else {
-                url = url + "/" + HTTPUrl.encode(id);
-            }
-            TransportResponse? opened = self.exchange(0, id.isEmpty() ? "POST" : "PATCH", f"{url}?uploadType=resumable&fields={DriveFile.fields()}", ["Content-Type: application/json; charset=UTF-8", "X-Upload-Content-Type: application/octet-stream"], body.stringify(), "");
-            if (opened == null) { return null; }
-            session = opened.header("location");
-            if (session.isEmpty() || !self.transport.isUrlAllowed(session)) {
-                self.fail(DRIVE_INVALID, opened.status, "Drive opened no valid upload session");
-                return null;
-            }
-            if (!kept.isEmpty()) {
-                FileSystem.mkdirp(self.sessions, 0o700);
-                FileSystem.chmod(self.sessions, 0o700);
-                FileSystem.writeAtomic(kept, f"{session}\n{mark}\n", 0o600);  // whoever has the session's address can write the file
-            }
-        }
-        DriveSending going = DriveSending();
-        going.kept = kept;
-        going.session = session;
-        going.offset = offset;
-        going.size = size;
-        return going;
-    }
+	// Send a file's content: a new file under `parent`, or new content for `id`. One of the two is empty.
+	// With `sessions` set, a sending that was cut off, by a lost line or by this program stopping, is taken
+	// up again from the byte the Drive says it has, for as long as the file is the size and time it was.
+	private DriveSending? opened(string id, string parent, string name, string path, long long modified) {
+		if (!id.isEmpty() && !DriveFile.isValidId(id)) {
+			self.fail(DRIVE_INVALID, 0, "Invalid Drive file id");
+			return null;
+		}
+		if (id.isEmpty() && !DriveFile.isValidId(parent)) {
+			self.fail(DRIVE_INVALID, 0, "Invalid parent folder id");
+			return null;
+		}
+		long long size = FileSystem.stat(path).size;
+		string kept = self.sessions.isEmpty() ? "" : f"{self.sessions}/{SHA256.digest(id.isEmpty() ? f"{parent}/{name}" : id)}";
+		string mark = f"{size} {modified}";
+		string session = "";
+		long long offset = 0LL;
+		if (!kept.isEmpty() && FileSystem.exists(kept)) {
+			Vector<string> lines = Strings.split(FileSystem.readText(kept), "\n");
+			if (lines.length >= 2 && lines.get(1) == mark) {
+				offset = self.heldBy(lines.get(0), size);
+				if (self.landed != null) {
+					FileSystem.removeIfExists(kept);
+					DriveSending arrived = DriveSending();
+					arrived.file = self.landed;
+					return arrived;
+				}
+				DriveError? why = self.failure;
+				if (offset < 0LL && why != null && why.transient()) { return null; }  // the Drive could not be asked: the session waits
+				if (offset >= 0LL) { session = lines.get(0); }
+			}
+			if (session.isEmpty()) {  // another file by now, or a session the Drive no longer has
+				FileSystem.removeIfExists(kept);
+				offset = 0LL;
+			}
+		}
+		if (session.isEmpty()) {
+			JSONValue body = JSONValue.makeObject();
+			if (modified >= 0LL) { body.set("modifiedTime", JSONValue.makeString(Timestamp.format(modified))); }
+			string url = f"{self.apiBase}/upload/drive/v3/files";
+			if (id.isEmpty()) {
+				body.set("name", JSONValue.makeString(name));
+				JSONValue parents = JSONValue.makeArray();
+				parents.push(JSONValue.makeString(parent));
+				body.set("parents", parents);
+			} else {
+				url = url + "/" + HTTPUrl.encode(id);
+			}
+			TransportResponse? opened = self.exchange(0, id.isEmpty() ? "POST" : "PATCH", f"{url}?uploadType=resumable&fields={DriveFile.fields()}", ["Content-Type: application/json; charset=UTF-8", "X-Upload-Content-Type: application/octet-stream"], body.stringify(), "");
+			if (opened == null) { return null; }
+			session = opened.header("location");
+			if (session.isEmpty() || !self.transport.isUrlAllowed(session)) {
+				self.fail(DRIVE_INVALID, opened.status, "Drive opened no valid upload session");
+				return null;
+			}
+			if (!kept.isEmpty()) {
+				FileSystem.mkdirp(self.sessions, 0o700);
+				FileSystem.chmod(self.sessions, 0o700);
+				FileSystem.writeAtomic(kept, f"{session}\n{mark}\n", 0o600);  // whoever has the session's address can write the file
+			}
+		}
+		DriveSending going = DriveSending();
+		going.kept = kept;
+		going.session = session;
+		going.offset = offset;
+		going.size = size;
+		return going;
+	}
 
-    // What a sending came to: the file, or null with `failure` saying why. A session that was refused is
-    // forgotten, so the next try starts anew; one that could not be reached is kept.
-    private DriveFile? concluded(string kept, TransportResponse? sent) {
-        if (sent != null && sent.status == 308) {  // answered, and not all of it there
-            self.fail(DRIVE_NETWORK, 308, "the Drive has only part of the upload");
-            sent = null;
-        }
-        if (sent == null) {
-            DriveError? why = self.failure;
-            if (!kept.isEmpty() && (why == null || !why.transient())) { FileSystem.removeIfExists(kept); }
-            return null;
-        }
-        if (!kept.isEmpty()) { FileSystem.removeIfExists(kept); }
-        JSONValue answer = JSONValue.parse(sent.body);
-        return self.described(answer.isError() || !answer.isObject() ? null : answer);
-    }
+	// What a sending came to: the file, or null with `failure` saying why. A session that was refused is
+	// forgotten, so the next try starts anew; one that could not be reached is kept.
+	private DriveFile? concluded(string kept, TransportResponse? sent) {
+		if (sent != null && sent.status == 308) {  // answered, and not all of it there
+			self.fail(DRIVE_NETWORK, 308, "the Drive has only part of the upload");
+			sent = null;
+		}
+		if (sent == null) {
+			DriveError? why = self.failure;
+			if (!kept.isEmpty() && (why == null || !why.transient())) { FileSystem.removeIfExists(kept); }
+			return null;
+		}
+		if (!kept.isEmpty()) { FileSystem.removeIfExists(kept); }
+		JSONValue answer = JSONValue.parse(sent.body);
+		return self.described(answer.isError() || !answer.isObject() ? null : answer);
+	}
 
-    // The same sending begun and left to run, for a caller that has other things to answer meanwhile:
-    // `sending` says whether it is still on its way, and `sent` is what it came to. Null: it could not be
-    // begun, and `failure` says why.
-    public DriveSending? send(string id, string parent, string name, string path, long long modified) {
-        DriveSending? going = self.opened(id, parent, name, path, modified);
-        if (going == null || going.file != null) { return going; }
-        if (!self.waits && MonotonicClock.milliseconds() < self.quietUntil) { return null; }
-        if (!self.authorize()) { return null; }
-        going.flight = self.transport.begin("PUT", going.session, self.headers(["Content-Type: application/octet-stream"]), path, going.offset);
-        return going;
-    }
+	// The same sending begun and left to run, for a caller that has other things to answer meanwhile:
+	// `sending` says whether it is still on its way, and `sent` is what it came to. Null: it could not be
+	// begun, and `failure` says why.
+	public DriveSending? send(string id, string parent, string name, string path, long long modified) {
+		DriveSending? going = self.opened(id, parent, name, path, modified);
+		if (going == null || going.file != null) { return going; }
+		if (!self.waits && MonotonicClock.milliseconds() < self.quietUntil) { return null; }
+		if (!self.authorize()) { return null; }
+		going.flight = self.transport.begin("PUT", going.session, self.headers(["Content-Type: application/octet-stream"]), path, going.offset);
+		return going;
+	}
 
-    public bool sending(DriveSending going) {
-        TransportFlight? flight = going.flight;
-        return flight != null && self.transport.flying(flight);
-    }
+	public bool sending(DriveSending going) {
+		TransportFlight? flight = going.flight;
+		return flight != null && self.transport.flying(flight);
+	}
 
-    public DriveFile? sent(DriveSending going) {
-        if (going.file != null) { return going.file; }
-        TransportFlight? flight = going.flight;
-        if (flight == null) { return null; }
-        TransportResponse response = self.transport.landed(flight);
-        going.flight = null;
-        if (response.ok() || response.status == 308) {
-            self.failure = null;
-            self.strikes = 0;
-            return self.concluded(going.kept, response);
-        }
-        DriveError error = self.classify(response);
-        self.failure = error;
-        if (error.kind == DRIVE_UNAUTHORIZED) {  // the sign-in ran out on the way: the next try renews it and goes on from where this one got
-            self.accessToken = "";
-            self.fail(DRIVE_NETWORK, 401, "the sign-in ran out while a file was on its way");
-        } else if (error.transient()) {
-            self.pause(0, response);
-        }
-        return self.concluded(going.kept, null);
-    }
+	public DriveFile? sent(DriveSending going) {
+		if (going.file != null) { return going.file; }
+		TransportFlight? flight = going.flight;
+		if (flight == null) { return null; }
+		TransportResponse response = self.transport.landed(flight);
+		going.flight = null;
+		if (response.ok() || response.status == 308) {
+			self.failure = null;
+			self.strikes = 0;
+			return self.concluded(going.kept, response);
+		}
+		DriveError error = self.classify(response);
+		self.failure = error;
+		if (error.kind == DRIVE_UNAUTHORIZED) {  // the sign-in ran out on the way: the next try renews it and goes on from where this one got
+			self.accessToken = "";
+			self.fail(DRIVE_NETWORK, 401, "the sign-in ran out while a file was on its way");
+		} else if (error.transient()) {
+			self.pause(0, response);
+		}
+		return self.concluded(going.kept, null);
+	}
 
-    public void abandon(DriveSending going) {  // its curl is stopped; the session stays for another try
-        TransportFlight? flight = going.flight;
-        if (flight != null) { self.transport.abandon(flight); }
-        going.flight = null;
-    }
+	public void abandon(DriveSending going) {  // its curl is stopped; the session stays for another try
+		TransportFlight? flight = going.flight;
+		if (flight != null) { self.transport.abandon(flight); }
+		going.flight = null;
+	}
 
-    public DriveFile? upload(string id, string parent, string name, string path, long long modified) {
-        DriveSending? going = self.opened(id, parent, name, path, modified);
-        if (going == null) { return null; }
-        if (going.file != null) { return going.file; }
-        string kept = going.kept;
-        string session = going.session;
-        long long offset = going.offset;
-        long long size = going.size;
-        TransportResponse? sent = null;
-        int allowed = self.attempts;
-        for (int attempt = 0; attempt < allowed; attempt++) {
-            if (attempt > 0) {  // what arrived of the last try is not sent again
-                Timer.sleepMillis(self.backoffMilliseconds << attempt);
-                offset = self.heldBy(session, size);
-                if (self.landed != null) {
-                    FileSystem.removeIfExists(kept);
-                    return self.landed;
-                }
-                if (offset < 0LL) { break; }
-            }
-            if (self.waits) { self.attempts = 1; }  // a second try must first ask how far the first one got
-            sent = self.exchange(2, "PUT", session, ["Content-Type: application/octet-stream"], "", path, offset);
-            self.attempts = allowed;
-            DriveError? why = self.failure;
-            if (sent != null || !self.waits || why == null || !why.transient()) { break; }
-        }
-        return self.concluded(kept, sent);
-    }
+	public DriveFile? upload(string id, string parent, string name, string path, long long modified) {
+		DriveSending? going = self.opened(id, parent, name, path, modified);
+		if (going == null) { return null; }
+		if (going.file != null) { return going.file; }
+		string kept = going.kept;
+		string session = going.session;
+		long long offset = going.offset;
+		long long size = going.size;
+		TransportResponse? sent = null;
+		int allowed = self.attempts;
+		for (int attempt = 0; attempt < allowed; attempt++) {
+			if (attempt > 0) {  // what arrived of the last try is not sent again
+				Timer.sleepMillis(self.backoffMilliseconds << attempt);
+				offset = self.heldBy(session, size);
+				if (self.landed != null) {
+					FileSystem.removeIfExists(kept);
+					return self.landed;
+				}
+				if (offset < 0LL) { break; }
+			}
+			if (self.waits) { self.attempts = 1; }  // a second try must first ask how far the first one got
+			sent = self.exchange(2, "PUT", session, ["Content-Type: application/octet-stream"], "", path, offset);
+			self.attempts = allowed;
+			DriveError? why = self.failure;
+			if (sent != null || !self.waits || why == null || !why.transient()) { break; }
+		}
+		return self.concluded(kept, sent);
+	}
 }

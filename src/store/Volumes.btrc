@@ -8,195 +8,195 @@ import ./StoreFile.btrc;
 // is an empty folder standing in for the real one; the door shows the real one in its place. Each location is a
 // store of its own (tree/, ids/, trash/, tmp/), because a hard link cannot cross filesystems.
 class Volumes {
-    public string root;  // the main store
-    public Vector<string> declaredPaths = [];  // paths declared by --place (before any remote rename)
-    public Vector<string> paths = [];  // current logical paths in the tree (follows remote renames/moves)
-    public Vector<string> locations = [];
-    public Vector<string> devices = [];  // for each, a device that must exist for the volume to count as here; "" for none
+	public string root;  // the main store
+	public Vector<string> declaredPaths = [];  // paths declared by --place (before any remote rename)
+	public Vector<string> paths = [];  // current logical paths in the tree (follows remote renames/moves)
+	public Vector<string> locations = [];
+	public Vector<string> devices = [];  // for each, a device that must exist for the volume to count as here; "" for none
 
-    public Volumes(string root) { self.root = root; }
+	public Volumes(string root) { self.root = root; }
 
-    // Validate a Drive-relative path: rejects NUL bytes, control chars, absolute paths,
-    // drive-letter prefixes, empty segments, and `.` / `..` traversal components.
-    class bool isValidRelativePath(string path, bool allowEmpty = false) {
-        if (path == null) { return false; }
-        if (path.isEmpty()) { return allowEmpty; }
-        if (path.startsWith("/") || path.startsWith("\\")) { return false; }
-        if (path.length >= 2 && path.charAt(1) == ':') {
-            char first = path.charAt(0);
-            if ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) { return false; }
-        }
-        Bytes raw = Bytes.fromString(path);
-        for (int i = 0; i < raw.length; i++) {
-            int b = raw.get(i);
-            if (b == 0 || b == '\r' || b == '\n' || b == '\t' || b == '\\') { return false; }
-        }
-        Vector<string> parts = Strings.split(path, "/");
-        for part in parts {
-            if (part.isEmpty() || part == "." || part == "..") { return false; }
-        }
-        return true;
-    }
+	// Validate a Drive-relative path: rejects NUL bytes, control chars, absolute paths,
+	// drive-letter prefixes, empty segments, and `.` / `..` traversal components.
+	class bool isValidRelativePath(string path, bool allowEmpty = false) {
+		if (path == null) { return false; }
+		if (path.isEmpty()) { return allowEmpty; }
+		if (path.startsWith("/") || path.startsWith("\\")) { return false; }
+		if (path.length >= 2 && path.charAt(1) == ':') {
+			char first = path.charAt(0);
+			if ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) { return false; }
+		}
+		Bytes raw = Bytes.fromString(path);
+		for (int i = 0; i < raw.length; i++) {
+			int b = raw.get(i);
+			if (b == 0 || b == '\r' || b == '\n' || b == '\t' || b == '\\') { return false; }
+		}
+		Vector<string> parts = Strings.split(path, "/");
+		for part in parts {
+			if (part.isEmpty() || part == "." || part == "..") { return false; }
+		}
+		return true;
+	}
 
-    // Strip a single optional trailing slash (as used for folder display paths like "Saves/") and validate.
-    // Returns "" when invalid.
-    class string cleanRelativePath(string path) {
-        if (path == null || path.isEmpty()) { return ""; }
-        string trimmed = path;
-        if (trimmed.length > 1 && trimmed.endsWith("/")) { trimmed = trimmed.substring(0, trimmed.length - 1); }
-        return Volumes.isValidRelativePath(trimmed, false) ? trimmed : "";
-    }
+	// Strip a single optional trailing slash (as used for folder display paths like "Saves/") and validate.
+	// Returns "" when invalid.
+	class string cleanRelativePath(string path) {
+		if (path == null || path.isEmpty()) { return ""; }
+		string trimmed = path;
+		if (trimmed.length > 1 && trimmed.endsWith("/")) { trimmed = trimmed.substring(0, trimmed.length - 1); }
+		return Volumes.isValidRelativePath(trimmed, false) ? trimmed : "";
+	}
 
-    // Hard-link path for a Drive file id in `home`'s `ids/` directory.
-    class string idLink(string home, string id) {
-        if (!DriveFile.isValidId(id)) { throw f"Invalid Drive file id: {id}"; }
-        string bucket = id.length >= 2 ? id.substring(id.length - 2, 2) : "__";
-        return f"{home}/ids/{bucket}/{id}";
-    }
+	// Hard-link path for a Drive file id in `home`'s `ids/` directory.
+	class string idLink(string home, string id) {
+		if (!DriveFile.isValidId(id)) { throw f"Invalid Drive file id: {id}"; }
+		string bucket = id.length >= 2 ? id.substring(id.length - 2, 2) : "__";
+		return f"{home}/ids/{bucket}/{id}";
+	}
 
-    // "PATH=LOCATION"; false when it is not that or PATH escapes the tree.
-    public bool place(string declared) {
-        int at = declared.indexOf("=");
-        if (at <= 0 || at + 1 >= declared.length) { return false; }
-        string path = declared.substring(0, at);
-        if (!Volumes.isValidRelativePath(path, false)) { return false; }
-        self.declaredPaths.push(path);
-        self.paths.push(path);
-        self.locations.push(declared.substring(at + 1, declared.length - at - 1));
-        self.devices.push("");
-        return true;
-    }
+	// "PATH=LOCATION"; false when it is not that or PATH escapes the tree.
+	public bool place(string declared) {
+		int at = declared.indexOf("=");
+		if (at <= 0 || at + 1 >= declared.length) { return false; }
+		string path = declared.substring(0, at);
+		if (!Volumes.isValidRelativePath(path, false)) { return false; }
+		self.declaredPaths.push(path);
+		self.paths.push(path);
+		self.locations.push(declared.substring(at + 1, declared.length - at - 1));
+		self.devices.push("");
+		return true;
+	}
 
-    // Load followed paths persisted after a remote rename or move of a placed folder or one above it.
-    public void loadFollowed() {
-        string file = self.root + "/placed";
-        if (!FileSystem.exists(file)) { return; }
-        for line in Strings.split(FileSystem.readText(file), "\n") {
-            Vector<string> parts = Strings.split(line.trim(), "\t");
-            if (parts.length != 2 || !Volumes.isValidRelativePath(parts.get(0), false) || !Volumes.isValidRelativePath(parts.get(1), false)) { continue; }
-            int index = self.declaredPaths.indexOf(parts.get(0));
-            if (index >= 0) { self.paths.set(index, parts.get(1)); }
-        }
-    }
+	// Load followed paths persisted after a remote rename or move of a placed folder or one above it.
+	public void loadFollowed() {
+		string file = self.root + "/placed";
+		if (!FileSystem.exists(file)) { return; }
+		for line in Strings.split(FileSystem.readText(file), "\n") {
+			Vector<string> parts = Strings.split(line.trim(), "\t");
+			if (parts.length != 2 || !Volumes.isValidRelativePath(parts.get(0), false) || !Volumes.isValidRelativePath(parts.get(1), false)) { continue; }
+			int index = self.declaredPaths.indexOf(parts.get(0));
+			if (index >= 0) { self.paths.set(index, parts.get(1)); }
+		}
+	}
 
-    public void saveFollowed() {
-        Vector<string> lines = [];
-        for (int index = 0; index < self.paths.length; index++) {
-            if (self.paths.get(index) != self.declaredPaths.get(index)) { lines.push(f"{self.declaredPaths.get(index)}\t{self.paths.get(index)}"); }
-        }
-        string file = self.root + "/placed";
-        if (lines.length == 0) {
-            StorePaths.removeDurable(file);
-            return;
-        }
-        StorePaths.writeAtomic(file, Strings.join(lines, "\n") + "\n", 0o600);
-    }
+	public void saveFollowed() {
+		Vector<string> lines = [];
+		for (int index = 0; index < self.paths.length; index++) {
+			if (self.paths.get(index) != self.declaredPaths.get(index)) { lines.push(f"{self.declaredPaths.get(index)}\t{self.paths.get(index)}"); }
+		}
+		string file = self.root + "/placed";
+		if (lines.length == 0) {
+			StorePaths.removeDurable(file);
+			return;
+		}
+		StorePaths.writeAtomic(file, Strings.join(lines, "\n") + "\n", 0o600);
+	}
 
-    // Update any placed folder at or under `fromLogical` when another machine renames or moves it to `toLogical`.
-    public bool followMove(string fromLogical, string toLogical) {
-        if (!Volumes.isValidRelativePath(fromLogical, false) || !Volumes.isValidRelativePath(toLogical, false) || fromLogical == toLogical) { return false; }
-        bool changed = false;
-        for (int index = 0; index < self.paths.length; index++) {
-            string current = self.paths.get(index);
-            if (current == fromLogical) {
-                self.paths.set(index, toLogical);
-                changed = true;
-            } else if (current.startsWith(fromLogical + "/")) {
-                self.paths.set(index, toLogical + current.substring(fromLogical.length, current.length - fromLogical.length));
-                changed = true;
-            }
-        }
-        if (changed) { self.saveFollowed(); }
-        return changed;
-    }
+	// Update any placed folder at or under `fromLogical` when another machine renames or moves it to `toLogical`.
+	public bool followMove(string fromLogical, string toLogical) {
+		if (!Volumes.isValidRelativePath(fromLogical, false) || !Volumes.isValidRelativePath(toLogical, false) || fromLogical == toLogical) { return false; }
+		bool changed = false;
+		for (int index = 0; index < self.paths.length; index++) {
+			string current = self.paths.get(index);
+			if (current == fromLogical) {
+				self.paths.set(index, toLogical);
+				changed = true;
+			} else if (current.startsWith(fromLogical + "/")) {
+				self.paths.set(index, toLogical + current.substring(fromLogical.length, current.length - fromLogical.length));
+				changed = true;
+			}
+		}
+		if (changed) { self.saveFollowed(); }
+		return changed;
+	}
 
-    // Placements whose path on the Drive moved away from the declared `--place` path.
-    public Vector<string> relocatedSummary() {
-        Vector<string> moved = [];
-        for (int index = 0; index < self.paths.length; index++) {
-            if (self.paths.get(index) != self.declaredPaths.get(index)) { moved.push(f"{self.declaredPaths.get(index)} -> {self.paths.get(index)}"); }
-        }
-        return moved;
-    }
+	// Placements whose path on the Drive moved away from the declared `--place` path.
+	public Vector<string> relocatedSummary() {
+		Vector<string> moved = [];
+		for (int index = 0; index < self.paths.length; index++) {
+			if (self.paths.get(index) != self.declaredPaths.get(index)) { moved.push(f"{self.declaredPaths.get(index)} -> {self.paths.get(index)}"); }
+		}
+		return moved;
+	}
 
-    // "LOCATION=DEVICE": the volume is gone the moment its device is, however long the kernel still answers
-    // from memory for a card that was pulled.
-    public bool require(string declared) {
-        int at = declared.indexOf("=");
-        int index = at <= 0 ? -1 : self.locations.indexOf(declared.substring(0, at));
-        if (index < 0 || at + 1 >= declared.length) { return false; }
-        self.devices.set(index, declared.substring(at + 1, declared.length - at - 1));
-        return true;
-    }
+	// "LOCATION=DEVICE": the volume is gone the moment its device is, however long the kernel still answers
+	// from memory for a card that was pulled.
+	public bool require(string declared) {
+		int at = declared.indexOf("=");
+		int index = at <= 0 ? -1 : self.locations.indexOf(declared.substring(0, at));
+		if (index < 0 || at + 1 >= declared.length) { return false; }
+		self.devices.set(index, declared.substring(at + 1, declared.length - at - 1));
+		return true;
+	}
 
-    public string tree() { return self.root + "/tree"; }
+	public string tree() { return self.root + "/tree"; }
 
-    public string shown(int index) { return self.locations.get(index) + "/tree"; }
+	public string shown(int index) { return self.locations.get(index) + "/tree"; }
 
-    public string stand(int index) { return f"{self.tree()}/{self.paths.get(index)}"; }
+	public string stand(int index) { return f"{self.tree()}/{self.paths.get(index)}"; }
 
-    // Which placed folder a path in the tree is, or is inside; -1 for none.
-    public int holding(string path) {
-        for (int index = 0; index < self.paths.length; index++) {
-            if (path == self.paths.get(index) || path.startsWith(self.paths.get(index) + "/")) { return index; }
-        }
-        return -1;
-    }
+	// Which placed folder a path in the tree is, or is inside; -1 for none.
+	public int holding(string path) {
+		for (int index = 0; index < self.paths.length; index++) {
+			if (path == self.paths.get(index) || path.startsWith(self.paths.get(index) + "/")) { return index; }
+		}
+		return -1;
+	}
 
-    // Whether a path in the tree is a placed folder or a folder one is under: it cannot be moved or removed here.
-    public bool anchors(string path) {
-        for placed in self.paths {
-            if (placed == path || placed.startsWith(path + "/")) { return true; }
-        }
-        return false;
-    }
+	// Whether a path in the tree is a placed folder or a folder one is under: it cannot be moved or removed here.
+	public bool anchors(string path) {
+		for placed in self.paths {
+			if (placed == path || placed.startsWith(path + "/")) { return true; }
+		}
+		return false;
+	}
 
-    // Where a path in the tree really is. Strictly rejects path traversal or escapes outside the sync root.
-    public string real(string path) {
-        if (!Volumes.isValidRelativePath(path, true)) { throw f"Invalid sync path: {path}"; }
-        int index = self.holding(path);
-        if (index >= 0) {
-            string base = self.shown(index);
-            string suffix = path.substring(self.paths.get(index).length, path.length - self.paths.get(index).length);
-            string resolved = base + suffix;
-            if (resolved != base && !resolved.startsWith(base + "/")) { throw f"Sync path escapes volume root: {path}"; }
-            return resolved;
-        }
-        string rootTree = self.tree();
-        string resolved = path.isEmpty() ? rootTree : f"{rootTree}/{path}";
-        if (resolved != rootTree && !resolved.startsWith(rootTree + "/")) { throw f"Sync path escapes sync root: {path}"; }
-        return resolved;
-    }
+	// Where a path in the tree really is. Strictly rejects path traversal or escapes outside the sync root.
+	public string real(string path) {
+		if (!Volumes.isValidRelativePath(path, true)) { throw f"Invalid sync path: {path}"; }
+		int index = self.holding(path);
+		if (index >= 0) {
+			string base = self.shown(index);
+			string suffix = path.substring(self.paths.get(index).length, path.length - self.paths.get(index).length);
+			string resolved = base + suffix;
+			if (resolved != base && !resolved.startsWith(base + "/")) { throw f"Sync path escapes volume root: {path}"; }
+			return resolved;
+		}
+		string rootTree = self.tree();
+		string resolved = path.isEmpty() ? rootTree : f"{rootTree}/{path}";
+		if (resolved != rootTree && !resolved.startsWith(rootTree + "/")) { throw f"Sync path escapes sync root: {path}"; }
+		return resolved;
+	}
 
-    // The path in the tree of a real path; "" for the top.
-    public string logical(string real) {
-        for (int index = 0; index < self.paths.length; index++) {
-            string shown = self.shown(index);
-            if (real == shown || real.startsWith(shown + "/")) { return self.paths.get(index) + real.substring(shown.length, real.length - shown.length); }
-        }
-        return real.length > self.tree().length ? real.substring(self.tree().length + 1, real.length - self.tree().length - 1) : "";
-    }
+	// The path in the tree of a real path; "" for the top.
+	public string logical(string real) {
+		for (int index = 0; index < self.paths.length; index++) {
+			string shown = self.shown(index);
+			if (real == shown || real.startsWith(shown + "/")) { return self.paths.get(index) + real.substring(shown.length, real.length - shown.length); }
+		}
+		return real.length > self.tree().length ? real.substring(self.tree().length + 1, real.length - self.tree().length - 1) : "";
+	}
 
-    // The store a real path belongs to.
-    public string home(string real) {
-        for location in self.locations {
-            if (real.startsWith(location + "/")) { return location; }
-        }
-        return self.root;
-    }
+	// The store a real path belongs to.
+	public string home(string real) {
+		for location in self.locations {
+			if (real.startsWith(location + "/")) { return location; }
+		}
+		return self.root;
+	}
 
-    // Whether the folder's volume is here: its tree exists and says it is this folder. A card that is out, another
-    // card, or a bare mount point all fail this.
-    public bool present(int index) {
-        if (!self.devices.get(index).isEmpty() && !FileSystem.exists(self.devices.get(index))) { return false; }
-        StoreFile? stand = StoreFile.open(self.stand(index));
-        StoreFile? shown = StoreFile.open(self.shown(index));
-        return stand != null && shown != null && !stand.attribute("id").isEmpty() && stand.attribute("id") == shown.attribute("id");
-    }
+	// Whether the folder's volume is here: its tree exists and says it is this folder. A card that is out, another
+	// card, or a bare mount point all fail this.
+	public bool present(int index) {
+		if (!self.devices.get(index).isEmpty() && !FileSystem.exists(self.devices.get(index))) { return false; }
+		StoreFile? stand = StoreFile.open(self.stand(index));
+		StoreFile? shown = StoreFile.open(self.shown(index));
+		return stand != null && shown != null && !stand.attribute("id").isEmpty() && stand.attribute("id") == shown.attribute("id");
+	}
 
-    // Whether the folder is in the tree at all; until the Drive has it there is nothing to place.
-    public bool declared(int index) {
-        StoreFile? stand = StoreFile.open(self.stand(index));
-        return stand != null && !stand.attribute("id").isEmpty();
-    }
+	// Whether the folder is in the tree at all; until the Drive has it there is nothing to place.
+	public bool declared(int index) {
+		StoreFile? stand = StoreFile.open(self.stand(index));
+		return stand != null && !stand.attribute("id").isEmpty();
+	}
 }

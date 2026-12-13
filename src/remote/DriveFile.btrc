@@ -2,85 +2,85 @@
 import ./Timestamp.btrc;
 
 class DriveFile {  // one entry of the Drive, as the API describes it
-    public string id = "";
-    public string name = "";
-    public string parent = "";  // empty: not in My Drive's tree
-    public string mimeType = "";
-    public long long size = 0LL;
-    public long long modified = 0LL;  // UTC milliseconds
-    public string sha256 = "";
-    public string revision = "";  // changes when the content does
-    public long long version = 0LL;  // changes on any change
-    public bool trashed = false;
-    public string thumbnailLink = "";
+	public string id = "";
+	public string name = "";
+	public string parent = "";  // empty: not in My Drive's tree
+	public string mimeType = "";
+	public long long size = 0LL;
+	public long long modified = 0LL;  // UTC milliseconds
+	public string sha256 = "";
+	public string revision = "";  // changes when the content does
+	public long long version = 0LL;  // changes on any change
+	public bool trashed = false;
+	public string thumbnailLink = "";
 
-    class string fields() { return "id,name,parents,mimeType,size,modifiedTime,sha256Checksum,headRevisionId,version,trashed,thumbnailLink"; }
+	class string fields() { return "id,name,parents,mimeType,size,modifiedTime,sha256Checksum,headRevisionId,version,trashed,thumbnailLink"; }
 
-    class string folderType() { return "application/vnd.google-apps.folder"; }
+	class string folderType() { return "application/vnd.google-apps.folder"; }
 
-    // Strict allowlist for Drive file/folder IDs: [A-Za-z0-9_-]{1,256}.
-    class bool isValidId(string id) {
-        if (id == null || id.isEmpty() || id.length > 256) { return false; }
-        for (int i = 0; i < id.length; i++) {
-            char c = id.charAt(i);
-            bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
-            if (!ok) { return false; }
-        }
-        return true;
-    }
+	// Strict allowlist for Drive file/folder IDs: [A-Za-z0-9_-]{1,256}.
+	class bool isValidId(string id) {
+		if (id == null || id.isEmpty() || id.length > 256) { return false; }
+		for (int i = 0; i < id.length; i++) {
+			char c = id.charAt(i);
+			bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+			if (!ok) { return false; }
+		}
+		return true;
+	}
 
-    public bool isFolder() { return self.mimeType == DriveFile.folderType(); }
+	public bool isFolder() { return self.mimeType == DriveFile.folderType(); }
 
-    public bool isDocument() { return !self.isFolder() && self.mimeType.startsWith("application/vnd.google-apps."); }  // Docs, Sheets: no bytes to fetch
+	public bool isDocument() { return !self.isFolder() && self.mimeType.startsWith("application/vnd.google-apps."); }  // Docs, Sheets: no bytes to fetch
 
-    class DriveFile? parse(JSONValue value) {
-        if (!value.isObject() || !value.get("id").isString()) { return null; }
-        string id = value.get("id").asString();
-        if (!DriveFile.isValidId(id)) { return null; }
-        DriveFile file = DriveFile();
-        file.id = id;
-        file.name = value.get("name").asString();
-        JSONValue parents = value.get("parents");
-        if (parents.isArray() && parents.length > 0) {
-            string parentId = parents.at(0).asString();
-            if (!parentId.isEmpty() && !DriveFile.isValidId(parentId)) { return null; }
-            file.parent = parentId;
-        }
-        file.mimeType = value.get("mimeType").asString();
-        file.size = value.get("size").asString().toLong();
-        long long modified = Timestamp.parse(value.get("modifiedTime").asString());
-        file.modified = modified < 0LL ? 0LL : modified;
-        file.sha256 = value.get("sha256Checksum").asString();
-        file.revision = value.get("headRevisionId").asString();
-        file.version = value.get("version").asString().toLong();
-        file.trashed = value.get("trashed").asBool();
-        file.thumbnailLink = value.get("thumbnailLink").asString();
-        return file;
-    }
+	class DriveFile? parse(JSONValue value) {
+		if (!value.isObject() || !value.get("id").isString()) { return null; }
+		string id = value.get("id").asString();
+		if (!DriveFile.isValidId(id)) { return null; }
+		DriveFile file = DriveFile();
+		file.id = id;
+		file.name = value.get("name").asString();
+		JSONValue parents = value.get("parents");
+		if (parents.isArray() && parents.length > 0) {
+			string parentId = parents.at(0).asString();
+			if (!parentId.isEmpty() && !DriveFile.isValidId(parentId)) { return null; }
+			file.parent = parentId;
+		}
+		file.mimeType = value.get("mimeType").asString();
+		file.size = value.get("size").asString().toLong();
+		long long modified = Timestamp.parse(value.get("modifiedTime").asString());
+		file.modified = modified < 0LL ? 0LL : modified;
+		file.sha256 = value.get("sha256Checksum").asString();
+		file.revision = value.get("headRevisionId").asString();
+		file.version = value.get("version").asString().toLong();
+		file.trashed = value.get("trashed").asBool();
+		file.thumbnailLink = value.get("thumbnailLink").asString();
+		return file;
+	}
 }
 
 class DriveChange {
-    public string id = "";
-    public bool removed = false;  // gone for good, or no longer visible
-    public DriveFile? file = null;
+	public string id = "";
+	public bool removed = false;  // gone for good, or no longer visible
+	public DriveFile? file = null;
 }
 
 class DriveListing {
-    public Vector<DriveFile> files = [];
-    public string next = "";  // empty: last page
+	public Vector<DriveFile> files = [];
+	public string next = "";  // empty: last page
 }
 
 class DriveChanges {
-    public Vector<DriveChange> changes = [];
-    public string next = "";  // more to read now
-    public string resume = "";  // where to start next time
+	public Vector<DriveChange> changes = [];
+	public string next = "";  // more to read now
+	public string resume = "";  // where to start next time
 }
 
 class DrivePatch {  // what a metadata update changes
-    public string name = "";
-    public string addParent = "";
-    public string removeParent = "";
-    public long long modified = -1LL;
-    public bool trash = false;
-    public bool untrash = false;
+	public string name = "";
+	public string addParent = "";
+	public string removeParent = "";
+	public long long modified = -1LL;
+	public bool trash = false;
+	public bool untrash = false;
 }
