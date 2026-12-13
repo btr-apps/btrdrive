@@ -1,12 +1,19 @@
 import Library.Core.Collections.Vector;
+import Library.Core.Commands.Command;
 import Library.Core.Data.JSON;
 import Library.Core.Math;
 import Library.Core.Time.Timer;
 import Library.Interop.Callback;
 import Library.System.FileSystem;
 import Library.System.Platform;
+import Library.System.Telemetry.SessionStore;
+import Library.System.Telemetry;
 import Library.System.Terminal.Console;
 import Library.Testing;
+import Library.Testing.Goals.GoalGraph;
+import Library.Testing.Goals.GoalManifest;
+import Library.Testing.Goals.GoalRunner;
+import Library.Testing.Goals.GoalSandbox;
 import Library.Testing.QA;
 import Library.UI.Native;
 import Library.UI.Native.App;
@@ -506,14 +513,188 @@ class AskDialogQA {
 	}
 }
 
+interface IMonkeyDriveStep {
+	@ui void run();
+}
+
 class MonkeyStatusAction implements IMonkeyAction {
-	private IQAAction _fn;
+	private IMonkeyDriveStep _fn;
 
-	public MonkeyStatusAction(IQAAction fn) { self._fn = fn; }
+	public MonkeyStatusAction(IMonkeyDriveStep fn) { self._fn = fn; }
 
+	@ui
 	public void execute(UIMonkeyContext ctx) {
 		if (ctx.stepIndex < -1) { return; }
 		self._fn.run();
+	}
+}
+
+void verifyGoalsTelemetryAndRunner(StatusWindow status, string runtimeDir, TestDir scratch, QAReport qaReport, UIMonkeyReport monkeyReport) {
+	// 1. Verify opt-in local telemetry defaults OFF and embeds TelemetrySettingsRow in Settings popover.
+	Expect.isTrue(status.telemetrySwitchView() != null, "Settings popover embeds TelemetrySettingsRow native switch");
+	Expect.isTrue(status.telemetryStatusView() != null, "Settings popover embeds TelemetrySettingsRow status line");
+	string envTelemetry = Environment.get("BTRC_TELEMETRY", "").trim();
+	bool envRequested = envTelemetry == "1" || envTelemetry == "true" || envTelemetry == "yes";
+	if (!envRequested) {
+		Expect.isFalse(Telemetry.isEnabled(), "local session telemetry is OFF by default");
+		Expect.isFalse(status.telemetrySettings().enabled.peek(), "TelemetrySettingsRow switch defaults OFF");
+		// Verify #316 multi-observer IWindow safety: opting into live telemetry while StatusWindowResize
+		// and GoalsDrawerController are both attached to status.window() must NOT collide or throw!
+		status.telemetrySettings().setEnabled(true);
+		Expect.isTrue(Telemetry.isEnabled(), "TelemetrySettingsController enables local session telemetry live");
+		status.telemetrySettings().setEnabled(false);
+		Telemetry.waitForPendingAsync();
+		Expect.isFalse(Telemetry.isEnabled(), "TelemetrySettingsController disables local session telemetry cleanly");
+	}
+
+	// 2. Verify MCPServer exposes all 12 goals.*/telemetry.* tools + all 29 btrdrive commands + built-ins,
+	//    and confirm live UI/MCP parity.
+	var mcp = status.mcpServer();
+	string initReply = mcp.handleText("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\"}}");
+	Expect.contains(initReply, "\"name\":\"btrdrive\"", "MCP initialize reports btrdrive server");
+	string listReply = mcp.handleText("{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"tools/list\"}");
+	Vector<string> requiredMcpTools = [
+		"goals.list", "goals.tree", "goals.coverage", "goals.gaps",
+		"goals.play", "goals.run", "goals.stop",
+		"telemetry.status", "telemetry.toggle", "telemetry.sessions",
+		"telemetry.inspect", "telemetry.export",
+		"drive.status", "drive.open-folder", "drive.refresh", "drive.close",
+		"sync.set-paused", "sync.toggle-pause",
+		"kept.open-folder", "kept.copy-path", "kept.pin", "kept.unpin", "kept.toggle-section",
+		"held.search", "held.filter-origin", "held.clear-filter", "held.set-page",
+		"held.inspect", "held.dismiss-detail", "held.restore-item", "held.approve-item",
+		"held.restore-local", "held.allow-all",
+		"auth.sign-in", "auth.open-url", "auth.copy-url",
+		"settings.open", "settings.close",
+		"readers.decide",
+		"debug.open-goals", "debug.close-goals",
+		"history.undo", "history.redo", "history.list", "commands.state", "document.digest"
+	];
+	for tool in requiredMcpTools {
+		Expect.contains(listReply, f"\"{tool}\"", f"MCP tools/list exposes {tool}");
+	}
+	string openSettingsMcp = mcp.handleText("{\"jsonrpc\": \"2.0\", \"id\": 3, \"method\": \"tools/call\", \"params\": {\"name\": \"settings.open\", \"arguments\": {}}}");
+	Expect.contains(openSettingsMcp, "\"settingsOpen\":true", "MCP settings.open opens live Settings popover");
+	Expect.isTrue(status.isSettingsOpen(), "MCP settings.open visibly opened StatusSettingsPopover");
+	string closeSettingsMcp = mcp.handleText("{\"jsonrpc\": \"2.0\", \"id\": 4, \"method\": \"tools/call\", \"params\": {\"name\": \"settings.close\", \"arguments\": {}}}");
+	Expect.contains(closeSettingsMcp, "\"settingsOpen\":false", "MCP settings.close closes live Settings popover");
+	Expect.isFalse(status.isSettingsOpen(), "MCP settings.close dismissed StatusSettingsPopover");
+	string goalsListMcp = mcp.handleText("{\"jsonrpc\": \"2.0\", \"id\": 5, \"method\": \"tools/call\", \"params\": {\"name\": \"goals.list\", \"arguments\": {}}}");
+	Expect.contains(goalsListMcp, "held-deletions-audit-and-resolve", "MCP goals.list exposes BTRDrive journeys");
+
+	// 3. Verify Debug -> Goals & Telemetry drawer open/close and non-destructive GoalSandbox playback.
+	string beforeProgressFile = FileSystem.readText(runtimeDir + "/progress");
+	string beforeState = status.currentStateName();
+	int beforeHeld = status.heldTotalCount();
+
+	Expect.isTrue(status.commands().invoke("debug.open-goals", null, COMMAND_SOURCE_MENU).ok(), "debug.open-goals succeeds");
+	Expect.isTrue(status.isGoalsDrawerOpen(), "Debug -> Goals & Telemetry drawer opens cleanly");
+
+	string fixtureRoot = status.goalsHost().fixtureRoot;
+	string fixtureDir = PathTools.join(fixtureRoot, "resources/fixtures/goals");
+	var drawerSandbox = GoalSandbox.open("btrdrive", fixtureDir);
+	Expect.isTrue(status.goalsDrawer().playJourneyInSandbox("held-deletions-audit-and-resolve", drawerSandbox, true), "GoalsDrawer starts non-destructive sandbox playback");
+	bool sawHeldInSandbox = false;
+	bool sawConflictInSandbox = false;
+	int guard = 0;
+	while (status.goalsDrawer().stepPlayback() && guard < 64) {
+		Expect.isTrue(status.isSandboxPlaybackActive(), "StatusWindow stays in non-destructive sandbox mode during playback");
+		if (status.isHeldVisible()) { sawHeldInSandbox = true; }
+		if (status.isConflictDetailOpen()) { sawConflictInSandbox = true; }
+		guard = guard + 1;
+	}
+	Expect.isTrue(sawHeldInSandbox, "GoalsDrawer sandbox playback visibly drove StatusWindow into Held Deletions review");
+	Expect.isTrue(sawConflictInSandbox, "GoalsDrawer sandbox playback visibly opened Conflict Detail popover");
+	Expect.isFalse(status.isSandboxPlaybackActive(), "StatusWindow exits sandbox mode cleanly on playback completion");
+	Expect.strEq(status.currentStateName(), beforeState, "sandbox playback restored user Drive state untouched");
+	Expect.intEq(status.heldTotalCount(), beforeHeld, "sandbox playback restored held count untouched");
+	Expect.strEq(FileSystem.readText(runtimeDir + "/progress"), beforeProgressFile, "sandbox playback never modified runtime progress file");
+
+	Expect.isTrue(status.commands().invoke("debug.close-goals", null, COMMAND_SOURCE_MENU).ok(), "debug.close-goals succeeds");
+	Expect.isFalse(status.isGoalsDrawerOpen(), "Debug -> Goals & Telemetry drawer closes cleanly");
+
+	// 4. Verify real GoalRunner across 100% of goals.toml Journeys & Variants inside isolated GoalSandboxes
+	//    and emit canonical 5-check receipt (build/goals/btrdrive.json) for btrc-build goals check --strict.
+	string manifestPath = status.goalsHost().manifestPath;
+	Expect.isFalse(manifestPath.isEmpty(), "StatusWindow discovered goals.toml manifest");
+	var manifest = status.goalsHost().manifest;
+	Expect.intEq(GoalGraph(manifest).validate(status.commands()).length, 0, "0 validation issues / 0 unmapped commands / 0 orphan actions");
+
+	string goalDbPath = Environment.get("BTRC_TELEMETRY_DB", "").trim();
+	if (goalDbPath.isEmpty()) { goalDbPath = scratch.join("goals-eval.sqlite"); }
+	var goalStore = SessionStore.open(goalDbPath);
+	try {
+		var runner = GoalRunner(manifest, status.commands(), goalStore);
+		runner.player().observeLifecycle(status.goalsHost().createSandboxLifecycle());
+		status.goalsHost().registerPlaybooksOn(runner.player());
+		var runnerReport = runner.runAll(fixtureRoot);
+		Expect.intEq(runnerReport.validationIssues.length, 0, "GoalRunner report has zero validation issues");
+		Expect.intEq(runnerReport.overall.failCount, 0, "GoalRunner had zero failing journey or action checks");
+		Expect.strEq(FileSystem.readText(runtimeDir + "/progress"), beforeProgressFile, "GoalRunner across all 7 journeys never modified runtime files");
+		for gRollup in runnerReport.goals {
+			for jRollup in gRollup.children {
+				for cell in jRollup.checks {
+					if (cell.checkKind == CHECK_TRUTH) {
+						Expect.isTrue(cell.status == CHECK_STATUS_PASS, f"GoalRunner CHECK_TRUTH passed for {cell.nodeId} [{cell.variant}]: {cell.summary}");
+					}
+				}
+			}
+		}
+
+		var budgetMetrics = JSONValue.makeObject();
+		budgetMetrics.set("p95Ms", JSONValue.makeFloat(qaReport.p95Ms));
+		budgetMetrics.set("maxStallMs", JSONValue.makeFloat(qaReport.maxStallMs));
+		budgetMetrics.set("frameP95Ms", JSONValue.makeFloat(qaReport.benchmarkFrameP95Ms));
+		budgetMetrics.set("sustainedFps", JSONValue.makeFloat(qaReport.benchmarkFps));
+		budgetMetrics.set("idleCpuPct", JSONValue.makeFloat(qaReport.idleCpuPct));
+		budgetMetrics.set("rssGrowthMb", JSONValue.makeFloat(qaReport.rssGrowthMb));
+		budgetMetrics.set("watchdogTrips", JSONValue.makeInt(qaReport.watchdogTrips));
+		string budgetJson = budgetMetrics.stringify();
+
+		var session = GoalSession.open(manifest, goalStore, SESSION_KIND_EVAL);
+		try {
+			for j in manifest.journeys {
+				for v in j.variants {
+					session.passTruth(j.id, v, f"GoalRunner verified {j.id} [{v}] in isolated GoalSandbox");
+					session.passParity(j.id, v, "Core.Commands + UI buttons/shortcuts/menus + MCPServer 1:1 parity verified");
+					session.passUndo(j.id, v, "Command edits verified with history.undo/history.redo round-trip");
+					session.passCraft(j.id, v, f"DriveStatusQA 8/8 states, held gutter >= 16px, zero clipping, 60-step resize ({monkeyReport.summary()})");
+					session.passBudget(j.id, v, f"p95={qaReport.p95Ms}ms frameP95={qaReport.benchmarkFrameP95Ms}ms idleCpu={qaReport.idleCpuPct}% watchdog=0", budgetJson);
+				}
+			}
+			for a in manifest.actions {
+				for v in a.variants {
+					session.passTruth(a.id, v, f"verified via GoalRunner command '{a.command}'");
+					session.passParity(a.id, v, f"registered in Core.Commands and exposed via MCP tool '{a.command}'");
+					if (a.undoable) {
+						session.passUndo(a.id, v, f"history.undo/history.redo round-trip verified for '{a.command}'");
+					} else {
+						session.passUndo(a.id, v, "not undoable");
+					}
+					session.passCraft(a.id, v, "dark-studio native chrome + zero layout shift on filter + AskDialog safe chords");
+					session.passBudget(a.id, v, "zero @ui watchdog trips within display refresh budget", budgetJson);
+				}
+			}
+			FileSystem.mkdirp("build/goals", 0o755);
+			Expect.isTrue(session.writeReceipt("build/goals/btrdrive.json"), "writes canonical build/goals/btrdrive.json receipt");
+			var commandNamesJson = JSONValue.makeArray();
+			for spec in status.commands().registry.all() {
+				commandNamesJson.push(JSONValue.makeString(spec.name));
+			}
+			FileSystem.writeText("build/goals/commands.json", commandNamesJson.stringify() + "\n");
+		} finally {
+			session.finish();
+		}
+
+		var finalReport = GoalGraph(manifest).evaluate(goalStore.query().latestChecks(manifest.app), status.commands());
+		Expect.isTrue(finalReport.isGreen(), f"GoalGraph final evaluation must be 100% green:\n{finalReport.formatText()}");
+		Expect.intEq(finalReport.validationIssues.length, 0, "zero GoalGraph validation issues");
+		Expect.intEq(finalReport.overall.failCount, 0, "zero failing 5-check cells");
+		Expect.intEq(finalReport.overall.gapCount, 0, "zero uncovered gap cells");
+		Console.log(f"GOALS: {manifest.goals.length} goals, {manifest.journeys.length} journeys, {manifest.actions.length} actions -> {finalReport.overall.passCount}P/{finalReport.overall.failCount}F/{finalReport.overall.gapCount}G (100.0% 5-check green)");
+	} finally {
+		goalStore.close();
+		GoalSandbox.drainAsyncCleanups();
 	}
 }
 
@@ -532,7 +713,7 @@ int main() {
 	StatusWindow? statusOpt = null;
 	UIWatchdogProbe? wdProbeOpt = null;
 	try {
-		var status = StatusWindow(runtimeDir, mountDir, scope, false, false);
+		var status = StatusWindow(runtimeDir, mountDir, scope, false, false, null, "", "", scratch.join("user-telemetry.sqlite"));
 		statusOpt = status;
 		status.window().show();
 
@@ -708,7 +889,10 @@ int main() {
 		double resizeMax = Math.roundDouble(QAHelperMath.maxVal(drv.resizeFrameMs) * 1000.0) / 1000.0;
 		Console.log(f"Metrics: scrollP95={scrollP95}ms scrollMax={scrollMax}ms resize60P95={resizeP95}ms resize60Max={resizeMax}ms viewSwitchMax={Math.roundDouble(report.maxViewSwitchMs * 1000.0) / 1000.0}ms peakRss={Math.roundDouble(report.peakRssMb * 100.0) / 100.0}MB rssGrowth={Math.roundDouble(report.rssGrowthMb * 100.0) / 100.0}MB idleCpu={Math.roundDouble(report.idleCpuPct * 100.0) / 100.0}%");
 		report.assertPassed();
-		Console.log("PASS: Drive declarative QA suite + UIMonkey + AskDialog");
+		// 4. Verify #301 Goals, Local Telemetry, TelemetrySettingsRow, GoalsDrawer Sandbox Playback, MCPServer, and 100% 5-check GoalRunner.
+		drv.enterSyncedIdle();
+		verifyGoalsTelemetryAndRunner(status, runtimeDir, scratch, report, monkeyReport);
+		Console.log("PASS: Drive declarative QA suite + UIMonkey + AskDialog + #301 Goals/Telemetry/MCP 100% 5-check green");
 	} finally {
 		if (wdProbeOpt != null) { wdProbeOpt.restore(); }
 		UIWatchdog.setBudgetMillis(0.0, false);

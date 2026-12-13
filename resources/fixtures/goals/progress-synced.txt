@@ -1,0 +1,14 @@
+engine 1
+online yes
+door connected
+paused no
+behind no
+folders 612
+download 0 0 0
+upload 0
+asking 0
+deletions free
+store /sandbox/btrdrive/tree
+limits 50000000000 10737418240
+pin here /sandbox/btrdrive/tree/Documents	Documents
+pin here /sandbox/btrdrive/tree/Projects	Projects

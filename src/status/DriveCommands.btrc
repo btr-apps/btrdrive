@@ -1,0 +1,507 @@
+//! `Core.Commands` registration and universal undo history for BTRDrive.
+//!
+//! Routes every user-facing status window action (buttons, keyboard shortcuts,
+//! menu bar, context menus, MCP tools, and deterministic `GoalPlayer` playback)
+//! through one `Commands` dispatcher with reversible undo/redo on pause state,
+//! folder pins, compact section expansion, held-deletion filters, and reader
+//! download policies.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Arguments;
+import Library.Core.Commands.Command;
+import Library.Core.Commands.UndoHistory;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+
+/// Application surface controlled by `DriveCommands` (implemented by
+/// `StatusWindow` and headless test doubles).
+interface IDriveCommandTarget extends IDocument {
+	/// Whether the status window has closed and should refuse commands.
+	bool cmdIsClosed();
+	/// Whether kept-folder downloads are currently paused.
+	bool cmdIsPaused();
+	/// Whether Pause/Resume is currently enabled.
+	bool cmdCanTogglePause();
+	/// Whether the held-deletions review panel is currently active.
+	bool cmdIsHeldVisible();
+	/// Number of locally deleted held entries.
+	int cmdHeldLocalCount();
+	/// Total held entries currently loaded.
+	int cmdHeldTotalCount();
+	/// Filtered held entries currently matching search and origin filter.
+	int cmdHeldFilteredCount();
+	/// Current zero-based held-deletions page index.
+	int cmdHeldPage();
+	/// Total pages in the filtered held-deletions list.
+	int cmdHeldPageCount();
+	/// Current held origin filter (`"all"`, `"here"`, or `"drive"`).
+	string cmdHeldFilterName();
+	/// Current normalized held search query string.
+	string cmdHeldSearchQuery();
+	/// Currently selected held item path, or `""`.
+	string cmdSelectedHeldPath();
+	/// Whether the Conflict Detail popover is currently open.
+	bool cmdIsConflictDetailOpen();
+	/// Whether the compact Kept on This Computer section is expanded.
+	bool cmdIsKeptExpanded();
+	/// Whether `path` is currently pinned offline.
+	bool cmdIsPinned(string path);
+	/// Whether an interactive Google OAuth authorization URL is active.
+	bool cmdHasAuthUrl();
+	/// Whether the recovery banner (Sign-in Required or Engine Stopped) is visible.
+	bool cmdIsRecoveryVisible();
+	/// Current policy recorded for bulk `reader` (`""`, `"once"`, `"allow"`, or `"block"`).
+	string cmdReaderPolicy(string reader);
+	/// Structured JSON status snapshot (never exposes OAuth tokens or secrets).
+	JSONValue cmdStatusJSON();
+
+	/// Opens the mounted Google Drive folder (or records target in sandbox mode).
+	void cmdOpenMount();
+	/// Triggers an immediate status refresh (or advances sandbox recovery).
+	void cmdRefresh();
+	/// Closes the status window (or records close request in sandbox mode).
+	void cmdCloseWindow();
+
+	/// Sets kept-folder download pause state explicitly.
+	bool cmdSetPaused(bool paused);
+	/// Toggles kept-folder download pause state.
+	void cmdTogglePause();
+
+	/// Reveals a kept offline folder in Finder / File Manager.
+	bool cmdOpenKeptFolder(string path);
+	/// Copies a kept offline folder's mount path to clipboard.
+	bool cmdCopyKeptPath(string path);
+	/// Pins (`pinned = true`) or unpins (`pinned = false`) a Drive folder offline.
+	bool cmdSetPinned(string path, bool pinned);
+	/// Sets whether the compact Kept on This Computer disclosure is expanded.
+	void cmdSetKeptExpanded(bool expanded);
+
+	/// Restores held-deletions origin filter and search query together.
+	void cmdRestoreHeldFilter(string origin, string query);
+	/// Navigates held-deletions pagination to zero-based `page`.
+	bool cmdSetHeldPage(int page);
+	/// Opens the Conflict / Held Deletion Detail popover by `path` or `index`.
+	bool cmdInspectHeld(string path, int index);
+	/// Dismisses the Conflict Detail popover and clears selection.
+	void cmdDismissConflictDetail();
+	/// Restores one held item (`btrdrive keep-item`).
+	bool cmdRestoreHeldItem(string path);
+	/// Approves deleting one held item (`btrdrive allow-delete-item`).
+	bool cmdApproveHeldItem(string path);
+	/// Restores all locally deleted held items (`btrdrive keep`).
+	bool cmdRestoreLocalHeld();
+	/// Releases the deletion brake for all held deletions (`btrdrive resume`).
+	bool cmdAllowAllHeld();
+
+	/// Starts or cancels Google OAuth sign-in, or checks stopped engine status.
+	void cmdSignInOrCheck();
+	/// Opens the active OAuth authorization URL in the default browser.
+	bool cmdOpenAuthUrl();
+	/// Copies the active OAuth authorization URL to clipboard.
+	bool cmdCopyAuthUrl();
+
+	/// Opens the anchored Drive Settings popover.
+	void cmdOpenSettings();
+	/// Dismisses the anchored Drive Settings popover.
+	void cmdCloseSettings();
+
+	/// Sets or forgets a bulk-reader download permission policy (`once`, `allow`, `block`, `forget`).
+	bool cmdSetReaderPolicy(string reader, string decision);
+
+	/// Opens the `Debug -> Goals & Telemetry` inspector drawer window.
+	void cmdOpenGoalsDrawer();
+	/// Closes the `Debug -> Goals & Telemetry` inspector drawer window.
+	void cmdCloseGoalsDrawer();
+}
+
+/// Reversible edit restoring kept-folder download pause state.
+class DrivePauseEdit implements IEdit {
+	private IDriveCommandTarget _target;
+	private bool _beforePaused;
+	private bool _afterPaused;
+
+	public DrivePauseEdit(IDriveCommandTarget target, bool beforePaused, bool afterPaused) {
+		self._target = target;
+		self._beforePaused = beforePaused;
+		self._afterPaused = afterPaused;
+	}
+
+	public void undo() { self._target.cmdSetPaused(self._beforePaused); }
+
+	public void redo() { self._target.cmdSetPaused(self._afterPaused); }
+
+	public long long sizeBytes() { return 64LL; }
+
+	public bool merge(IEdit later) { return false; }
+}
+
+/// Reversible edit restoring whether a Drive folder is pinned offline.
+class DrivePinEdit implements IEdit {
+	private IDriveCommandTarget _target;
+	private string _path;
+	private bool _beforePinned;
+	private bool _afterPinned;
+
+	public DrivePinEdit(IDriveCommandTarget target, string path, bool beforePinned, bool afterPinned) {
+		self._target = target;
+		self._path = path;
+		self._beforePinned = beforePinned;
+		self._afterPinned = afterPinned;
+	}
+
+	public void undo() { self._target.cmdSetPinned(self._path, self._beforePinned); }
+
+	public void redo() { self._target.cmdSetPinned(self._path, self._afterPinned); }
+
+	public long long sizeBytes() { return 128LL; }
+
+	public bool merge(IEdit later) { return false; }
+}
+
+/// Reversible edit restoring compact Kept on This Computer disclosure state.
+class DriveKeptSectionEdit implements IEdit {
+	private IDriveCommandTarget _target;
+	private bool _beforeExpanded;
+	private bool _afterExpanded;
+
+	public DriveKeptSectionEdit(IDriveCommandTarget target, bool beforeExpanded, bool afterExpanded) {
+		self._target = target;
+		self._beforeExpanded = beforeExpanded;
+		self._afterExpanded = afterExpanded;
+	}
+
+	public void undo() { self._target.cmdSetKeptExpanded(self._beforeExpanded); }
+
+	public void redo() { self._target.cmdSetKeptExpanded(self._afterExpanded); }
+
+	public long long sizeBytes() { return 64LL; }
+
+	public bool merge(IEdit later) { return false; }
+}
+
+/// Reversible edit restoring held-deletions origin filter and search query.
+class DriveHeldFilterEdit implements IEdit {
+	private IDriveCommandTarget _target;
+	private string _beforeOrigin;
+	private string _beforeQuery;
+	private string _afterOrigin;
+	private string _afterQuery;
+
+	public DriveHeldFilterEdit(IDriveCommandTarget target, string beforeOrigin, string beforeQuery, string afterOrigin, string afterQuery) {
+		self._target = target;
+		self._beforeOrigin = beforeOrigin;
+		self._beforeQuery = beforeQuery;
+		self._afterOrigin = afterOrigin;
+		self._afterQuery = afterQuery;
+	}
+
+	public void undo() { self._target.cmdRestoreHeldFilter(self._beforeOrigin, self._beforeQuery); }
+
+	public void redo() { self._target.cmdRestoreHeldFilter(self._afterOrigin, self._afterQuery); }
+
+	public long long sizeBytes() { return 128LL; }
+
+	public bool merge(IEdit later) { return false; }
+}
+
+/// Reversible edit restoring a bulk-reader download permission policy.
+class DriveReaderPolicyEdit implements IEdit {
+	private IDriveCommandTarget _target;
+	private string _reader;
+	private string _beforeDecision;
+	private string _afterDecision;
+
+	public DriveReaderPolicyEdit(IDriveCommandTarget target, string reader, string beforeDecision, string afterDecision) {
+		self._target = target;
+		self._reader = reader;
+		self._beforeDecision = beforeDecision;
+		self._afterDecision = afterDecision;
+	}
+
+	public void undo() { self._target.cmdSetReaderPolicy(self._reader, self._beforeDecision.isEmpty() ? "forget" : self._beforeDecision); }
+
+	public void redo() { self._target.cmdSetReaderPolicy(self._reader, self._afterDecision.isEmpty() ? "forget" : self._afterDecision); }
+
+	public long long sizeBytes() { return 128LL; }
+
+	public bool merge(IEdit later) { return false; }
+}
+
+/// Command identifiers handled by `DriveCommandHandler`.
+enum DriveCommandId {
+	DRIVE_CMD_OPEN_FOLDER = 0,
+	DRIVE_CMD_REFRESH = 1,
+	DRIVE_CMD_CLOSE = 2,
+	DRIVE_CMD_SYNC_SET_PAUSED = 3,
+	DRIVE_CMD_SYNC_TOGGLE_PAUSE = 4,
+	DRIVE_CMD_KEPT_OPEN_FOLDER = 5,
+	DRIVE_CMD_KEPT_COPY_PATH = 6,
+	DRIVE_CMD_KEPT_PIN = 7,
+	DRIVE_CMD_KEPT_UNPIN = 8,
+	DRIVE_CMD_KEPT_TOGGLE_SECTION = 9,
+	DRIVE_CMD_HELD_SEARCH = 10,
+	DRIVE_CMD_HELD_FILTER_ORIGIN = 11,
+	DRIVE_CMD_HELD_CLEAR_FILTER = 12,
+	DRIVE_CMD_HELD_SET_PAGE = 13,
+	DRIVE_CMD_HELD_INSPECT = 14,
+	DRIVE_CMD_HELD_DISMISS_DETAIL = 15,
+	DRIVE_CMD_HELD_RESTORE_ITEM = 16,
+	DRIVE_CMD_HELD_APPROVE_ITEM = 17,
+	DRIVE_CMD_HELD_RESTORE_LOCAL = 18,
+	DRIVE_CMD_HELD_ALLOW_ALL = 19,
+	DRIVE_CMD_AUTH_SIGN_IN = 20,
+	DRIVE_CMD_AUTH_OPEN_URL = 21,
+	DRIVE_CMD_AUTH_COPY_URL = 22,
+	DRIVE_CMD_SETTINGS_OPEN = 23,
+	DRIVE_CMD_SETTINGS_CLOSE = 24,
+	DRIVE_CMD_READERS_DECIDE = 25,
+	DRIVE_CMD_DEBUG_OPEN_GOALS = 26,
+	DRIVE_CMD_DEBUG_CLOSE_GOALS = 27
+};
+
+/// Unified `ICommand` implementation delegating to `IDriveCommandTarget`.
+class DriveCommandHandler implements ICommand {
+	private IDriveCommandTarget _target;
+	private DriveCommandId _id;
+
+	public DriveCommandHandler(IDriveCommandTarget target, DriveCommandId id) {
+		self._target = target;
+		self._id = id;
+	}
+
+	public CommandAvailability availability(CommandArguments? args) {
+		if (self._target.cmdIsClosed()) { return CommandAvailability.disabled("status window is closed"); }
+		DriveCommandId id = self._id;
+		if (id == DRIVE_CMD_SYNC_SET_PAUSED || id == DRIVE_CMD_SYNC_TOGGLE_PAUSE) {
+			if (!self._target.cmdCanTogglePause()) { return CommandAvailability.disabled("cannot pause or resume downloads in the current engine state"); }
+		} else if (id == DRIVE_CMD_HELD_SEARCH || id == DRIVE_CMD_HELD_FILTER_ORIGIN || id == DRIVE_CMD_HELD_CLEAR_FILTER || id == DRIVE_CMD_HELD_SET_PAGE || id == DRIVE_CMD_HELD_INSPECT || id == DRIVE_CMD_HELD_ALLOW_ALL) {
+			if (!self._target.cmdIsHeldVisible()) { return CommandAvailability.disabled("no held deletions are active"); }
+		} else if (id == DRIVE_CMD_HELD_RESTORE_LOCAL) {
+			if (!self._target.cmdIsHeldVisible() || self._target.cmdHeldLocalCount() <= 0) { return CommandAvailability.disabled("no locally deleted held items to restore"); }
+		} else if (id == DRIVE_CMD_HELD_RESTORE_ITEM || id == DRIVE_CMD_HELD_APPROVE_ITEM) {
+			if (!self._target.cmdIsHeldVisible()) { return CommandAvailability.disabled("no held deletions are active"); }
+		} else if (id == DRIVE_CMD_AUTH_OPEN_URL || id == DRIVE_CMD_AUTH_COPY_URL) {
+			if (!self._target.cmdHasAuthUrl()) { return CommandAvailability.disabled("no active sign-in authorization URL"); }
+		}
+		return CommandAvailability.enabled();
+	}
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		DriveCommandId id = self._id;
+		if (id == DRIVE_CMD_OPEN_FOLDER) {
+			self._target.cmdOpenMount();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_REFRESH) {
+			self._target.cmdRefresh();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_CLOSE) {
+			self._target.cmdCloseWindow();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_SYNC_SET_PAUSED) {
+			bool wanted = args.flag("paused");
+			bool before = self._target.cmdIsPaused();
+			if (!self._target.cmdSetPaused(wanted)) { return CommandResult.refuse("cannot change download pause state"); }
+			bool after = self._target.cmdIsPaused();
+			IEdit? edit = before != after ? (IEdit)DrivePauseEdit(self._target, before, after) : null;
+			return CommandResult.done(edit, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_SYNC_TOGGLE_PAUSE) {
+			self._target.cmdTogglePause();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_KEPT_OPEN_FOLDER) {
+			string path = args.has("path") ? args.text("path") : "";
+			if (!self._target.cmdOpenKeptFolder(path)) { return CommandResult.refuse(f"cannot open kept folder '{path}'"); }
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_KEPT_COPY_PATH) {
+			string path = args.has("path") ? args.text("path") : "";
+			if (!self._target.cmdCopyKeptPath(path)) { return CommandResult.refuse(f"cannot copy kept folder path '{path}'"); }
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_KEPT_PIN) {
+			string path = args.text("path").trim();
+			if (path.isEmpty()) { return CommandResult.refuse("path must not be empty"); }
+			bool before = self._target.cmdIsPinned(path);
+			if (!self._target.cmdSetPinned(path, true)) { return CommandResult.refuse(f"cannot pin folder '{path}'"); }
+			bool after = self._target.cmdIsPinned(path);
+			IEdit? edit = before != after ? (IEdit)DrivePinEdit(self._target, path, before, after) : null;
+			return CommandResult.done(edit, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_KEPT_UNPIN) {
+			string path = args.text("path").trim();
+			if (path.isEmpty()) { return CommandResult.refuse("path must not be empty"); }
+			if (args.has("confirmed") && !args.flag("confirmed")) { return CommandResult.refuse("unpin cancelled"); }
+			bool before = self._target.cmdIsPinned(path);
+			if (!self._target.cmdSetPinned(path, false)) { return CommandResult.refuse(f"cannot unpin folder '{path}'"); }
+			bool after = self._target.cmdIsPinned(path);
+			IEdit? edit = before != after ? (IEdit)DrivePinEdit(self._target, path, before, after) : null;
+			return CommandResult.done(edit, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_KEPT_TOGGLE_SECTION) {
+			bool before = self._target.cmdIsKeptExpanded();
+			bool after = !before;
+			self._target.cmdSetKeptExpanded(after);
+			IEdit? edit = before != after ? (IEdit)DriveKeptSectionEdit(self._target, before, after) : null;
+			return CommandResult.done(edit, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_HELD_SEARCH) {
+			string query = args.text("query");
+			string beforeOrigin = self._target.cmdHeldFilterName();
+			string beforeQuery = self._target.cmdHeldSearchQuery();
+			self._target.cmdRestoreHeldFilter(beforeOrigin, query);
+			string afterOrigin = self._target.cmdHeldFilterName();
+			string afterQuery = self._target.cmdHeldSearchQuery();
+			bool changed = beforeOrigin != afterOrigin || beforeQuery != afterQuery;
+			IEdit? edit = changed ? (IEdit)DriveHeldFilterEdit(self._target, beforeOrigin, beforeQuery, afterOrigin, afterQuery) : null;
+			return CommandResult.done(edit, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_HELD_FILTER_ORIGIN) {
+			string origin = args.text("origin");
+			string beforeOrigin = self._target.cmdHeldFilterName();
+			string beforeQuery = self._target.cmdHeldSearchQuery();
+			self._target.cmdRestoreHeldFilter(origin, beforeQuery);
+			string afterOrigin = self._target.cmdHeldFilterName();
+			string afterQuery = self._target.cmdHeldSearchQuery();
+			bool changed = beforeOrigin != afterOrigin || beforeQuery != afterQuery;
+			IEdit? edit = changed ? (IEdit)DriveHeldFilterEdit(self._target, beforeOrigin, beforeQuery, afterOrigin, afterQuery) : null;
+			return CommandResult.done(edit, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_HELD_CLEAR_FILTER) {
+			string beforeOrigin = self._target.cmdHeldFilterName();
+			string beforeQuery = self._target.cmdHeldSearchQuery();
+			self._target.cmdRestoreHeldFilter("all", "");
+			string afterOrigin = self._target.cmdHeldFilterName();
+			string afterQuery = self._target.cmdHeldSearchQuery();
+			bool changed = beforeOrigin != afterOrigin || beforeQuery != afterQuery;
+			IEdit? edit = changed ? (IEdit)DriveHeldFilterEdit(self._target, beforeOrigin, beforeQuery, afterOrigin, afterQuery) : null;
+			return CommandResult.done(edit, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_HELD_SET_PAGE) {
+			int targetPage = self._target.cmdHeldPage();
+			if (args.has("page")) { targetPage = (int)args.integer("page"); }
+			else if (args.has("delta")) { targetPage = targetPage + (int)args.integer("delta"); }
+			if (!self._target.cmdSetHeldPage(targetPage)) { return CommandResult.refuse("cannot change held deletions page"); }
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_HELD_INSPECT) {
+			string path = args.has("path") ? args.text("path") : "";
+			int index = args.has("index") ? (int)args.integer("index") : 0;
+			if (!self._target.cmdInspectHeld(path, index)) { return CommandResult.refuse("requested held item was not found"); }
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_HELD_DISMISS_DETAIL) {
+			self._target.cmdDismissConflictDetail();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_HELD_RESTORE_ITEM) {
+			string path = args.has("path") ? args.text("path") : self._target.cmdSelectedHeldPath();
+			if (path.isEmpty() || !self._target.cmdRestoreHeldItem(path)) { return CommandResult.refuse("select or name a held item to restore"); }
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_HELD_APPROVE_ITEM) {
+			bool confirmed = args.has("confirmed") && args.flag("confirmed");
+			if (!confirmed) { return CommandResult.refuse("confirmation required: pass confirmed=true to approve deleting a held item"); }
+			string path = args.has("path") ? args.text("path") : self._target.cmdSelectedHeldPath();
+			if (path.isEmpty() || !self._target.cmdApproveHeldItem(path)) { return CommandResult.refuse("select or name a held item to approve deleting"); }
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_HELD_RESTORE_LOCAL) {
+			if (!self._target.cmdRestoreLocalHeld()) { return CommandResult.refuse("no locally deleted held items to restore"); }
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_HELD_ALLOW_ALL) {
+			bool confirmed = args.has("confirmed") && args.flag("confirmed");
+			if (!confirmed) { return CommandResult.refuse("confirmation required: pass confirmed=true to allow all held deletions"); }
+			if (!self._target.cmdAllowAllHeld()) { return CommandResult.refuse("cannot allow held deletions right now"); }
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_AUTH_SIGN_IN) {
+			self._target.cmdSignInOrCheck();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_AUTH_OPEN_URL) {
+			if (!self._target.cmdOpenAuthUrl()) { return CommandResult.refuse("no active OAuth URL to open"); }
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_AUTH_COPY_URL) {
+			if (!self._target.cmdCopyAuthUrl()) { return CommandResult.refuse("no active OAuth URL to copy"); }
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_SETTINGS_OPEN) {
+			self._target.cmdOpenSettings();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_SETTINGS_CLOSE) {
+			self._target.cmdCloseSettings();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_READERS_DECIDE) {
+			string reader = args.text("reader").trim();
+			string decision = args.text("decision").trim();
+			if (reader.isEmpty()) { return CommandResult.refuse("reader identifier must not be empty"); }
+			string before = self._target.cmdReaderPolicy(reader);
+			if (!self._target.cmdSetReaderPolicy(reader, decision)) { return CommandResult.refuse(f"cannot apply reader decision '{decision}' for '{reader}'"); }
+			string after = self._target.cmdReaderPolicy(reader);
+			IEdit? edit = before != after ? (IEdit)DriveReaderPolicyEdit(self._target, reader, before, after) : null;
+			return CommandResult.done(edit, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_DEBUG_OPEN_GOALS) {
+			self._target.cmdOpenGoalsDrawer();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		if (id == DRIVE_CMD_DEBUG_CLOSE_GOALS) {
+			self._target.cmdCloseGoalsDrawer();
+			return CommandResult.done(null, self._target.cmdStatusJSON());
+		}
+		return CommandResult.refuse("unhandled BTRDrive command");
+	}
+}
+
+/// Query handler implementing `drive.status`.
+class DriveStatusQuery implements IQuery {
+	private IDriveCommandTarget _target;
+
+	public DriveStatusQuery(IDriveCommandTarget target) { self._target = target; }
+
+	public JSONValue read(CommandArguments args) { return self._target.cmdStatusJSON(); }
+}
+
+/// Registers all 29 BTRDrive `Core.Commands` actions and queries on `commands`.
+class DriveCommands {
+	/// Registers every user-facing BTRDrive action and status query 1:1 with `goals.toml`.
+	class void install(Commands commands, IDriveCommandTarget target) {
+		commands.registry.addQuery(CommandSpec.query("drive.status", "Inspect Drive Status").describe("Returns current BTRDrive sync status, transfer counts, kept folders, held deletions, popovers, and telemetry state without exposing OAuth tokens."), DriveStatusQuery(target));
+		commands.registry.add(CommandSpec.action("drive.open-folder", "Open Drive Folder").describe("Opens the mounted Google Drive folder in the system file manager."), DriveCommandHandler(target, DRIVE_CMD_OPEN_FOLDER));
+		commands.registry.add(CommandSpec.action("drive.refresh", "Refresh Sync Status").describe("Refreshes engine progress, kept folder usage, and held deletions immediately."), DriveCommandHandler(target, DRIVE_CMD_REFRESH));
+		commands.registry.add(CommandSpec.view("drive.close", "Close Status Window").describe("Closes the BTRDrive status window cleanly."), DriveCommandHandler(target, DRIVE_CMD_CLOSE));
+		commands.registry.add(CommandSpec.edit("sync.set-paused", "Set Download Pause State").describe("Pauses or resumes kept-folder downloads with universal undo/redo.").argument(ArgumentSpec.flag("paused").describe("True to pause downloads, false to resume.")), DriveCommandHandler(target, DRIVE_CMD_SYNC_SET_PAUSED));
+		commands.registry.add(CommandSpec.action("sync.toggle-pause", "Toggle Pause Downloads").describe("Toggles kept-folder downloads between paused and active."), DriveCommandHandler(target, DRIVE_CMD_SYNC_TOGGLE_PAUSE));
+		commands.registry.add(CommandSpec.action("kept.open-folder", "Open Kept Offline Folder").describe("Reveals a kept offline folder in the system file manager.").argument(ArgumentSpec.text("path").optional().describe("Drive-relative folder path (empty opens the Drive mount root).")), DriveCommandHandler(target, DRIVE_CMD_KEPT_OPEN_FOLDER));
+		commands.registry.add(CommandSpec.action("kept.copy-path", "Copy Kept Folder Path").describe("Copies a kept offline folder's local mount path to the clipboard.").argument(ArgumentSpec.text("path").optional().describe("Drive-relative folder path (empty copies the Drive mount root).")), DriveCommandHandler(target, DRIVE_CMD_KEPT_COPY_PATH));
+		commands.registry.add(CommandSpec.edit("kept.pin", "Pin Folder for Offline Access").describe("Keeps a Drive folder fully downloaded on this computer with undo/redo.").argument(ArgumentSpec.text("path").describe("Drive-relative folder path to pin offline.")), DriveCommandHandler(target, DRIVE_CMD_KEPT_PIN));
+		commands.registry.add(CommandSpec.edit("kept.unpin", "Unpin Offline Folder").describe("Stops keeping a Drive folder downloaded offline so local space can be reclaimed, with undo/redo.").argument(ArgumentSpec.text("path").describe("Drive-relative folder path to unpin.")).argument(ArgumentSpec.flag("confirmed").optional().describe("Confirmation flag when invoked from UI or automation.")), DriveCommandHandler(target, DRIVE_CMD_KEPT_UNPIN));
+		commands.registry.add(CommandSpec.edit("kept.toggle-section", "Toggle Kept Folders Section").describe("Expands or collapses the Kept on This Computer section in compact held-deletions mode."), DriveCommandHandler(target, DRIVE_CMD_KEPT_TOGGLE_SECTION));
+		commands.registry.add(CommandSpec.edit("held.search", "Search Held Deletions").describe("Filters held deletions by path substring with undo/redo.").argument(ArgumentSpec.text("query").describe("Case-insensitive path search query.")), DriveCommandHandler(target, DRIVE_CMD_HELD_SEARCH));
+		commands.registry.add(CommandSpec.edit("held.filter-origin", "Filter Held Deletions by Origin").describe("Filters held deletions to All, Here (deleted locally), or Drive (deleted remotely) with undo/redo.").argument(ArgumentSpec.choice("origin", ["all", "here", "drive"]).describe("Deletion origin filter.")), DriveCommandHandler(target, DRIVE_CMD_HELD_FILTER_ORIGIN));
+		commands.registry.add(CommandSpec.edit("held.clear-filter", "Clear Held Deletions Filter").describe("Resets held-deletions search query and origin filter to All with undo/redo."), DriveCommandHandler(target, DRIVE_CMD_HELD_CLEAR_FILTER));
+		commands.registry.add(CommandSpec.view("held.set-page", "Paginate Held Deletions").describe("Navigates held deletions pagination (50 entries per page).").argument(ArgumentSpec.integer("page").atLeast(0.0).optional().describe("Zero-based page index.")).argument(ArgumentSpec.integer("delta").optional().describe("Relative page offset (-1 or +1).")), DriveCommandHandler(target, DRIVE_CMD_HELD_SET_PAGE));
+		commands.registry.add(CommandSpec.view("held.inspect", "Inspect Held Deletion Detail").describe("Opens the Conflict / Held Deletion Detail popover for a held item.").argument(ArgumentSpec.text("path").optional().describe("Drive-relative path of the held item.")).argument(ArgumentSpec.integer("index").atLeast(0.0).optional().describe("Zero-based index in the filtered held list.")), DriveCommandHandler(target, DRIVE_CMD_HELD_INSPECT));
+		commands.registry.add(CommandSpec.view("held.dismiss-detail", "Dismiss Conflict Detail Popover").describe("Dismisses the Conflict Detail popover and clears held-row selection."), DriveCommandHandler(target, DRIVE_CMD_HELD_DISMISS_DETAIL));
+		commands.registry.add(CommandSpec.action("held.restore-item", "Restore Single Held Item").describe("Restores only the selected or specified held item without touching other held deletions.").argument(ArgumentSpec.text("path").optional().describe("Drive-relative path to restore (defaults to selected item).")), DriveCommandHandler(target, DRIVE_CMD_HELD_RESTORE_ITEM));
+		commands.registry.add(CommandSpec.action("held.approve-item", "Approve Deleting Single Held Item").describe("Approves deleting only the selected or specified held item once confirmed.").argument(ArgumentSpec.text("path").optional().describe("Drive-relative path to allow deleting (defaults to selected item).")).argument(ArgumentSpec.flag("confirmed").optional().describe("Must be true to confirm deleting this held item.")), DriveCommandHandler(target, DRIVE_CMD_HELD_APPROVE_ITEM));
+		commands.registry.add(CommandSpec.action("held.restore-local", "Restore All Local Held Deletions").describe("Restores all locally deleted held items from Google Drive without deleting anything remotely."), DriveCommandHandler(target, DRIVE_CMD_HELD_RESTORE_LOCAL));
+		commands.registry.add(CommandSpec.action("held.allow-all", "Allow All Held Deletions").describe("Releases the deletion brake for all held deletions once confirmed.").argument(ArgumentSpec.flag("confirmed").optional().describe("Must be true to confirm applying all held deletions.")), DriveCommandHandler(target, DRIVE_CMD_HELD_ALLOW_ALL));
+		commands.registry.add(CommandSpec.action("auth.sign-in", "Start or Cancel Google Sign-In").describe("Starts or cancels browser OAuth PKCE sign-in, or checks status when the engine is stopped."), DriveCommandHandler(target, DRIVE_CMD_AUTH_SIGN_IN));
+		commands.registry.add(CommandSpec.action("auth.open-url", "Open Google Sign-In URL").describe("Opens the active Google OAuth authorization URL in the default browser."), DriveCommandHandler(target, DRIVE_CMD_AUTH_OPEN_URL));
+		commands.registry.add(CommandSpec.action("auth.copy-url", "Copy Google Sign-In URL").describe("Copies the active Google OAuth authorization URL to the clipboard."), DriveCommandHandler(target, DRIVE_CMD_AUTH_COPY_URL));
+		commands.registry.add(CommandSpec.view("settings.open", "Open Drive Settings").describe("Opens the anchored Drive Settings popover with TelemetrySettingsRow."), DriveCommandHandler(target, DRIVE_CMD_SETTINGS_OPEN));
+		commands.registry.add(CommandSpec.view("settings.close", "Close Drive Settings").describe("Dismisses the anchored Drive Settings popover."), DriveCommandHandler(target, DRIVE_CMD_SETTINGS_CLOSE));
+		commands.registry.add(CommandSpec.edit("readers.decide", "Set Reader Download Policy").describe("Applies Allow Once, Always Allow, Block, or Forget download policy for a bulk reader with undo/redo.").argument(ArgumentSpec.text("reader").describe("Reader identifier (for example python:/tmp/index.py).")).argument(ArgumentSpec.choice("decision", ["once", "allow", "block", "forget"]).describe("Download permission policy.")), DriveCommandHandler(target, DRIVE_CMD_READERS_DECIDE));
+		commands.registry.add(CommandSpec.view("debug.open-goals", "Open Goals & Telemetry Drawer").describe("Opens the embeddable Debug -> Goals & Telemetry drawer with sandbox playback and session trace."), DriveCommandHandler(target, DRIVE_CMD_DEBUG_OPEN_GOALS));
+		commands.registry.add(CommandSpec.view("debug.close-goals", "Close Goals & Telemetry Drawer").describe("Closes the Debug -> Goals & Telemetry drawer window."), DriveCommandHandler(target, DRIVE_CMD_DEBUG_CLOSE_GOALS));
+	}
+}

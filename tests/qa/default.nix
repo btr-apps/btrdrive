@@ -12,6 +12,8 @@ let
       root = ../..;
       fileset = pkgs.lib.fileset.unions [
         ./Main.btrc
+        ../../goals.toml
+        ../../resources/fixtures/goals
         ../../src/ask/AskDialog.btrc
         (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc") ../../src/auth)
         (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc") ../../src/remote)

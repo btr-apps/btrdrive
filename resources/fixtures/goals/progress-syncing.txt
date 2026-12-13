@@ -1,0 +1,15 @@
+engine 1
+online yes
+door connected
+paused no
+behind no
+folders 612
+download 14 320000000 1280000000
+upload 2
+asking 0
+deletions free
+current Documents/Quarterly/report-q4-board-deck.key
+store /sandbox/btrdrive/tree
+limits 50000000000 10737418240
+pin here /sandbox/btrdrive/tree/Documents	Documents
+pin here /sandbox/btrdrive/tree/Projects	Projects

@@ -1,0 +1,580 @@
+//! Non-destructive Goals & Local Session Telemetry integration for BTRDrive.
+//!
+//! Wires `Library.System.Telemetry`, `Library.Testing.Goals`, `GoalsMCP.attachApp`,
+//! `TelemetryAttach.attach`, `TelemetrySettingsRow`, `GoalsDrawer`, and `MCPServer`
+//! with isolated in-memory `GoalSandbox` fixtures so playing any goal visibly
+//! drives the real `StatusWindow` without touching user Drive files, live Google
+//! Drive APIs, OAuth credentials, or the system clipboard.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Command;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+import Library.Interop.MCP.MCPServer;
+import Library.System.FileSystem;
+import Library.System.Platform;
+import Library.System.Telemetry.SessionRecorder;
+import Library.System.Telemetry.SessionStore;
+import Library.System.Telemetry;
+import Library.Testing.Goals.GoalManifest;
+import Library.Testing.Goals.GoalPlayer;
+import Library.Testing.Goals.GoalSandbox;
+import Library.Testing.Goals.GoalsMCP;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UIWindow;
+import Library.UI.Native.IWindow;
+import Library.UI.Prefabs.GoalsDrawer;
+import Library.UI.Prefabs.TelemetryAttach;
+import Library.UI.Prefabs.TelemetrySettingsRow;
+
+import ./Held.btrc;
+import ./Progress.btrc;
+
+/// Callbacks provided by `StatusWindow` to enter and exit isolated sandbox
+/// playback and handle drawer/folder events without circular imports.
+interface IDriveSandboxHost {
+	/// Snapshots live UI state and seeds an isolated sandbox scenario before step 0.
+	void enterSandboxPlayback(string journeyId, string variant, string workspaceDir);
+	/// Restores the user's real live UI state before sandbox cleanup.
+	void exitSandboxPlayback();
+	/// Reveals a folder path in Finder / File Manager off the UI thread (no-op in sandbox).
+	void revealFolderPath(string folderPath);
+	/// Notifies the host window when the Goals & Telemetry drawer closes from OS chrome.
+	void onGoalsDrawerClosed();
+}
+
+/// Deterministic in-memory fixture builders for non-destructive `GoalSandbox` playback.
+/// Never touches the live Google Drive API, user credentials, or real `~/Drive`.
+class DriveSandboxFixtures {
+	/// Builds realistic kept-folder rows for sandbox playback.
+	class Vector<DrivePin> pins(string mount, bool includeOffline, bool downloading) {
+		var docs = DrivePin("Documents", f"{mount}/Documents", true);
+		docs.files = 420;
+		docs.inDrive = 2400000000LL;
+		docs.onDisk = downloading ? 1536000000LL : 2400000000LL;
+		docs.free = 180000000000LL;
+		var projects = DrivePin("Projects", f"{mount}/Projects", true);
+		projects.files = 185;
+		projects.inDrive = 890000000LL;
+		projects.onDisk = 890000000LL;
+		projects.free = 180000000000LL;
+		Vector<DrivePin> out = [docs, projects];
+		if (includeOffline) {
+			var archive = DrivePin("Archive", "/Volumes/External/Archive", false);
+			archive.files = 90;
+			archive.inDrive = 4200000000LL;
+			archive.onDisk = 4200000000LL;
+			archive.free = -1LL;
+			out.push(archive);
+		}
+		return out;
+	}
+
+	/// Builds a base healthy `DriveProgress` snapshot for sandbox journeys.
+	class DriveProgress baseProgress(string mount, bool running = true, bool online = true, bool includeOfflinePin = false, bool downloading = false) {
+		var p = DriveProgress();
+		p.running = running;
+		p.online = online;
+		p.door = running;
+		p.folders = 612;
+		p.cacheLimit = 50000000000LL;
+		p.pins = DriveSandboxFixtures.pins(mount, includeOfflinePin, downloading);
+		return p;
+	}
+
+	/// Builds the initial `DriveProgress` state for a `(journeyId, variant)` sandbox run.
+	class DriveProgress initialProgress(string mount, string journeyId, string variant) {
+		if (journeyId == "oauth-signin-recovery") {
+			var p = DriveSandboxFixtures.baseProgress(mount, true, false, false, false);
+			p.signInRefused = true;
+			return p;
+		}
+		if (journeyId == "sync-transfer-lifecycle") {
+			var p = DriveSandboxFixtures.baseProgress(mount, true, true, false, true);
+			p.files = 14;
+			p.arrived = 320000000LL;
+			p.total = 1280000000LL;
+			p.sending = 2;
+			p.current = "Documents/Quarterly/report-q4-board-deck.key";
+			if (variant == "paused-transfers") {
+				p.paused = true;
+			}
+			return p;
+		}
+		if (journeyId == "pin-unpin-offline-folders") {
+			return DriveSandboxFixtures.baseProgress(mount, true, true, variant == "offline-volume", false);
+		}
+		if (journeyId == "held-deletions-audit-and-resolve") {
+			var p = DriveSandboxFixtures.baseProgress(mount, true, true, false, false);
+			p.held = true;
+			return p;
+		}
+		if (journeyId == "recover-offline-and-storage-limits") {
+			if (variant == "drive-full") {
+				var p = DriveSandboxFixtures.baseProgress(mount, true, true, false, false);
+				p.driveFull = true;
+				return p;
+			}
+			if (variant == "disk-full") {
+				var p = DriveSandboxFixtures.baseProgress(mount, true, true, false, false);
+				p.diskFull = true;
+				return p;
+			}
+			if (variant == "engine-stopped") {
+				return DriveSandboxFixtures.baseProgress(mount, false, false, false, false);
+			}
+			return DriveSandboxFixtures.baseProgress(mount, true, false, false, false);
+		}
+		return DriveSandboxFixtures.baseProgress(mount, true, true, false, false);
+	}
+
+	/// Builds realistic held-deletion entries (14 default, or 56 for paginated variant).
+	class Vector<HeldEntry> heldEntries(bool largePaginated) {
+		Vector<HeldEntry> out = [];
+		long long baseTime = 1796600000000LL;
+		Vector<string> basePaths = [
+			"Documents/Quarterly/report-q1-summary.pdf",
+			"Documents/Quarterly/report-q2-forecast.xlsx",
+			"Documents/Quarterly/report-q3-variance.csv",
+			"Documents/Quarterly/report-q4-board-deck.key",
+			"Documents/Finance/budget-2026-final.xlsx",
+			"Documents/Finance/budget-payroll-audit.pdf",
+			"Projects/Drive/design/architecture-notes.md",
+			"Projects/Drive/releases/report-release-notes.md",
+			"Projects/Drive/releases/report-qa-matrix.json",
+			"Projects/Media/Assets/hero-banner-4k.png",
+			"Projects/Media/Assets/studio-icon-grid.svg",
+			"Archive/Legacy/tax-filing-2025.pdf",
+			"Archive/Legacy/report-compliance-log.txt",
+			"Archive/Legacy/report-audit-trail.csv"
+		];
+		int targetCount = largePaginated ? 56 : basePaths.length;
+		for (int i = 0; i < targetCount; i++) {
+			var e = HeldEntry();
+			e.source = (i % 2 == 0) ? "here" : "drive";
+			if (i < basePaths.length) {
+				e.path = basePaths.get(i);
+			} else {
+				e.path = f"Archive/Batch2026/Quarter{(i % 4) + 1}/report-item-{i}.pdf";
+			}
+			e.wasModified = baseTime - (long long)(i * 3600000);
+			e.wasSize = 48000LL + (long long)i * 125000LL;
+			if (i % 3 == 1) {
+				e.nowModified = baseTime + (long long)(i * 60000);
+				e.nowSize = e.wasSize + 18400LL;
+			}
+			out.push(e);
+		}
+		return out;
+	}
+}
+
+/* @ui action invoking `host.revealFolderPath(...)` from TelemetrySettingsRow. */
+class DriveRevealTelemetryFolderAction implements IUIAction {
+	private IDriveSandboxHost _host;
+	private TelemetrySettingsController _controller;
+
+	public DriveRevealTelemetryFolderAction(IDriveSandboxHost host, TelemetrySettingsController controller) {
+		self._host = host;
+		self._controller = controller;
+	}
+
+	@ui
+	public void invoke() { self._host.revealFolderPath(self._controller.folderPath()); }
+}
+
+/* @ui action notifying `DriveGoalsHost` when the standalone GoalsDrawer window closes. */
+class DriveGoalsDrawerCloseAction implements IUIAction {
+	private DriveGoalsHost _owner;
+
+	public DriveGoalsDrawerCloseAction(DriveGoalsHost owner) { self._owner = owner; }
+
+	@ui
+	public void invoke() { self._owner.markDrawerClosed(); }
+}
+
+/// Lifecycle hook entering non-destructive sandbox isolation before step 0
+/// and restoring live user state before sandbox cleanup.
+class DriveSandboxLifecycle implements IGoalPlayLifecycle {
+	private IDriveSandboxHost _host;
+	private string _defaultFixtureDir;
+	private bool _active = false;
+
+	public DriveSandboxLifecycle(IDriveSandboxHost host, string defaultFixtureDir) {
+		self._host = host;
+		self._defaultFixtureDir = defaultFixtureDir;
+	}
+
+	public void onPlaybackStarted(string journeyId, string variant, GoalSandbox? sandbox) {
+		if (self._active) { self._host.exitSandboxPlayback(); }
+		self._active = true;
+		string workspace = sandbox != null ? sandbox.workspacePath() : self._defaultFixtureDir;
+		self._host.enterSandboxPlayback(journeyId, variant, workspace);
+	}
+
+	public void onPlaybackFinished(GoalPlayResult result) {
+		if (!self._active) { return; }
+		self._active = false;
+		self._host.exitSandboxPlayback();
+	}
+}
+
+/// Locates and loads `goals.toml` and seed fixtures from the workspace,
+/// `BTRC_GOALS_MANIFEST`, or installed `BTRDRIVE_SHARE_DIR`.
+class DriveGoalsManifestLoader {
+	/// Searches upward from cwd, `BTRC_GOALS_MANIFEST`, and `BTRDRIVE_SHARE_DIR`
+	/// for `goals.toml`, returning `""` when not present on disk.
+	class string discoverManifestPath(string explicitPath = "") {
+		if (!explicitPath.isEmpty() && FileSystem.isFile(explicitPath)) { return PathTools.absolute(explicitPath); }
+		string envManifest = Environment.get("BTRC_GOALS_MANIFEST", "").trim();
+		if (!envManifest.isEmpty() && FileSystem.isFile(envManifest)) { return PathTools.absolute(envManifest); }
+		string cur = PathTools.absolute(Platform.currentDirectory());
+		while (!cur.isEmpty()) {
+			string candidate = PathTools.join(cur, "goals.toml");
+			if (FileSystem.isFile(candidate)) { return candidate; }
+			string parent = PathTools.dirname(cur);
+			if (parent.isEmpty() || parent == cur) { break; }
+			cur = parent;
+		}
+		string shareDir = Environment.get("BTRDRIVE_SHARE_DIR", "").trim();
+		if (!shareDir.isEmpty()) {
+			string installed = PathTools.join(shareDir, "goals.toml");
+			if (FileSystem.isFile(installed)) { return PathTools.absolute(installed); }
+		}
+		return "";
+	}
+
+	/// Loads `goals.toml` from `manifestPath` when available, or returns a valid
+	/// schema-1 fallback manifest for standalone runs.
+	class GoalManifest loadOrDefault(string manifestPath) {
+		if (!manifestPath.isEmpty() && FileSystem.isFile(manifestPath)) {
+			return GoalManifest.load(manifestPath);
+		}
+		var m = GoalManifest("btrdrive", "0.1.0");
+		m.scale = GoalScale("100000 Drive files & 500 held-deletion audit rows", 100000LL);
+		m.budget = GoalBudget(8.33, 100.0, 256.0, 0.0, true);
+		return m;
+	}
+
+	/// Resolves the directory containing `resources/fixtures/goals` from `manifestPath`
+	/// or `BTRDRIVE_SHARE_DIR`.
+	class string resolveFixtureRoot(string manifestPath, string explicitFixtureRoot = "") {
+		if (!explicitFixtureRoot.isEmpty() && FileSystem.isDir(explicitFixtureRoot)) {
+			return PathTools.absolute(explicitFixtureRoot);
+		}
+		if (!manifestPath.isEmpty()) {
+			string dir = PathTools.dirname(manifestPath);
+			if (FileSystem.isDir(PathTools.join(dir, "resources/fixtures/goals"))) { return dir; }
+		}
+		string shareDir = Environment.get("BTRDRIVE_SHARE_DIR", "").trim();
+		if (!shareDir.isEmpty() && FileSystem.isDir(PathTools.join(shareDir, "resources/fixtures/goals"))) {
+			return PathTools.absolute(shareDir);
+		}
+		return Platform.currentDirectory();
+	}
+}
+
+/// Variant-aware `IGoalPlaybook` executing multi-variant BTRDrive journeys
+/// through real `Core.Commands` inside isolated `GoalSandbox` workspaces.
+class DriveJourneyPlaybook implements IGoalPlaybook {
+	private string _journeyId;
+
+	public DriveJourneyPlaybook(string journeyId) { self._journeyId = journeyId; }
+
+	public string journeyId() { return self._journeyId; }
+
+	private bool invokeAndCheck(Commands commands, SessionRecorder recorder, string variant, string cmd, string argsJson, string expectKey = "", string expectVal = "") {
+		var parsed = JSONValue.parse(argsJson);
+		long long revBefore = commands.revision;
+		var outcome = commands.invoke(cmd, parsed, COMMAND_SOURCE_SCRIPT);
+		if (!outcome.ok()) {
+			recorder.recordCheck(cmd, variant, CHECK_TRUTH, CHECK_STATUS_FAIL, f"command '{cmd}' failed: {outcome.reason}");
+			return false;
+		}
+		if (!expectKey.isEmpty()) {
+			var res = outcome.result;
+			if (!res.isObject() || !res.has(expectKey)) {
+				recorder.recordCheck(cmd, variant, CHECK_TRUTH, CHECK_STATUS_FAIL, f"missing key '{expectKey}' in result of '{cmd}'");
+				return false;
+			}
+			var field = res.get(expectKey);
+			string actual = field.isString() ? field.asString() : field.stringify();
+			if (actual != expectVal) {
+				recorder.recordCheck(cmd, variant, CHECK_TRUTH, CHECK_STATUS_FAIL, f"key '{expectKey}' expected '{expectVal}', got '{actual}'");
+				return false;
+			}
+		}
+		recorder.recordCheck(cmd, variant, CHECK_TRUTH, CHECK_STATUS_PASS, f"verified '{cmd}'");
+		var entry = commands.registry.entry(cmd);
+		if (entry != null && entry.spec.kind == COMMAND_EDIT && commands.revision > revBefore) {
+			var undone = commands.invoke("history.undo", null, COMMAND_SOURCE_SCRIPT);
+			var redone = undone.kind == OUTCOME_DONE ? commands.invoke("history.redo", null, COMMAND_SOURCE_SCRIPT) : CommandOutcome.rejected("undo failed");
+			if (undone.kind != OUTCOME_DONE || redone.kind != OUTCOME_DONE) {
+				recorder.recordCheck(cmd, variant, CHECK_UNDO, CHECK_STATUS_FAIL, f"undo/redo failed for '{cmd}'");
+				return false;
+			}
+			recorder.recordCheck(cmd, variant, CHECK_UNDO, CHECK_STATUS_PASS, f"undo/redo round-trip verified for '{cmd}'");
+		}
+		return true;
+	}
+
+	@blocking(io)
+	public bool play(GoalSandbox sandbox, Commands commands, SessionRecorder recorder, string variant) {
+		string j = self._journeyId;
+		if (j == "oauth-signin-recovery") {
+			bool started = self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "signInRefused", "true") && self.invokeAndCheck(commands, recorder, variant, "auth.sign-in", "{}", "authInProgress", "true") && self.invokeAndCheck(commands, recorder, variant, "auth.open-url", "{}", "hasAuthUrl", "true") && self.invokeAndCheck(commands, recorder, variant, "auth.copy-url", "{}", "hasAuthUrl", "true");
+			if (!started) { return false; }
+			if (variant == "cancel-signin") {
+				return self.invokeAndCheck(commands, recorder, variant, "auth.sign-in", "{}", "authInProgress", "false");
+			}
+			return self.invokeAndCheck(commands, recorder, variant, "auth.sign-in", "{}", "authInProgress", "false") && self.invokeAndCheck(commands, recorder, variant, "drive.refresh", "{}", "state", "synced");
+		}
+		if (j == "sync-transfer-lifecycle") {
+			if (variant == "paused-transfers") {
+				return self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "state", "paused") && self.invokeAndCheck(commands, recorder, variant, "sync.toggle-pause", "{}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "sync.set-paused", "{\"paused\": true}", "state", "paused") && self.invokeAndCheck(commands, recorder, variant, "sync.set-paused", "{\"paused\": false}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "drive.open-folder", "{}") && self.invokeAndCheck(commands, recorder, variant, "drive.refresh", "{}", "running", "true");
+			}
+			return self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "drive.open-folder", "{}") && self.invokeAndCheck(commands, recorder, variant, "sync.set-paused", "{\"paused\": true}", "state", "paused") && self.invokeAndCheck(commands, recorder, variant, "sync.toggle-pause", "{}", "state", "syncing") && self.invokeAndCheck(commands, recorder, variant, "drive.refresh", "{}", "running", "true");
+		}
+		if (j == "pin-unpin-offline-folders") {
+			string expectedStart = variant == "offline-volume" ? "3" : "2";
+			string expectedAfterPin = variant == "offline-volume" ? "4" : "3";
+			bool ok = self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "keptCount", expectedStart);
+			if (!ok) { return false; }
+			if (variant == "offline-volume") {
+				if (!self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "offlinePinCount", "1")) { return false; }
+			}
+			return self.invokeAndCheck(commands, recorder, variant, "kept.pin", "{\"path\": \"Design\"}", "keptCount", expectedAfterPin) && self.invokeAndCheck(commands, recorder, variant, "kept.open-folder", "{\"path\": \"Design\"}") && self.invokeAndCheck(commands, recorder, variant, "kept.copy-path", "{\"path\": \"Design\"}") && self.invokeAndCheck(commands, recorder, variant, "kept.unpin", "{\"path\": \"Design\", \"confirmed\": true}", "keptCount", expectedStart);
+		}
+		if (j == "held-deletions-audit-and-resolve") {
+			bool ok = self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "held", "true");
+			if (!ok) { return false; }
+			if (variant == "large-paginated") {
+				if (!self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "heldPageCount", "2")) { return false; }
+				if (!self.invokeAndCheck(commands, recorder, variant, "held.set-page", "{\"delta\": 1}", "heldPage", "1")) { return false; }
+				if (!self.invokeAndCheck(commands, recorder, variant, "held.set-page", "{\"delta\": -1}", "heldPage", "0")) { return false; }
+			} else {
+				if (!self.invokeAndCheck(commands, recorder, variant, "held.set-page", "{\"page\": 0}", "heldPage", "0")) { return false; }
+			}
+			return self.invokeAndCheck(commands, recorder, variant, "held.search", "{\"query\": \"report\"}", "heldSearchQuery", "report") && self.invokeAndCheck(commands, recorder, variant, "held.filter-origin", "{\"origin\": \"here\"}", "heldFilter", "here") && self.invokeAndCheck(commands, recorder, variant, "held.inspect", "{\"index\": 0}", "conflictDetailOpen", "true") && self.invokeAndCheck(commands, recorder, variant, "held.dismiss-detail", "{}", "conflictDetailOpen", "false") && self.invokeAndCheck(commands, recorder, variant, "held.inspect", "{\"index\": 0}", "conflictDetailOpen", "true") && self.invokeAndCheck(commands, recorder, variant, "held.restore-item", "{}", "conflictDetailOpen", "false") && self.invokeAndCheck(commands, recorder, variant, "held.clear-filter", "{}", "heldFilter", "all") && self.invokeAndCheck(commands, recorder, variant, "kept.toggle-section", "{}") && self.invokeAndCheck(commands, recorder, variant, "held.inspect", "{\"index\": 0}", "conflictDetailOpen", "true") && self.invokeAndCheck(commands, recorder, variant, "held.approve-item", "{\"confirmed\": true}", "conflictDetailOpen", "false") && self.invokeAndCheck(commands, recorder, variant, "held.restore-local", "{}", "heldLocal", "0") && self.invokeAndCheck(commands, recorder, variant, "held.allow-all", "{\"confirmed\": true}", "held", "false");
+		}
+		if (j == "reader-permission-budget") {
+			if (variant == "blocked-reader") {
+				return self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"block\"}", "readerRuleCount", "1") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"allow\"}", "readerRuleCount", "1") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"forget\"}", "readerRuleCount", "0");
+			}
+			return self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/backup.py\", \"decision\": \"once\"}", "readerRuleCount", "1") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/thumbs.py\", \"decision\": \"allow\"}", "readerRuleCount", "2") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"block\"}", "readerRuleCount", "3") && self.invokeAndCheck(commands, recorder, variant, "readers.decide", "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"forget\"}", "readerRuleCount", "2");
+		}
+		if (j == "settings-telemetry-and-goals-drawer") {
+			string expectedTelemetry = Telemetry.isEnabled() ? "true" : "false";
+			return self.invokeAndCheck(commands, recorder, variant, "settings.open", "{}", "settingsOpen", "true") && self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", "telemetryEnabled", expectedTelemetry) && self.invokeAndCheck(commands, recorder, variant, "settings.close", "{}", "settingsOpen", "false") && self.invokeAndCheck(commands, recorder, variant, "debug.open-goals", "{}", "goalsDrawerOpen", "true") && self.invokeAndCheck(commands, recorder, variant, "debug.close-goals", "{}", "goalsDrawerOpen", "false") && self.invokeAndCheck(commands, recorder, variant, "drive.close", "{}", "closeRequested", "true");
+		}
+		if (j == "recover-offline-and-storage-limits") {
+			string expectKey = "online";
+			string expectVal = "false";
+			if (variant == "drive-full") {
+				expectKey = "driveFull";
+				expectVal = "true";
+			} else if (variant == "disk-full") {
+				expectKey = "diskFull";
+				expectVal = "true";
+			} else if (variant == "engine-stopped") {
+				expectKey = "running";
+				expectVal = "false";
+			}
+			return self.invokeAndCheck(commands, recorder, variant, "drive.status", "{}", expectKey, expectVal) && self.invokeAndCheck(commands, recorder, variant, "drive.refresh", "{}", "state", "synced");
+		}
+		return false;
+	}
+}
+
+/// Owns BTRDrive's `#301` Goals & Local Session Telemetry stack (`TelemetryAttach`,
+/// `TelemetrySettingsController`, `GoalsDrawerController`, `GoalsMCP.attachApp`,
+/// and `MCPServer`) with zero duplicated framework logic.
+class DriveGoalsHost {
+	public GoalManifest manifest;
+	public string manifestPath;
+	public string fixtureRoot;
+	public UITelemetryBridge telemetryBridge;
+	public TelemetrySettingsController telemetrySettings;
+	public GoalsDrawerController drawerController;
+	public GoalPlayer mcpPlayer;
+	public MCPServer mcpServer;
+	private IDriveSandboxHost _host;
+	private IWindow _hostWindow;
+	private MountedWindow? _drawerWindow = null;
+	private bool _closed = false;
+
+	public DriveGoalsHost(IDriveSandboxHost host, Commands commands, IWindow window, SessionStore? explicitStore = null, string explicitManifestPath = "", string explicitFixtureRoot = "", string explicitDbPath = "") {
+		self._host = host;
+		self._hostWindow = window;
+		self.manifestPath = DriveGoalsManifestLoader.discoverManifestPath(explicitManifestPath);
+		self.manifest = DriveGoalsManifestLoader.loadOrDefault(self.manifestPath);
+		self.fixtureRoot = DriveGoalsManifestLoader.resolveFixtureRoot(self.manifestPath, explicitFixtureRoot);
+
+		int displayHz = 60;
+		if (window.isOpen()) {
+			var st = window.state();
+			if (st.refreshRateMillihertz > 0) { displayHz = (st.refreshRateMillihertz + 500) / 1000; }
+		}
+
+		string dbPath = !explicitDbPath.isEmpty() ? explicitDbPath : (explicitStore != null && explicitStore.path() != ":memory:" ? explicitStore.path() : "");
+
+		// Register all 12 standard goals.* / telemetry.* MCP tools via GoalsMCP.attachApp
+		// using lazy null SessionStore at startup so zero SQLite files are opened while telemetry is off.
+		self.mcpPlayer = GoalsMCP.attachApp(commands, self.manifest, explicitStore, self.fixtureRoot, displayHz, dbPath);
+
+		// Attach zero-overhead UI telemetry bridge (off by default unless opted in; multi-observer safe per #316).
+		self.telemetryBridge = TelemetryAttach.attach(self.manifest.app, commands, window, self.manifest.version, dbPath);
+
+		self.telemetrySettings = TelemetrySettingsController(self.telemetryBridge, dbPath);
+		self.telemetrySettings.title = "Local Session Telemetry";
+		self.telemetrySettings.subtitle = "Opt-in local SQLite trace. Never leaves this device.";
+		self.telemetrySettings.setOpenFolderHandler(DriveRevealTelemetryFolderAction(host, self.telemetrySettings));
+
+		// Share one GoalPlayer between GoalsMCP and GoalsDrawerController so MCP playback drives drawer state too.
+		self.drawerController = GoalsDrawerController(self.manifest, commands, self.manifestPath, self.fixtureRoot, explicitStore, self.telemetryBridge, self.mcpPlayer);
+		self.drawerController.attachWindow(window);
+
+		string defaultFixtureDir = PathTools.join(self.fixtureRoot, "resources/fixtures/goals");
+		self.mcpPlayer.observeLifecycle(DriveSandboxLifecycle(host, defaultFixtureDir));
+
+		self.mcpServer = MCPServer(commands, "btrdrive", self.manifest.version);
+		self.mcpServer.instructions = "BTRDrive Google Drive desktop utility: inspect sync status, pause/resume transfers, manage offline pins, audit held deletions and conflicts, control reader permissions, and run/play Goals & Telemetry.";
+	}
+
+	/// Creates a fresh non-destructive `DriveSandboxLifecycle` hook for an external `GoalRunner`.
+	public IGoalPlayLifecycle createSandboxLifecycle() {
+		string defaultFixtureDir = PathTools.join(self.fixtureRoot, "resources/fixtures/goals");
+		return DriveSandboxLifecycle(self._host, defaultFixtureDir);
+	}
+
+	/// Registers all 7 variant-aware `IGoalPlaybook`s on `player`.
+	public void registerPlaybooksOn(GoalPlayer player) {
+		player.registerPlaybook(DriveJourneyPlaybook("oauth-signin-recovery"));
+		player.registerPlaybook(DriveJourneyPlaybook("sync-transfer-lifecycle"));
+		player.registerPlaybook(DriveJourneyPlaybook("pin-unpin-offline-folders"));
+		player.registerPlaybook(DriveJourneyPlaybook("held-deletions-audit-and-resolve"));
+		player.registerPlaybook(DriveJourneyPlaybook("reader-permission-budget"));
+		player.registerPlaybook(DriveJourneyPlaybook("settings-telemetry-and-goals-drawer"));
+		player.registerPlaybook(DriveJourneyPlaybook("recover-offline-and-storage-limits"));
+	}
+
+	/// Whether the `Debug -> Goals & Telemetry` drawer window is currently open.
+	public bool isDrawerOpen() {
+		var win = self._drawerWindow;
+		return win != null && !win.isClosed() && win.window().isOpen();
+	}
+
+	/// Opens or brings forward the embeddable `Debug -> Goals & Telemetry` drawer window.
+	public @ui void openDrawer() {
+		if (self._closed) { return; }
+		var existing = self._drawerWindow;
+		if (existing != null && !existing.isClosed() && existing.window().isOpen()) {
+			existing.window().show();
+			self.drawerController.rebuildTree(null);
+			return;
+		}
+		self.drawerController.rebuildTree(null);
+		var mounted = GoalsDrawer.openWindow(self.drawerController, self.telemetrySettings, 760.0, 560.0, DriveGoalsDrawerCloseAction(self));
+		self._drawerWindow = mounted;
+		self.telemetryBridge.recordModal("goals-drawer", true);
+	}
+
+	/// Closes the `Debug -> Goals & Telemetry` drawer window cleanly.
+	public @ui void closeDrawer() {
+		var existing = self._drawerWindow;
+		self._drawerWindow = null;
+		if (existing != null) {
+			existing.closeWindow();
+			if (self._hostWindow.isOpen()) { self.drawerController.attachWindow(self._hostWindow); }
+			self.telemetryBridge.recordModal("goals-drawer", false);
+		}
+	}
+
+	/// Called when the user closes the standalone drawer window from OS chrome.
+	public @ui void markDrawerClosed() {
+		self._drawerWindow = null;
+		if (self._hostWindow.isOpen()) { self.drawerController.attachWindow(self._hostWindow); }
+		self.telemetryBridge.recordModal("goals-drawer", false);
+		self._host.onGoalsDrawerClosed();
+	}
+
+	/// Tears down drawer window, playback timers, and telemetry bridge cleanly.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		var existing = self._drawerWindow;
+		self._drawerWindow = null;
+		if (existing != null) {
+			try {
+				existing.closeWindow();
+			} catch (string ignored) {}
+		}
+		self.drawerController.close();
+		self.mcpPlayer.stop();
+		self.telemetryBridge.detachAsync();
+	}
+}
+
+/// Deep-copies `DriveProgress` values for isolated sandbox mutations and undo/redo snapshots.
+class DriveProgressCopier {
+	class DriveProgress copy(DriveProgress src) {
+		var p = DriveProgress();
+		p.running = src.running;
+		p.starting = src.starting;
+		p.online = src.online;
+		p.signInRefused = src.signInRefused;
+		p.driveFull = src.driveFull;
+		p.diskFull = src.diskFull;
+		p.door = src.door;
+		p.paused = src.paused;
+		p.behind = src.behind;
+		p.held = src.held;
+		p.folders = src.folders;
+		p.files = src.files;
+		p.arrived = src.arrived;
+		p.total = src.total;
+		p.sending = src.sending;
+		p.asking = src.asking;
+		p.missing = src.missing;
+		p.current = src.current;
+		p.store = src.store;
+		p.trashFiles = src.trashFiles;
+		p.trashBytes = src.trashBytes;
+		p.cacheLimit = src.cacheLimit;
+		for t in src.trashDirs { p.trashDirs.push(t); }
+		for pin in src.pins {
+			var pinCopy = DrivePin(pin.path, pin.real, pin.here);
+			pinCopy.files = pin.files;
+			pinCopy.onDisk = pin.onDisk;
+			pinCopy.inDrive = pin.inDrive;
+			pinCopy.free = pin.free;
+			p.pins.push(pinCopy);
+		}
+		return p;
+	}
+}
+
+/// Captures live `StatusWindow` state before non-destructive sandbox playback and restores it on exit.
+class DriveSandboxSnapshot {
+	public DriveProgress progress;
+	public string heldText = "";
+	public Vector<HeldEntry> heldEntries = [];
+	public string heldOrigin = "all";
+	public string heldSearchQuery = "";
+	public int heldPage = 0;
+	public string selectedHeldPath = "";
+	public bool keptUserExpanded = false;
+	public string authUrl = "";
+	public string authStatusMessage = "";
+	public bool authInProgress = false;
+	public bool settingsOpen = false;
+	public bool conflictOpen = false;
+	public bool goalsDrawerOpen = false;
+	public Map<string, string> readerPolicies = {};
+	public bool userResized = false;
+	public double windowW = 520.0;
+	public double windowH = 380.0;
+
+	public DriveSandboxSnapshot(DriveProgress current) { self.progress = DriveProgressCopier.copy(current); }
+}

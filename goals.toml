@@ -1,0 +1,680 @@
+schema = 1
+app = "btrdrive"
+version = "0.1.0"
+
+[scale]
+target = "100000 Drive files & 500 held-deletion audit rows"
+items = 100000
+
+[budget]
+frame_ms = 8.33
+first_frame_ms = 100.0
+memory_mb = 256.0
+zero_alloc_frame = true
+
+[[goal]]
+id = "connect-authenticate-drive"
+title = "Connect & Authenticate Google Drive"
+description = "Sign in via loopback OAuth PKCE with browser launch, copyable authorization URL, cancellation, and recovery when Google revokes saved credentials."
+priority = "p0"
+journeys = ["oauth-signin-recovery"]
+
+[[goal]]
+id = "browse-sync-on-demand"
+title = "Browse & Sync Files On Demand via FUSE"
+description = "Open the mounted Google Drive folder, monitor live download and upload progress, pause and resume transfers with universal undo, and refresh engine state."
+priority = "p0"
+journeys = ["sync-transfer-lifecycle"]
+
+[[goal]]
+id = "manage-offline-pins"
+title = "Pin & Manage Folders for Offline Access"
+description = "Pin folders to keep full offline copies, unpin to reclaim local space with universal undo/redo, reveal or copy kept folder paths, and handle offline external volumes honestly."
+priority = "p0"
+journeys = ["pin-unpin-offline-folders"]
+
+[[goal]]
+id = "resolve-held-deletions-conflicts"
+title = "Resolve Conflicts & Review Held Deletions"
+description = "Audit mass-deletion brake holds safely without accidental data loss: search paths, filter by origin, paginate large lists, inspect conflicts, restore or approve single items, and resolve batches cleanly."
+priority = "p0"
+journeys = ["held-deletions-audit-and-resolve"]
+
+[[goal]]
+id = "guard-reader-download-budgets"
+title = "Control Bulk-Reader Download Permissions"
+description = "Stop runaway background indexers from downloading cloud-only files without approval, prompt with safe keyboard defaults, and manage Allow Once, Always Allow, Block, and Forget rules with undo."
+priority = "p0"
+journeys = ["reader-permission-budget"]
+
+[[goal]]
+id = "inspect-health-settings-telemetry"
+title = "Inspect Sync Health, Settings & Local Telemetry"
+description = "Open Settings to inspect mount, cache limit, engine status, and opt-in local SQLite telemetry (off by default), open Debug -> Goals & Telemetry for non-destructive playback, and close cleanly."
+priority = "p1"
+journeys = ["settings-telemetry-and-goals-drawer"]
+
+[[goal]]
+id = "recover-offline-storage-faults"
+title = "Recover from Offline, Quota & Engine Failures"
+description = "Surface honest attention states for offline networks, full Google Drive quota, full local disk, and stopped sync engine while keeping local files readable, and return to Up to date on recovery."
+priority = "p0"
+journeys = ["recover-offline-and-storage-limits"]
+
+[[journey]]
+id = "oauth-signin-recovery"
+title = "Authenticate and recover from revoked Google Drive sign-in"
+description = "Surface Sign-in Required when credentials are refused, start loopback PKCE OAuth sign-in, open and copy the authorization URL, and cancel or complete sign-in cleanly."
+fixture = "resources/fixtures/goals"
+actions = ["auth.sign-in", "auth.open-url", "auth.copy-url", "drive.status"]
+variants = ["default", "cancel-signin"]
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "signInRefused"
+expect_value = "true"
+label = "Verify Sign-in Required attention state"
+
+[[journey.step]]
+action = "auth.sign-in"
+label = "Start loopback OAuth PKCE sign-in"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "authInProgress"
+expect_value = "true"
+label = "Verify interactive sign-in waiting for browser callback"
+
+[[journey.step]]
+action = "auth.open-url"
+label = "Open OAuth authorization link in browser"
+
+[[journey.step]]
+action = "auth.copy-url"
+label = "Copy OAuth authorization link to clipboard"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "hasAuthUrl"
+expect_value = "true"
+label = "Verify Google OAuth URL published in banner"
+
+[[journey.step]]
+action = "auth.sign-in"
+label = "Cancel active sign-in listener cleanly"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "authInProgress"
+expect_value = "false"
+label = "Verify sign-in cancelled cleanly"
+
+[[journey]]
+id = "sync-transfer-lifecycle"
+title = "Open Drive mount, monitor active sync, pause, resume, and refresh"
+description = "Reveal the mounted Drive folder, verify active transfer progress, pause downloads with undo/redo verification, resume syncing, and refresh live engine state."
+fixture = "resources/fixtures/goals"
+actions = ["drive.open-folder", "drive.refresh", "sync.set-paused", "sync.toggle-pause", "drive.status"]
+variants = ["default", "paused-transfers"]
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "state"
+expect_value = "syncing"
+label = "Verify active syncing progress state"
+
+[[journey.step]]
+action = "drive.open-folder"
+label = "Open mounted Google Drive folder"
+
+[[journey.step]]
+action = "sync.set-paused"
+args = "{\"paused\": true}"
+label = "Pause kept-folder downloads"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "state"
+expect_value = "paused"
+label = "Verify Paused state reflected truthfully"
+
+[[journey.step]]
+action = "sync.toggle-pause"
+label = "Resume kept-folder downloads"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "state"
+expect_value = "syncing"
+label = "Verify active syncing resumed"
+
+[[journey.step]]
+action = "drive.refresh"
+label = "Refresh engine status immediately"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "running"
+expect_value = "true"
+label = "Verify engine running after refresh"
+
+[[journey]]
+id = "pin-unpin-offline-folders"
+title = "Pin, reveal, copy path, and unpin offline folders"
+description = "Pin a Drive folder for offline access with universal undo/redo, reveal and copy its mount path, unpin it to reclaim space, and surface offline external volumes honestly."
+fixture = "resources/fixtures/goals"
+actions = ["kept.pin", "kept.unpin", "kept.open-folder", "kept.copy-path", "drive.status"]
+variants = ["default", "offline-volume"]
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "keptCount"
+expect_value = "2"
+label = "Verify initial kept folders loaded"
+
+[[journey.step]]
+action = "kept.pin"
+args = "{\"path\": \"Design\"}"
+label = "Pin Design folder for offline access"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "keptCount"
+expect_value = "3"
+label = "Verify Design folder added to kept list"
+
+[[journey.step]]
+action = "kept.open-folder"
+args = "{\"path\": \"Design\"}"
+label = "Reveal kept Design folder"
+
+[[journey.step]]
+action = "kept.copy-path"
+args = "{\"path\": \"Design\"}"
+label = "Copy kept Design folder path"
+
+[[journey.step]]
+action = "kept.unpin"
+args = "{\"path\": \"Design\", \"confirmed\": true}"
+label = "Unpin Design folder to stream on demand"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "keptCount"
+expect_value = "2"
+label = "Verify Design folder removed from kept list"
+
+[[journey]]
+id = "held-deletions-audit-and-resolve"
+title = "Search, filter, inspect, restore, and approve held deletions"
+description = "Review mass-deletion brake holds with search, origin filters, pagination, compact kept-section collapse, conflict detail inspection, single-item restore/approve, and batch resolution."
+fixture = "resources/fixtures/goals"
+actions = ["held.search", "held.filter-origin", "held.clear-filter", "held.set-page", "kept.toggle-section", "held.inspect", "held.dismiss-detail", "held.restore-item", "held.approve-item", "held.restore-local", "held.allow-all", "drive.status"]
+variants = ["default", "large-paginated"]
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "held"
+expect_value = "true"
+label = "Verify Deletions Held review panel active"
+
+[[journey.step]]
+action = "held.search"
+args = "{\"query\": \"report\"}"
+label = "Search held paths for report"
+
+[[journey.step]]
+action = "held.filter-origin"
+args = "{\"origin\": \"here\"}"
+label = "Filter held deletions to local Here origin"
+
+[[journey.step]]
+action = "held.inspect"
+args = "{\"index\": 0}"
+label = "Inspect held item in Conflict Detail popover"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "conflictDetailOpen"
+expect_value = "true"
+label = "Verify Conflict Detail popover open"
+
+[[journey.step]]
+action = "held.dismiss-detail"
+label = "Dismiss Conflict Detail popover"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "conflictDetailOpen"
+expect_value = "false"
+label = "Verify Conflict Detail popover dismissed"
+
+[[journey.step]]
+action = "held.inspect"
+args = "{\"index\": 0}"
+label = "Inspect held item for targeted restore"
+
+[[journey.step]]
+action = "held.restore-item"
+label = "Restore only selected held item"
+
+[[journey.step]]
+action = "held.clear-filter"
+label = "Clear search and origin filters"
+
+[[journey.step]]
+action = "held.set-page"
+args = "{\"page\": 0}"
+label = "Navigate held deletions pagination"
+
+[[journey.step]]
+action = "kept.toggle-section"
+label = "Toggle compact Kept on This Computer section"
+
+[[journey.step]]
+action = "held.inspect"
+args = "{\"index\": 0}"
+label = "Inspect held item for targeted approval"
+
+[[journey.step]]
+action = "held.approve-item"
+args = "{\"confirmed\": true}"
+label = "Approve deleting only selected held item"
+
+[[journey.step]]
+action = "held.restore-local"
+label = "Restore remaining locally deleted items from Drive"
+
+[[journey.step]]
+action = "held.allow-all"
+args = "{\"confirmed\": true}"
+label = "Release deletion brake for remaining held deletions"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "held"
+expect_value = "false"
+label = "Verify held deletions cleared cleanly"
+
+[[journey]]
+id = "reader-permission-budget"
+title = "Manage bulk-reader download permission policies"
+description = "Apply Allow Once, Always Allow, Block, and Forget download permission decisions for bulk readers with universal undo/redo."
+fixture = "resources/fixtures/goals"
+actions = ["readers.decide", "drive.status"]
+variants = ["default", "blocked-reader"]
+
+[[journey.step]]
+action = "readers.decide"
+args = "{\"reader\": \"python:/tmp/backup.py\", \"decision\": \"once\"}"
+label = "Allow backup reader once"
+
+[[journey.step]]
+action = "readers.decide"
+args = "{\"reader\": \"python:/tmp/thumbs.py\", \"decision\": \"allow\"}"
+label = "Always allow thumbnailer reader"
+
+[[journey.step]]
+action = "readers.decide"
+args = "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"block\"}"
+label = "Block runaway background indexer"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "readerRuleCount"
+expect_value = "3"
+label = "Verify three reader policies recorded"
+
+[[journey.step]]
+action = "readers.decide"
+args = "{\"reader\": \"python:/tmp/index.py\", \"decision\": \"forget\"}"
+label = "Forget blocked indexer policy"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "readerRuleCount"
+expect_value = "2"
+label = "Verify forgotten reader policy removed"
+
+[[journey]]
+id = "settings-telemetry-and-goals-drawer"
+title = "Inspect Settings telemetry row, Goals drawer, and clean window close"
+description = "Open Drive Settings containing opt-in TelemetrySettingsRow (off by default), open and close Debug -> Goals & Telemetry drawer, and verify clean status window close."
+fixture = "resources/fixtures/goals"
+actions = ["settings.open", "settings.close", "debug.open-goals", "debug.close-goals", "drive.close", "drive.status"]
+variants = ["default"]
+
+[[journey.step]]
+action = "settings.open"
+label = "Open Drive Settings popover"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "settingsOpen"
+expect_value = "true"
+label = "Verify Settings popover visible"
+
+[[journey.step]]
+action = "settings.close"
+label = "Close Drive Settings popover"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "settingsOpen"
+expect_value = "false"
+label = "Verify Settings popover dismissed"
+
+[[journey.step]]
+action = "debug.open-goals"
+label = "Open Debug -> Goals & Telemetry drawer"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "goalsDrawerOpen"
+expect_value = "true"
+label = "Verify Goals & Telemetry drawer open"
+
+[[journey.step]]
+action = "debug.close-goals"
+label = "Close Debug -> Goals & Telemetry drawer"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "goalsDrawerOpen"
+expect_value = "false"
+label = "Verify Goals & Telemetry drawer closed"
+
+[[journey.step]]
+action = "drive.close"
+label = "Request clean status window close"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "closeRequested"
+expect_value = "true"
+label = "Verify clean window close recorded"
+
+[[journey]]
+id = "recover-offline-and-storage-limits"
+title = "Surface and recover from offline, full Drive, full disk, and stopped engine states"
+description = "Present truthful attention states for offline network drops, full Google Drive quota, full local disk, and stopped engine, then recover to Up to date."
+fixture = "resources/fixtures/goals"
+actions = ["drive.refresh", "drive.status"]
+variants = ["default", "drive-full", "disk-full", "engine-stopped"]
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "online"
+expect_value = "false"
+label = "Verify Offline state displayed truthfully"
+
+[[journey.step]]
+action = "drive.refresh"
+label = "Refresh Drive state after network returns"
+
+[[journey.step]]
+action = "drive.status"
+expect_key = "state"
+expect_value = "synced"
+label = "Verify recovery to Up to date"
+
+[[action]]
+id = "drive.status"
+title = "Inspect Drive Status"
+command = "drive.status"
+kind = "query"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "drive.open-folder"
+title = "Open Drive Folder"
+command = "drive.open-folder"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "drive.refresh"
+title = "Refresh Sync Status"
+command = "drive.refresh"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "drive.close"
+title = "Close Status Window"
+command = "drive.close"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "sync.set-paused"
+title = "Set Download Pause State"
+command = "sync.set-paused"
+kind = "edit"
+undoable = true
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "sync.toggle-pause"
+title = "Toggle Pause Downloads"
+command = "sync.toggle-pause"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "kept.open-folder"
+title = "Open Kept Offline Folder"
+command = "kept.open-folder"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "kept.copy-path"
+title = "Copy Kept Folder Path"
+command = "kept.copy-path"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "kept.pin"
+title = "Pin Folder for Offline Access"
+command = "kept.pin"
+kind = "edit"
+undoable = true
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "kept.unpin"
+title = "Unpin Offline Folder"
+command = "kept.unpin"
+kind = "edit"
+undoable = true
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "kept.toggle-section"
+title = "Toggle Kept Folders Section"
+command = "kept.toggle-section"
+kind = "edit"
+undoable = true
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "held.search"
+title = "Search Held Deletions"
+command = "held.search"
+kind = "edit"
+undoable = true
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "held.filter-origin"
+title = "Filter Held Deletions by Origin"
+command = "held.filter-origin"
+kind = "edit"
+undoable = true
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "held.clear-filter"
+title = "Clear Held Deletions Filter"
+command = "held.clear-filter"
+kind = "edit"
+undoable = true
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "held.set-page"
+title = "Paginate Held Deletions"
+command = "held.set-page"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "held.inspect"
+title = "Inspect Held Deletion Detail"
+command = "held.inspect"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "held.dismiss-detail"
+title = "Dismiss Conflict Detail Popover"
+command = "held.dismiss-detail"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "held.restore-item"
+title = "Restore Single Held Item"
+command = "held.restore-item"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "held.approve-item"
+title = "Approve Deleting Single Held Item"
+command = "held.approve-item"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "held.restore-local"
+title = "Restore All Local Held Deletions"
+command = "held.restore-local"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "held.allow-all"
+title = "Allow All Held Deletions"
+command = "held.allow-all"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "auth.sign-in"
+title = "Start or Cancel Google Sign-In"
+command = "auth.sign-in"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "auth.open-url"
+title = "Open Google Sign-In URL"
+command = "auth.open-url"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "auth.copy-url"
+title = "Copy Google Sign-In URL"
+command = "auth.copy-url"
+kind = "action"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "settings.open"
+title = "Open Drive Settings"
+command = "settings.open"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "settings.close"
+title = "Close Drive Settings"
+command = "settings.close"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "readers.decide"
+title = "Set Reader Download Policy"
+command = "readers.decide"
+kind = "edit"
+undoable = true
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "debug.open-goals"
+title = "Open Goals & Telemetry Drawer"
+command = "debug.open-goals"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]
+
+[[action]]
+id = "debug.close-goals"
+title = "Close Goals & Telemetry Drawer"
+command = "debug.close-goals"
+kind = "view"
+undoable = false
+fixture = "resources/fixtures/goals"
+variants = ["default"]

@@ -31,12 +31,18 @@ let
     programs.btrdrive-tray = "status/Tray.btrc";
     buildInputs = [ pkgs.dbus ];  # Library.Tray binds libdbus-1
   };
+  goalsShare = pkgs.runCommand "btrdrive-goals-share" {} ''
+    install -Dm644 ${../goals.toml} $out/goals.toml
+    mkdir -p $out/resources/fixtures/goals
+    cp -r ${../resources/fixtures/goals}/. $out/resources/fixtures/goals/
+  '';
   status = build ({  # the window a click on that icon opens
     name = "btrdrive-status";
     src = src "status/Window.btrc";
     programs.btrdrive-status = "status/Window.btrc";
   } // window // {
     wrapperArgs = window.wrapperArgs ++ [
+      "--set-default" "BTRDRIVE_SHARE_DIR" "${goalsShare}"
       "--prefix" "PATH" ":" (pkgs.lib.makeBinPath [ btrdrive pkgs.curl pkgs.util-linux pkgs.gnugrep pkgs.xdg-utils ])  # its buttons run `btrdrive`, OAuth uses curl, and reveal opens folders
     ];
   });

@@ -1,10 +1,16 @@
+import Library.Core.Commands.Command;
+import Library.Core.Commands;
 import Library.Core.Math;
 import Library.Interop.Callback;
+import Library.Interop.MCP.MCPServer;
 import Library.Media.Image;
 import Library.System.Concurrency;
 import Library.System.FileSystem;
 import Library.System.Platform;
 import Library.System.Process;
+import Library.System.Telemetry.SessionStore;
+import Library.System.Telemetry;
+import Library.UI.Declarative.UIBindings;
 import Library.UI.Native;
 import Library.UI.Native.IButton;
 import Library.UI.Native.IContainer;
@@ -19,11 +25,16 @@ import Library.UI.Native.Menu;
 import Library.UI.Native.Popover;
 import Library.UI.Native.SearchField;
 import Library.UI.Native.SymbolRasterizer;
+import Library.UI.Prefabs.GoalsDrawer;
+import Library.UI.Prefabs.TelemetryAttach;
+import Library.UI.Prefabs.TelemetrySettingsRow;
 
 import ../auth/Login.btrc;
 import ../remote/DriveApi.btrc;
 import ../remote/Transport.btrc;
 import ../ui/Theme.btrc;
+import ./DriveCommands.btrc;
+import ./DriveGoals.btrc;
 import ./Held.btrc;
 import ./Progress.btrc;
 
@@ -249,7 +260,8 @@ enum StatusActionKind {
 	STATUS_ACTION_APPROVE_SELECTED = 17,
 	STATUS_ACTION_DISMISS_CONFLICT = 18,
 	STATUS_ACTION_OPEN_AUTH_URL = 19,
-	STATUS_ACTION_COPY_AUTH_URL = 20
+	STATUS_ACTION_COPY_AUTH_URL = 20,
+	STATUS_ACTION_TOGGLE_GOALS_DRAWER = 21
 };
 
 enum HeldOriginFilter {
@@ -282,11 +294,14 @@ class StatusMenuDispatch implements IMenuHandler {
 	public StatusMenuDispatch(StatusWindow owner) { self._owner = owner; }
 
 	public void menuItemChosen(int id) {
-		if (id == 1) { self._owner.performAction(STATUS_ACTION_OPEN_MOUNT); }
-		else if (id == 2) { self._owner.performAction(STATUS_ACTION_CLOSE); }
-		else if (id == 3) { self._owner.performAction(STATUS_ACTION_TOGGLE_PAUSE); }
-		else if (id == 4) { self._owner.performAction(STATUS_ACTION_REFRESH); }
-		else if (id == 5) { self._owner.performAction(STATUS_ACTION_TOGGLE_SETTINGS); }
+		if (id == 1) { self._owner.performAction(STATUS_ACTION_OPEN_MOUNT, COMMAND_SOURCE_MENU); }
+		else if (id == 2) { self._owner.performAction(STATUS_ACTION_CLOSE, COMMAND_SOURCE_MENU); }
+		else if (id == 3) { self._owner.performAction(STATUS_ACTION_TOGGLE_PAUSE, COMMAND_SOURCE_MENU); }
+		else if (id == 4) { self._owner.performAction(STATUS_ACTION_REFRESH, COMMAND_SOURCE_MENU); }
+		else if (id == 5) { self._owner.performAction(STATUS_ACTION_TOGGLE_SETTINGS, COMMAND_SOURCE_MENU); }
+		else if (id == 6) { self._owner.performAction(STATUS_ACTION_TOGGLE_GOALS_DRAWER, COMMAND_SOURCE_MENU); }
+		else if (id == 7) { self._owner.undoCommand(COMMAND_SOURCE_MENU); }
+		else if (id == 8) { self._owner.redoCommand(COMMAND_SOURCE_MENU); }
 	}
 }
 
@@ -295,9 +310,9 @@ class HeldSearchHandler implements ISearchFieldHandler {
 
 	public HeldSearchHandler(StatusWindow owner) { self._owner = owner; }
 
-	public void searchChanged(string query) { self._owner.setHeldSearchQuery(query); }
+	public void searchChanged(string query) { self._owner.searchHeldFromUi(query); }
 
-	public void searchSubmitted(string query) { self._owner.setHeldSearchQuery(query); }
+	public void searchSubmitted(string query) { self._owner.searchHeldFromUi(query); }
 }
 
 class SettingsPopoverDismissHandler implements IPopoverHandler {
@@ -325,7 +340,7 @@ class HeldRowSelectAction implements IButtonAction {
 		self._row = row;
 	}
 
-	public void invoke() { self._owner.inspectHeldPath(self._row.fullPath()); }
+	public void invoke() { self._owner.inspectHeldPathFromUi(self._row.fullPath()); }
 }
 
 class StatusWindowResize implements IWindowStateHandler {
@@ -346,6 +361,9 @@ class StatusKeys implements IWindowKeyHandler {
 	private KeyChord _refreshChord;
 	private KeyChord _settingsChord;
 	private KeyChord _searchChord;
+	private KeyChord _goalsChord;
+	private KeyChord _undoChord;
+	private KeyChord _redoChord;
 
 	public StatusKeys(StatusWindow owner) {
 		self._owner = owner;
@@ -355,6 +373,9 @@ class StatusKeys implements IWindowKeyHandler {
 		self._refreshChord = KeyChord.parse("Primary+R");
 		self._settingsChord = KeyChord.parse("Primary+,");
 		self._searchChord = KeyChord.parse("Primary+F");
+		self._goalsChord = KeyChord.parse("Primary+Shift+G");
+		self._undoChord = KeyChord.parse("Primary+Z");
+		self._redoChord = KeyChord.parse("Primary+Shift+Z");
 	}
 
 	public bool key(AppKeyboardEvent event) {
@@ -363,27 +384,39 @@ class StatusKeys implements IWindowKeyHandler {
 			var mods = event.modifiers;
 			if (event.key == APP_KEY_ESCAPE && !mods.control && !mods.alt && !mods.command) {
 				if (self._owner.handleEscapeKey(event)) { return true; }
-				self._owner.performAction(STATUS_ACTION_CLOSE);
+				self._owner.performAction(STATUS_ACTION_CLOSE, COMMAND_SOURCE_SHORTCUT);
 				return true;
 			}
 			if (self._closeChord.matches(event)) {
-				self._owner.performAction(STATUS_ACTION_CLOSE);
+				self._owner.performAction(STATUS_ACTION_CLOSE, COMMAND_SOURCE_SHORTCUT);
 				return true;
 			}
 			if (self._openChord.matches(event)) {
-				self._owner.performAction(STATUS_ACTION_OPEN_MOUNT);
+				self._owner.performAction(STATUS_ACTION_OPEN_MOUNT, COMMAND_SOURCE_SHORTCUT);
 				return true;
 			}
 			if (self._pauseChord.matches(event)) {
-				self._owner.performAction(STATUS_ACTION_TOGGLE_PAUSE);
+				self._owner.performAction(STATUS_ACTION_TOGGLE_PAUSE, COMMAND_SOURCE_SHORTCUT);
 				return true;
 			}
 			if (self._refreshChord.matches(event)) {
-				self._owner.performAction(STATUS_ACTION_REFRESH);
+				self._owner.performAction(STATUS_ACTION_REFRESH, COMMAND_SOURCE_SHORTCUT);
 				return true;
 			}
 			if (self._settingsChord.matches(event)) {
-				self._owner.performAction(STATUS_ACTION_TOGGLE_SETTINGS);
+				self._owner.performAction(STATUS_ACTION_TOGGLE_SETTINGS, COMMAND_SOURCE_SHORTCUT);
+				return true;
+			}
+			if (self._goalsChord.matches(event)) {
+				self._owner.performAction(STATUS_ACTION_TOGGLE_GOALS_DRAWER, COMMAND_SOURCE_SHORTCUT);
+				return true;
+			}
+			if (self._redoChord.matches(event)) {
+				self._owner.redoCommand(COMMAND_SOURCE_SHORTCUT);
+				return true;
+			}
+			if (self._undoChord.matches(event)) {
+				self._owner.undoCommand(COMMAND_SOURCE_SHORTCUT);
 				return true;
 			}
 			if (self._searchChord.matches(event)) {
@@ -701,7 +734,7 @@ class KeptRevealAction implements IButtonAction {
 		self._row = row;
 	}
 
-	public void invoke() { self._owner.openKeptFolder(self._row.pinPath()); }
+	public void invoke() { self._owner.openKeptFolderFromUi(self._row.pinPath()); }
 }
 
 class KeptRowContextHandler implements IMenuHandler {
@@ -714,8 +747,8 @@ class KeptRowContextHandler implements IMenuHandler {
 	}
 
 	public void menuItemChosen(int id) {
-		if (id == 1) { self._owner.openKeptFolder(self._pinPath); }
-		else if (id == 2) { self._owner.copyKeptFolderPath(self._pinPath); }
+		if (id == 1) { self._owner.openKeptFolderFromUi(self._pinPath); }
+		else if (id == 2) { self._owner.copyKeptFolderPathFromUi(self._pinPath); }
 		else if (id == 3) { self._owner.confirmUnpinFolder(self._pinPath); }
 	}
 }
@@ -1284,7 +1317,7 @@ class StatusRecoveryBanner {
 	}
 }
 
-// Anchored Drive Settings popover (stdlib Popover).
+// Anchored Drive Settings popover (stdlib Popover) embedding opt-in local TelemetrySettingsRow.
 class StatusSettingsPopover {
 	private Popover _popover;
 	private IContainer _content;
@@ -1294,26 +1327,36 @@ class StatusSettingsPopover {
 	private ILabel _stateInfo;
 	private ActionButton _pauseBtn;
 	private ActionButton _refreshBtn;
+	private IPanel _telemetryDivider;
+	private UIMountContext _telemetryMountCtx;
+	private IView? _telemetryRowView = null;
+	private IPanel _footerDivider;
+	private ActionButton _goalsBtn;
 	private ActionButton _doneBtn;
 
 	public StatusSettingsPopover(string mount, CallbackScope actions) {
-		self._popover = Popover(actions, 324.0, 212.0);
+		self._popover = Popover(actions, 372.0, 310.0);
 		self._popover.setStyle(StudioColors.card(), StudioColors.cardBorder(), 10.0);
 		self._popover.card().setDarkAppearance(true);
 		self._content = GUI.createContainer();
+		self._telemetryMountCtx = UIMountContext();
 		self._title = GUI.createLabel("Drive Settings");
-		self._title.setFont(14.0, true);
-		self._mountInfo = GUI.createLabel(f"Mount: {mount}");
-		self._mountInfo.setFont(12.0, false);
+		self._title.setFont(13.5, true);
+		self._mountInfo = GUI.createLabel(f"Folder: {mount}");
+		self._mountInfo.setFont(11.5, false);
 		self._mountInfo.setSecondary(true);
 		self._cacheInfo = GUI.createLabel("Cloud cache: Unlimited");
-		self._cacheInfo.setFont(12.0, false);
+		self._cacheInfo.setFont(11.5, false);
 		self._cacheInfo.setSecondary(true);
-		self._stateInfo = GUI.createLabel("Status: Up to date");
-		self._stateInfo.setFont(12.0, false);
+		self._stateInfo = GUI.createLabel("Engine: Up to date");
+		self._stateInfo.setFont(11.5, false);
 		self._stateInfo.setSecondary(true);
-		self._pauseBtn = ActionButton("Pause Downloads", "Pause or resume kept-folder downloads", ACTION_BUTTON_SECONDARY, 12.0, 132.0, 12.0);
-		self._refreshBtn = ActionButton("Refresh Now", "Check Drive sync status immediately", ACTION_BUTTON_SECONDARY, 12.0, 96.0, 12.0);
+		self._pauseBtn = ActionButton("Pause Downloads", "Pause or resume kept-folder downloads", ACTION_BUTTON_SECONDARY, 12.0, 140.0, 12.0);
+		self._refreshBtn = ActionButton("Refresh Now", "Check Drive sync status immediately", ACTION_BUTTON_SECONDARY, 12.0, 110.0, 12.0);
+		self._telemetryDivider = GUI.createPanel(StudioColors.divider(), 0.0);
+		self._footerDivider = GUI.createPanel(StudioColors.divider(), 0.0);
+		string mod = DrivePlatform.primaryKeyLabel();
+		self._goalsBtn = ActionButton("Goals & Telemetry\u2026", f"Open Debug -> Goals & Telemetry drawer ({mod}+Shift+G)", ACTION_BUTTON_SECONDARY, 11.5, 136.0, 10.0);
 		self._doneBtn = ActionButton("Done", "Close settings (Esc)", ACTION_BUTTON_PRIMARY, 12.0, 68.0, 12.0);
 		self._content.attach(self._title);
 		self._content.attach(self._mountInfo);
@@ -1321,21 +1364,49 @@ class StatusSettingsPopover {
 		self._content.attach(self._stateInfo);
 		self._content.attach(self._pauseBtn.view());
 		self._content.attach(self._refreshBtn.view());
+		self._content.attach(self._telemetryDivider);
+		self._content.attach(self._footerDivider);
+		self._content.attach(self._goalsBtn.view());
 		self._content.attach(self._doneBtn.view());
-		self._popover.setContent(self._content, 14.0);
+		self._popover.setContent(self._content, 12.0);
 		self.layout();
 	}
 
+	public void mountTelemetryRow(TelemetrySettingsController controller, IWindow hostWindow) {
+		if (self._telemetryRowView != null) { return; }
+		self._telemetryMountCtx.setWindow(hostWindow);
+		IView rowView = TelemetrySettingsRow.node(controller).mount(self._telemetryMountCtx);
+		self._telemetryRowView = rowView;
+		self._content.attach(rowView);
+		self._telemetryMountCtx.flushPendingArranges();
+		self._telemetryMountCtx.registry().enterWindow();
+		self.layout();
+	}
+
+	public IView? telemetrySwitchView() { return self._telemetryMountCtx.registry().viewById("telemetry.switch"); }
+
+	public IView? telemetryStatusView() { return self._telemetryMountCtx.registry().viewById("telemetry.status"); }
+
+	public void close() { self._telemetryMountCtx.dispose(); }
+
 	private void layout() {
-		double innerW = 296.0;
-		self._title.arrange(0.0, 0.0, innerW, 20.0);
-		self._mountInfo.arrange(0.0, 28.0, innerW, 17.0);
-		self._cacheInfo.arrange(0.0, 50.0, innerW, 17.0);
-		self._stateInfo.arrange(0.0, 72.0, innerW, 17.0);
-		self._pauseBtn.arrange(0.0, 104.0, 144.0, 28.0);
-		self._refreshBtn.arrange(152.0, 104.0, 144.0, 28.0);
+		double innerW = 348.0;
+		self._title.arrange(0.0, 0.0, innerW, 18.0);
+		self._mountInfo.arrange(0.0, 21.0, innerW, 15.0);
+		self._cacheInfo.arrange(0.0, 38.0, innerW, 15.0);
+		self._stateInfo.arrange(0.0, 55.0, innerW, 15.0);
+		self._pauseBtn.arrange(0.0, 76.0, 170.0, 26.0);
+		self._refreshBtn.arrange(178.0, 76.0, 170.0, 26.0);
+		self._telemetryDivider.arrange(0.0, 108.0, innerW, 1.0);
+		var teleRow = self._telemetryRowView;
+		if (teleRow != null) {
+			teleRow.arrange(0.0, 113.0, innerW, 130.0);
+		}
+		self._footerDivider.arrange(0.0, 248.0, innerW, 1.0);
+		double goalsW = self._goalsBtn.fittingWidth();
 		double doneW = self._doneBtn.fittingWidth();
-		self._doneBtn.arrange(innerW - doneW, 148.0, doneW, 28.0);
+		self._goalsBtn.arrange(0.0, 257.0, goalsW, 28.0);
+		self._doneBtn.arrange(innerW - doneW, 257.0, doneW, 28.0);
 	}
 
 	public Popover popover() { return self._popover; }
@@ -1353,9 +1424,11 @@ class StatusSettingsPopover {
 	public void bindEvents(StatusWindow owner, CallbackScope actions) {
 		self._pauseBtn.bindHover(actions);
 		self._refreshBtn.bindHover(actions);
+		self._goalsBtn.bindHover(actions);
 		self._doneBtn.bindHover(actions);
 		self._pauseBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_PAUSE), actions);
 		self._refreshBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_REFRESH), actions);
+		self._goalsBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_GOALS_DRAWER), actions);
 		self._doneBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_DISMISS_SETTINGS), actions);
 		self._popover.onDismissed(SettingsPopoverDismissHandler(owner), actions);
 	}
@@ -1372,6 +1445,7 @@ class StatusSettingsPopover {
 	public void showAt(double hostW, double hostH, double anchorX, double anchorY) {
 		self._popover.setHostSize(hostW, hostH);
 		self._popover.showAt(anchorX, anchorY, 28.0, 28.0, POPOVER_BOTTOM, 6.0);
+		self.layout();
 	}
 }
 
@@ -1497,8 +1571,282 @@ class StatusConflictPopover {
 	}
 }
 
+// Kept-on-This-Computer section: heading, count/stale pills, compact single-line toggle at tight held
+// heights, empty state, and pooled kept-folder rows with native scroll thumb.
+class StatusKeptSection {
+	private ILabel _heading;
+	private StatusPill _countPill;
+	private StatusPill _stalePill;
+	private ActionButton _collapseBtn;
+	private BorderedCard _toggleCard;
+	private ILabel _toggleLabel;
+	private ILabel _toggleHint;
+	private IButton _toggleButton;
+	private BorderedCard _card;
+	private ILabel _emptyLabel;
+	private ILabel _emptySub;
+	private IScrollView _scroll;
+	private IContainer _rowsContainer;
+	private IPanel _scrollTrack;
+	private IPanel _scrollThumb;
+	private Vector<KeptRowView> _rows = [];
+	private int _pinCount = 0;
+	private double _viewportH = 0.0;
+	private double _contentH = 0.0;
+	private KeptSectionMode _mode = KEPT_MODE_LIVE;
+	private bool _collapsed = false;
+	private bool _userExpanded = false;
+	private bool _toggleHovered = false;
+	private double _sectionY = 0.0;
+	private double _cachedHeadingW = -1.0;
+	private double _cachedToggleHintW = -1.0;
+
+	public StatusKeptSection(IPanel root) {
+		self._heading = GUI.createLabel("Kept on This Computer");
+		self._heading.setFont(13.0, true);
+		self._countPill = StatusPill("0", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), 11.0, 9.0);
+		self._stalePill = StatusPill("Last known \u00b7 Not syncing", StudioColors.redPillBorder(), StudioColors.redPillBg(), 11.0, 9.0);
+		self._stalePill.setVisible(false);
+		self._collapseBtn = ActionButton("Hide", "Collapse kept folders to show more held deletions", ACTION_BUTTON_SECONDARY, 11.5, 50.0, 8.0);
+		self._collapseBtn.setVisible(false);
+
+		self._toggleCard = BorderedCard(StudioColors.cardBorder(), StudioColors.card(), 6.0);
+		self._toggleLabel = GUI.createLabel("\u25b8 Kept on This Computer (0)");
+		self._toggleLabel.setFont(12.5, true);
+		self._toggleHint = GUI.createLabel("Show");
+		self._toggleHint.setFont(11.5, false);
+		self._toggleHint.setSecondary(true);
+		self._toggleButton = GUI.createButton("Kept on This Computer");
+		self._toggleButton.setBordered(false);
+		self._toggleButton.setTransparent(true);
+		self._toggleButton.setToolTip("Show kept folders on this computer");
+		self._toggleButton.setCursor(VIEW_CURSOR_POINTER);
+		self._toggleCard.inner().attach(self._toggleLabel);
+		self._toggleCard.inner().attach(self._toggleHint);
+		self._toggleCard.inner().attach(self._toggleButton);
+		self._toggleCard.setVisible(false);
+
+		self._card = BorderedCard(StudioColors.cardBorder(), StudioColors.card(), 8.0);
+		self._emptyLabel = GUI.createLabel("No folders kept offline yet");
+		self._emptyLabel.setFont(13.0, true);
+		self._emptySub = GUI.createLabel("Pin any folder from your file manager to keep a full local copy on this computer.");
+		self._emptySub.setFont(12.0, false);
+		self._emptySub.setSecondary(true);
+		self._emptySub.setWrapping(true);
+		self._scroll = GUI.createScrollView();
+		self._rowsContainer = GUI.createContainer();
+		self._scroll.attach(self._rowsContainer);
+		self._scrollTrack = GUI.createPanel(StudioColors.scrollTrack(), 3.0);
+		self._scrollThumb = GUI.createPanel(StudioColors.scrollThumb(), 3.0);
+		self._scrollTrack.attach(self._scrollThumb);
+		self._scrollTrack.setVisible(false);
+		self._card.inner().attach(self._emptyLabel);
+		self._card.inner().attach(self._emptySub);
+		self._card.inner().attach(self._scroll);
+		self._card.inner().attach(self._scrollTrack);
+
+		root.attach(self._heading);
+		root.attach(self._countPill.view());
+		root.attach(self._stalePill.view());
+		root.attach(self._collapseBtn.view());
+		root.attach(self._toggleCard.outer());
+		root.attach(self._card.outer());
+	}
+
+	public void bindEvents(StatusWindow owner, CallbackScope actions) {
+		self._collapseBtn.bindHover(actions);
+		self._toggleButton.onPointer(KeptToggleHover(owner), actions);
+		self._collapseBtn.button().onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_KEPT), actions);
+		self._toggleButton.onAction(StatusButtonDispatch(owner, STATUS_ACTION_TOGGLE_KEPT), actions);
+		self._scroll.onOffsetChanged(KeptScrollObserver(owner), actions);
+	}
+
+	public IButton toggleButton() { return self._toggleButton; }
+
+	public int pinCount() { return self._pinCount; }
+
+	public double sectionY() { return self._sectionY; }
+
+	public bool isCollapsed() { return self._collapsed; }
+
+	public bool isUserExpanded() { return self._userExpanded; }
+
+	public void setUserExpanded(bool expanded) { self._userExpanded = expanded; }
+
+	public Vector<string> displayedPaths() {
+		Vector<string> out = [];
+		int count = self._pinCount;
+		if (count > self._rows.length) { count = self._rows.length; }
+		for (int i = 0; i < count; i++) { out.push(self._rows.get(i).pinPath()); }
+		return out;
+	}
+
+	public void setToggleHovered(bool hovered) {
+		if (self._toggleHovered == hovered) { return; }
+		self._toggleHovered = hovered;
+		self._toggleCard.setColors(StudioColors.cardBorder(), hovered ? StudioColors.rowHover() : StudioColors.card());
+	}
+
+	public void apply(DriveProgress progress, StatusWindow owner) {
+		string state = progress.state();
+		if (!progress.running || progress.signInRefused) { self._mode = KEPT_MODE_STALE; }
+		else if (state == "paused") { self._mode = KEPT_MODE_PAUSED; }
+		else { self._mode = KEPT_MODE_LIVE; }
+
+		bool mutedKept = self._mode != KEPT_MODE_LIVE;
+		self._card.setColors(mutedKept ? StudioColors.cardBorderDimmed() : StudioColors.cardBorder(), mutedKept ? StudioColors.cardDimmed() : StudioColors.card());
+		self._countPill.setBadge(f"{progress.pins.length}", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), true);
+		self._toggleLabel.setText(f"\u25b8 Kept on This Computer ({DriveCount.words(progress.pins.length)})");
+		if (self._mode == KEPT_MODE_STALE) {
+			self._stalePill.setBadge("Last known \u00b7 Not syncing", StudioColors.redPillBorder(), StudioColors.redPillBg());
+		} else if (self._mode == KEPT_MODE_PAUSED) {
+			self._stalePill.setBadge("Paused", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), true);
+		}
+		self.reconcileRows(progress.orderedPins(), owner, progress.current);
+		bool hasPins = progress.pins.length > 0;
+		self._emptyLabel.setVisible(!hasPins);
+		self._emptySub.setVisible(!hasPins);
+		self._scroll.setVisible(hasPins);
+	}
+
+	private void reconcileRows(Vector<DrivePin> pins, StatusWindow owner, string currentPath) {
+		self._pinCount = pins.length;
+		while (self._rows.length < pins.length) {
+			var row = KeptRowView(owner);
+			self._rowsContainer.attach(row.view());
+			row.bindEvents();
+			self._rows.push(row);
+		}
+		for (int index = 0; index < pins.length; index++) {
+			KeptRowView row = self._rows.get(index);
+			row.setVisible(true);
+			row.update(pins.get(index), self._mode, currentPath, index > 0);
+		}
+		for (int index = pins.length; index < self._rows.length; index++) {
+			self._rows.get(index).setVisible(false);
+		}
+		while (self._rows.length > pins.length && self._rows.length > 16) {
+			int last = self._rows.length - 1;
+			KeptRowView removed = self._rows.get(last);
+			self._rows.remove(last);
+			self._rowsContainer.detach(removed.view());
+			removed.closeDetached();
+		}
+		self._contentH = (double)pins.length * 52.0;
+	}
+
+	public bool prepareCollapse(bool compactHeld) {
+		if (!compactHeld) { self._userExpanded = false; }
+		self._collapsed = compactHeld && !self._userExpanded;
+		return self._collapsed;
+	}
+
+	public double arrange(double pad, double y, double width, double contentW, double footY, double footGapAbove, double maxKeptInnerH, bool compact, bool compactHeld) {
+		self._sectionY = y;
+		if (self._collapsed) {
+			self._heading.setVisible(false);
+			self._countPill.setVisible(false);
+			self._stalePill.setVisible(false);
+			self._collapseBtn.setVisible(false);
+			self._card.setVisible(false);
+			self._toggleCard.setVisible(true);
+			self._toggleCard.arrange(pad, y, contentW, 26.0);
+			double tInnerW = Math.maxDouble(120.0, contentW - 2.0);
+			if (self._cachedToggleHintW < 0.0) { self._cachedToggleHintW = Math.ceilDouble(self._toggleHint.fittingWidth()); }
+			double hintW = self._cachedToggleHintW;
+			self._toggleHint.arrange(tInnerW - 12.0 - hintW, 4.0, hintW, 16.0);
+			self._toggleLabel.arrange(12.0, 4.0, Math.maxDouble(80.0, tInnerW - 24.0 - hintW - 8.0), 16.0);
+			self._toggleButton.arrange(0.0, 0.0, tInnerW, 24.0);
+			return y + 26.0;
+		}
+		self._toggleCard.setVisible(false);
+		self._heading.setVisible(true);
+		self._countPill.setVisible(true);
+		self._card.setVisible(true);
+		bool showKeptPill = self._mode != KEPT_MODE_LIVE;
+		bool showCollapse = compactHeld && self._userExpanded;
+		self._stalePill.setVisible(showKeptPill && !showCollapse);
+		self._collapseBtn.setVisible(showCollapse);
+
+		if (self._cachedHeadingW < 0.0) { self._cachedHeadingW = Math.ceilDouble(self._heading.fittingWidth()); }
+		double keptHeadW = self._cachedHeadingW;
+		self._heading.arrange(pad, y + 2.0, keptHeadW, 18.0);
+		double countPillW = self._countPill.fittingWidth(7.0, 26.0);
+		self._countPill.arrange(pad + keptHeadW + 8.0, y + 1.0, countPillW, 20.0);
+		if (showCollapse) {
+			double colW = self._collapseBtn.fittingWidth();
+			self._collapseBtn.arrange(width - pad - colW, y, colW, 22.0);
+		} else if (showKeptPill) {
+			double staleMin = self._mode == KEPT_MODE_PAUSED ? 62.0 : 120.0;
+			double staleW = self._stalePill.fittingWidth(9.0, staleMin);
+			self._stalePill.arrange(width - pad - staleW, y + 1.0, staleW, 20.0);
+		}
+		y += 22.0 + (compact ? 6.0 : 8.0);
+
+		int pinCount = self._pinCount;
+		double availKeptH = Math.maxDouble(54.0, footY - footGapAbove - y);
+		double keptInnerH = Math.minDouble(maxKeptInnerH, Math.maxDouble(52.0, availKeptH - 2.0));
+		if (pinCount > 0) {
+			int fitKept = (int)Math.floorDouble(keptInnerH / 52.0);
+			if (fitKept < 1) { fitKept = 1; }
+			if (fitKept > pinCount) { fitKept = pinCount; }
+			keptInnerH = (double)fitKept * 52.0;
+		} else {
+			keptInnerH = Math.minDouble(Math.maxDouble(74.0, availKeptH - 2.0), 104.0);
+		}
+		self._viewportH = keptInnerH;
+		self._card.arrange(pad, y, contentW, keptInnerH + 2.0);
+		double keptInnerW = Math.maxDouble(120.0, contentW - 2.0);
+
+		if (pinCount == 0) {
+			double subW = Math.maxDouble(80.0, keptInnerW - 28.0);
+			double subH = PathFormat.measureWrappedHeight(self._emptySub, subW, 16.0);
+			double blockH = 18.0 + 5.0 + subH;
+			double topY = Math.floorDouble((keptInnerH - blockH) / 2.0);
+			self._emptyLabel.arrange(14.0, topY, subW, 18.0);
+			self._emptySub.arrange(14.0, topY + 23.0, subW, subH);
+			self._scrollTrack.setVisible(false);
+		} else {
+			bool keptOverflows = self._contentH > self._viewportH + 0.5;
+			double rowW = keptOverflows ? Math.maxDouble(120.0, keptInnerW - 14.0) : keptInnerW;
+			self._scroll.arrange(0.0, 0.0, keptInnerW, self._viewportH);
+			double contentH = Math.maxDouble(self._viewportH, self._contentH);
+			self._scroll.setContentSize(keptInnerW, contentH);
+			self._rowsContainer.arrange(0.0, 0.0, keptInnerW, contentH);
+			for (int index = 0; index < pinCount && index < self._rows.length; index++) {
+				self._rows.get(index).arrange((double)index * 52.0, rowW);
+			}
+			self._scrollTrack.setVisible(keptOverflows);
+			if (keptOverflows) {
+				self._scrollTrack.arrange(keptInnerW - 9.0, 2.0, 6.0, Math.maxDouble(16.0, self._viewportH - 4.0));
+				self.updateScrollThumb();
+			}
+		}
+		return y + keptInnerH + 2.0;
+	}
+
+	public void updateScrollThumb() {
+		if (self._contentH <= self._viewportH + 0.5) { return; }
+		double trackH = Math.maxDouble(16.0, self._viewportH - 4.0);
+		double ratio = self._viewportH / self._contentH;
+		double thumbH = Math.maxDouble(22.0, Math.floorDouble(trackH * ratio));
+		double maxOffset = Math.maxDouble(1.0, self._contentH - self._viewportH);
+		double progress = Math.maxDouble(0.0, Math.minDouble(1.0, self._scroll.scrollOffset() / maxOffset));
+		double thumbY = Math.floorDouble((trackH - thumbH) * progress);
+		self._scrollThumb.arrange(0.0, thumbY, 6.0, thumbH);
+	}
+
+	public void close(bool windowOpen) {
+		for row in self._rows {
+			if (windowOpen) { row.setVisible(false); }
+			row.scope().cancel();
+		}
+	}
+}
+
 // The Drive status window: live sync status, progress visuals, held-deletions review with safe recovery,
-// structured kept-folder cards with interactive actions, native menu bar, and responsive dark-studio layout.
+// structured kept-folder cards with interactive actions, native menu bar, Core.Commands + universal undo,
+// Goals & Local Telemetry (#301), and responsive dark-studio layout.
 class StatusWindow implements IApplicationWork {
 	private string _runtime;
 	private string _mount;
@@ -1578,8 +1926,6 @@ class StatusWindow implements IApplicationWork {
 	private double _lastHeldSizeW = 100.0;
 	private double _cachedHeldHeadingW = -1.0;
 	private double _cachedColSizeW = -1.0;
-	private double _cachedKeptHeadingW = -1.0;
-	private double _cachedKeptToggleHintW = -1.0;
 	private string _cachedFootText = "";
 	private double _cachedFootW = -1.0;
 	private double _cachedFootH = 16.0;
@@ -1589,35 +1935,12 @@ class StatusWindow implements IApplicationWork {
 	private double _heldScrollThumbX = 0.0;
 	private double _heldSizeRightX = 0.0;
 	private double _heldActionBarY = 0.0;
-	private double _keptSectionY = 0.0;
 	private bool _showHeld = false;
 	private bool _heldClearedNotice = false;
 	private string _listedHeldText = "\n";
 
 	// Kept folders section
-	private ILabel _keptHeading;
-	private StatusPill _keptCountPill;
-	private StatusPill _keptStalePill;
-	private ActionButton _keptCollapseBtn;
-	private BorderedCard _keptToggleCard;
-	private ILabel _keptToggleLabel;
-	private ILabel _keptToggleHint;
-	private IButton _keptToggleButton;
-	private BorderedCard _keptCard;
-	private ILabel _keptEmptyLabel;
-	private ILabel _keptEmptySub;
-	private IScrollView _keptScroll;
-	private IContainer _keptRowsContainer;
-	private IPanel _keptScrollTrack;
-	private IPanel _keptScrollThumb;
-	private Vector<KeptRowView> _keptRows = [];
-	private int _keptPinCount = 0;
-	private double _keptViewportH = 0.0;
-	private double _keptContentH = 0.0;
-	private KeptSectionMode _keptMode = KEPT_MODE_LIVE;
-	private bool _keptCollapsed = false;
-	private bool _keptUserExpanded = false;
-	private bool _keptToggleHovered = false;
+	private StatusKeptSection _kept;
 
 	// Footnote + footer action bar
 	private ILabel _footnote;
@@ -1644,8 +1967,19 @@ class StatusWindow implements IApplicationWork {
 	private double _windowH = 380.0;
 	private bool _wasHeldMode = false;
 	private bool _enableCommands = true;
+	private bool _closed = false;
+	private bool _menuCanUndo = false;
+	private bool _menuCanRedo = false;
+	private bool _menuGoalsOpen = false;
+	private bool _menuPaused = false;
+	private bool _menuCanPause = false;
 
-	public StatusWindow(string runtime, string mount, CallbackScope actions, bool enableBackgroundJobs = true, bool installMenu = true) {
+	// #301 Core.Commands, Goals & Telemetry, and non-destructive GoalSandbox isolation
+	private StatusCommandBridge _bridge;
+	private Commands _commands;
+	private DriveGoalsHost _goalsHost;
+
+	public StatusWindow(string runtime, string mount, CallbackScope actions, bool enableBackgroundJobs = true, bool installMenu = true, SessionStore? telemetryStore = null, string goalsManifestPath = "", string goalsFixtureRoot = "", string telemetryDbPath = "") {
 		self._runtime = runtime;
 		self._mount = mount;
 		self._actions = actions;
@@ -1775,54 +2109,7 @@ class StatusWindow implements IApplicationWork {
 		self._root.attach(self._heldCard.outer());
 
 		// Kept folders section (plus compact single-line toggle header for short held-deletions windows)
-		self._keptHeading = GUI.createLabel("Kept on This Computer");
-		self._keptHeading.setFont(13.0, true);
-		self._keptCountPill = StatusPill("0", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), 11.0, 9.0);
-		self._keptStalePill = StatusPill("Last known \u00b7 Not syncing", StudioColors.redPillBorder(), StudioColors.redPillBg(), 11.0, 9.0);
-		self._keptStalePill.setVisible(false);
-		self._keptCollapseBtn = ActionButton("Hide", "Collapse kept folders to show more held deletions", ACTION_BUTTON_SECONDARY, 11.5, 50.0, 8.0);
-		self._keptCollapseBtn.setVisible(false);
-
-		self._keptToggleCard = BorderedCard(StudioColors.cardBorder(), StudioColors.card(), 6.0);
-		self._keptToggleLabel = GUI.createLabel("\u25b8 Kept on This Computer (0)");
-		self._keptToggleLabel.setFont(12.5, true);
-		self._keptToggleHint = GUI.createLabel("Show");
-		self._keptToggleHint.setFont(11.5, false);
-		self._keptToggleHint.setSecondary(true);
-		self._keptToggleButton = GUI.createButton("Kept on This Computer");
-		self._keptToggleButton.setBordered(false);
-		self._keptToggleButton.setTransparent(true);
-		self._keptToggleButton.setToolTip("Show kept folders on this computer");
-		self._keptToggleButton.setCursor(VIEW_CURSOR_POINTER);
-		self._keptToggleCard.inner().attach(self._keptToggleLabel);
-		self._keptToggleCard.inner().attach(self._keptToggleHint);
-		self._keptToggleCard.inner().attach(self._keptToggleButton);
-		self._keptToggleCard.setVisible(false);
-
-		self._keptCard = BorderedCard(StudioColors.cardBorder(), StudioColors.card(), 8.0);
-		self._keptEmptyLabel = GUI.createLabel("No folders kept offline yet");
-		self._keptEmptyLabel.setFont(13.0, true);
-		self._keptEmptySub = GUI.createLabel("Pin any folder from your file manager to keep a full local copy on this computer.");
-		self._keptEmptySub.setFont(12.0, false);
-		self._keptEmptySub.setSecondary(true);
-		self._keptEmptySub.setWrapping(true);
-		self._keptScroll = GUI.createScrollView();
-		self._keptRowsContainer = GUI.createContainer();
-		self._keptScroll.attach(self._keptRowsContainer);
-		self._keptScrollTrack = GUI.createPanel(StudioColors.scrollTrack(), 3.0);
-		self._keptScrollThumb = GUI.createPanel(StudioColors.scrollThumb(), 3.0);
-		self._keptScrollTrack.attach(self._keptScrollThumb);
-		self._keptScrollTrack.setVisible(false);
-		self._keptCard.inner().attach(self._keptEmptyLabel);
-		self._keptCard.inner().attach(self._keptEmptySub);
-		self._keptCard.inner().attach(self._keptScroll);
-		self._keptCard.inner().attach(self._keptScrollTrack);
-		self._root.attach(self._keptHeading);
-		self._root.attach(self._keptCountPill.view());
-		self._root.attach(self._keptStalePill.view());
-		self._root.attach(self._keptCollapseBtn.view());
-		self._root.attach(self._keptToggleCard.outer());
-		self._root.attach(self._keptCard.outer());
+		self._kept = StatusKeptSection(self._root);
 
 		// Footnote + footer action bar
 		self._footnote = GUI.createLabel("");
@@ -1858,8 +2145,7 @@ class StatusWindow implements IApplicationWork {
 		self._heldNext.bindHover(actions);
 		self._keepLocal.bindHover(actions);
 		self._allowDeletions.bindHover(actions);
-		self._keptCollapseBtn.bindHover(actions);
-		self._keptToggleButton.onPointer(KeptToggleHover(self), actions);
+		self._kept.bindEvents(self, actions);
 		self._openButton.bindHover(actions);
 		self._pauseButton.bindHover(actions);
 		self._closeButton.bindHover(actions);
@@ -1872,14 +2158,11 @@ class StatusWindow implements IApplicationWork {
 		self._heldNext.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_NEXT_HELD_PAGE), actions);
 		self._keepLocal.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_KEEP_LOCAL), actions);
 		self._allowDeletions.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_ALLOW_DELETIONS), actions);
-		self._keptCollapseBtn.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_TOGGLE_KEPT), actions);
-		self._keptToggleButton.onAction(StatusButtonDispatch(self, STATUS_ACTION_TOGGLE_KEPT), actions);
 		self._openButton.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_OPEN_MOUNT), actions);
 		self._pauseButton.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_TOGGLE_PAUSE), actions);
 		self._closeButton.button().onAction(StatusButtonDispatch(self, STATUS_ACTION_CLOSE), actions);
 
 		self._heldScroll.onOffsetChanged(HeldScrollObserver(self), actions);
-		self._keptScroll.onOffsetChanged(KeptScrollObserver(self), actions);
 
 		// Pre-warm a 16-row virtualized viewport pool once at startup so opening Held Deletions
 		// with 14, 50, or 500 entries creates zero native views on live transitions.
@@ -1895,11 +2178,19 @@ class StatusWindow implements IApplicationWork {
 		self._window.onKey(self._keys, actions);
 		self._window.onStateChanged(StatusWindowResize(self), actions);
 
+		// Wire Core.Commands + universal undo + #301 Goals & Local Session Telemetry stack
+		self._bridge = StatusCommandBridge(self);
+		self._commands = Commands(self._bridge);
+		DriveCommands.install(self._commands, self._bridge);
+		self._goalsHost = DriveGoalsHost(self._bridge, self._commands, self._window, telemetryStore, goalsManifestPath, goalsFixtureRoot, telemetryDbPath);
+		self._settingsPopover.mountTelemetryRow(self._goalsHost.telemetrySettings, self._window);
+
 		if (installMenu && GUI.hasSystemMenuBar()) { self.installMenuBar(progress); }
 
 		string initialHeldText = progress.held ? FileSystem.readText(HeldList.file(self._runtime)) : "";
 		Vector<HeldEntry> initialEntries = progress.held ? HeldList.read(self._runtime) : [];
 		self.applyState(progress, initialHeldText, initialEntries, true);
+		self._commands.resetDigest();
 
 		// Kick off usage walk asynchronously off the UI thread (zero constructor stall).
 		self.submitArgv("btrdrive", ["usage", "--save", "--runtime", self._runtime]);
@@ -1920,12 +2211,54 @@ class StatusWindow implements IApplicationWork {
 		self._menuBarReg = null;
 		if (previous != null) { previous.cancel(); }
 		bool canPause = self.canTogglePause(progress);
+		bool canUndo = self._commands.canUndo;
+		bool canRedo = self._commands.canRedo;
+		bool goalsOpen = self.isGoalsDrawerOpen();
+		self._menuCanPause = canPause;
+		self._menuPaused = progress.paused;
+		self._menuCanUndo = canUndo;
+		self._menuCanRedo = canRedo;
+		self._menuGoalsOpen = goalsOpen;
 		string pauseTitle = progress.paused ? "Resume Downloads" : "Pause Downloads";
 		var file = Menu("File").add(1, "Open Drive Folder", true, false, KeyChord.parse("Primary+O")).add(5, "Settings\u2026", true, false, KeyChord.parse("Primary+,")).addSeparator().add(2, "Close Window", true, false, KeyChord.parse("Primary+W"));
+		var edit = Menu("Edit").add(7, "Undo", canUndo, false, KeyChord.parse("Primary+Z")).add(8, "Redo", canRedo, false, KeyChord.parse("Primary+Shift+Z"));
 		var sync = Menu("Sync").add(3, pauseTitle, canPause, false, KeyChord.parse("Primary+P")).add(4, "Refresh Status", true, false, KeyChord.parse("Primary+R"));
-		var bar = MenuBar("BTRDrive").add(file).add(sync);
+		var debug = Menu("Debug").add(6, "Goals & Telemetry", true, goalsOpen, KeyChord.parse("Primary+Shift+G"));
+		var bar = MenuBar("BTRDrive").add(file).add(edit).add(sync).add(debug);
 		self._menuBarReg = GUI.setMenuBar(bar, StatusMenuDispatch(self), self._actions);
 	}
+
+	private void syncMenuBarIfChanged() {
+		if (self._menuBarReg == null) { return; }
+		bool canPause = self.canTogglePause(self._current);
+		if (canPause != self._menuCanPause || self._current.paused != self._menuPaused || self._commands.canUndo != self._menuCanUndo || self._commands.canRedo != self._menuCanRedo || self.isGoalsDrawerOpen() != self._menuGoalsOpen) {
+			self.installMenuBar(self._current);
+		}
+	}
+
+	public Commands commands() { return self._commands; }
+
+	public DriveGoalsHost goalsHost() { return self._goalsHost; }
+
+	public MCPServer mcpServer() { return self._goalsHost.mcpServer; }
+
+	public TelemetrySettingsController telemetrySettings() { return self._goalsHost.telemetrySettings; }
+
+	public GoalsDrawerController goalsDrawer() { return self._goalsHost.drawerController; }
+
+	public bool isGoalsDrawerOpen() { return self._goalsHost.isDrawerOpen(); }
+
+	public bool isSandboxPlaybackActive() { return self._bridge.isSandboxMode(); }
+
+	public IView? telemetrySwitchView() { return self._settingsPopover.telemetrySwitchView(); }
+
+	public IView? telemetryStatusView() { return self._settingsPopover.telemetryStatusView(); }
+
+	public string lastOpenedPath() { return self._bridge.lastOpenedPath(); }
+
+	public string lastCopiedText() { return self._bridge.lastCopiedText(); }
+
+	public int readerPolicyCount() { return self._bridge.readerPolicyCount(); }
 
 	public IWindow window() { return self._window; }
 
@@ -1953,7 +2286,7 @@ class StatusWindow implements IApplicationWork {
 
 	public IButton heldFilterDriveButton() { return self._filterDrive.button(); }
 
-	public IButton keptToggleButton() { return self._keptToggleButton; }
+	public IButton keptToggleButton() { return self._kept.toggleButton(); }
 
 	public IButton settingsButton() { return self._header.settingsButton(); }
 
@@ -2017,13 +2350,13 @@ class StatusWindow implements IApplicationWork {
 
 	public double heldActionBarY() { return self._heldActionBarY; }
 
-	public double keptSectionY() { return self._keptSectionY; }
+	public double keptSectionY() { return self._kept.sectionY(); }
 
 	public int heldFilteredCount() { return self._filteredHeldEntries.length; }
 
 	public double heldScrollGutterPx() { return self._heldScrollThumbX > 0.0 ? self._heldScrollThumbX - self._heldSizeRightX : 16.0; }
 
-	public bool isKeptCollapsed() { return self._keptCollapsed; }
+	public bool isKeptCollapsed() { return self._kept.isCollapsed(); }
 
 	public double heldMinCurrentSizeClearancePx() {
 		double minGap = 9999.0;
@@ -2090,19 +2423,9 @@ class StatusWindow implements IApplicationWork {
 		return out;
 	}
 
-	public Vector<string> keptDisplayedPaths() {
-		Vector<string> out = [];
-		int count = self._keptPinCount;
-		if (count > self._keptRows.length) { count = self._keptRows.length; }
-		for (int i = 0; i < count; i++) { out.push(self._keptRows.get(i).pinPath()); }
-		return out;
-	}
+	public Vector<string> keptDisplayedPaths() { return self._kept.displayedPaths(); }
 
-	public void setKeptToggleHovered(bool hovered) {
-		if (self._keptToggleHovered == hovered) { return; }
-		self._keptToggleHovered = hovered;
-		self._keptToggleCard.setColors(StudioColors.cardBorder(), hovered ? StudioColors.rowHover() : StudioColors.card());
-	}
+	public void setKeptToggleHovered(bool hovered) { self._kept.setToggleHovered(hovered); }
 
 	private unsigned long long allocateGeneration() {
 		unsigned long long gen = self._nextJobGeneration;
@@ -2251,56 +2574,92 @@ class StatusWindow implements IApplicationWork {
 		return true;
 	}
 
-	public void performAction(StatusActionKind action) {
+	private void runUiCommand(string name, JSONValue? args = null, CommandSource source = COMMAND_SOURCE_BUTTON) {
+		self._commands.invoke(name, args, source);
+		self.syncMenuBarIfChanged();
+	}
+
+	public void undoCommand(CommandSource source = COMMAND_SOURCE_SHORTCUT) { self.runUiCommand("history.undo", null, source); }
+
+	public void redoCommand(CommandSource source = COMMAND_SOURCE_SHORTCUT) { self.runUiCommand("history.redo", null, source); }
+
+	public void searchHeldFromUi(string query) {
+		var args = JSONValue.makeObject();
+		args.set("query", JSONValue.makeString(query == null ? "" : query));
+		self.runUiCommand("held.search", args, COMMAND_SOURCE_BUTTON);
+	}
+
+	public void inspectHeldPathFromUi(string path) {
+		var args = JSONValue.makeObject();
+		args.set("path", JSONValue.makeString(path));
+		self.runUiCommand("held.inspect", args, COMMAND_SOURCE_BUTTON);
+	}
+
+	public void openKeptFolderFromUi(string pinPath) {
+		var args = JSONValue.makeObject();
+		args.set("path", JSONValue.makeString(pinPath));
+		self.runUiCommand("kept.open-folder", args, COMMAND_SOURCE_BUTTON);
+	}
+
+	public void copyKeptFolderPathFromUi(string pinPath) {
+		var args = JSONValue.makeObject();
+		args.set("path", JSONValue.makeString(pinPath));
+		self.runUiCommand("kept.copy-path", args, COMMAND_SOURCE_MENU);
+	}
+
+	public void performAction(StatusActionKind action, CommandSource source = COMMAND_SOURCE_BUTTON) {
 		if (action == STATUS_ACTION_OPEN_MOUNT) {
-			self.submitWork(DriveStatusWork.forOpenFolder(self._mount));
+			self.runUiCommand("drive.open-folder", null, source);
 		} else if (action == STATUS_ACTION_CLOSE) {
-			GUI.requestQuit();
+			self.runUiCommand("drive.close", null, source);
 		} else if (action == STATUS_ACTION_TOGGLE_PAUSE) {
-			if (!self.canTogglePause(self._current)) { return; }
-			self.submitWork(DriveStatusWork.forTogglePause(self._runtime));
+			self.runUiCommand("sync.toggle-pause", null, source);
 		} else if (action == STATUS_ACTION_REFRESH) {
-			self.triggerImmediateRefresh();
+			self.runUiCommand("drive.refresh", null, source);
 		} else if (action == STATUS_ACTION_SIGN_IN) {
-			if (self._recoveryIsSignIn) { self.startInteractiveSignIn(); }
-			else { self.triggerImmediateRefresh(); }
+			self.runUiCommand("auth.sign-in", null, source);
 		} else if (action == STATUS_ACTION_OPEN_AUTH_URL) {
-			if (!self._authUrl.isEmpty()) { self.submitWork(DriveStatusWork.forOpenUrl(self._authUrl)); }
+			self.runUiCommand("auth.open-url", null, source);
 		} else if (action == STATUS_ACTION_COPY_AUTH_URL) {
-			if (!self._authUrl.isEmpty()) {
-				self.submitWork(DriveStatusWork.forCopyText(self._authUrl));
-				self._authStatusMessage = "Sign-in URL copied to clipboard. Paste it into your browser to finish signing in.";
-				self.refreshRecoveryBanner();
-				self.layout(self._windowW, self._windowH);
-			}
+			self.runUiCommand("auth.copy-url", null, source);
 		} else if (action == STATUS_ACTION_KEEP_LOCAL) {
-			if (self._heldLocalCount <= 0) { return; }
-			self.submitArgv("btrdrive", ["keep", "--runtime", self._runtime]);
+			self.runUiCommand("held.restore-local", null, source);
 		} else if (action == STATUS_ACTION_ALLOW_DELETIONS) {
 			self.confirmAllowDeletions();
 		} else if (action == STATUS_ACTION_PREV_HELD_PAGE) {
-			self.setHeldPage(self._heldPage - 1);
+			var args = JSONValue.makeObject();
+			args.set("delta", JSONValue.makeInt(-1));
+			self.runUiCommand("held.set-page", args, source);
 		} else if (action == STATUS_ACTION_NEXT_HELD_PAGE) {
-			self.setHeldPage(self._heldPage + 1);
+			var args = JSONValue.makeObject();
+			args.set("delta", JSONValue.makeInt(1));
+			self.runUiCommand("held.set-page", args, source);
 		} else if (action == STATUS_ACTION_FILTER_ALL) {
-			self.setHeldFilter(HELD_FILTER_ALL);
+			var args = JSONValue.makeObject();
+			args.set("origin", JSONValue.makeString("all"));
+			self.runUiCommand("held.filter-origin", args, source);
 		} else if (action == STATUS_ACTION_FILTER_HERE) {
-			self.setHeldFilter(HELD_FILTER_HERE);
+			var args = JSONValue.makeObject();
+			args.set("origin", JSONValue.makeString("here"));
+			self.runUiCommand("held.filter-origin", args, source);
 		} else if (action == STATUS_ACTION_FILTER_DRIVE) {
-			self.setHeldFilter(HELD_FILTER_DRIVE);
+			var args = JSONValue.makeObject();
+			args.set("origin", JSONValue.makeString("drive"));
+			self.runUiCommand("held.filter-origin", args, source);
 		} else if (action == STATUS_ACTION_TOGGLE_KEPT) {
-			self._keptUserExpanded = !self._keptUserExpanded;
-			self.layout(self._windowW, self._windowH);
+			self.runUiCommand("kept.toggle-section", null, source);
 		} else if (action == STATUS_ACTION_TOGGLE_SETTINGS) {
-			self.toggleSettings();
+			self.runUiCommand(self._settingsPopover.isVisible() ? "settings.close" : "settings.open", null, source);
 		} else if (action == STATUS_ACTION_DISMISS_SETTINGS) {
-			self.closeSettings();
+			self.runUiCommand("settings.close", null, source);
 		} else if (action == STATUS_ACTION_RESTORE_SELECTED) {
-			self.restoreSelectedHeld();
+			self.runUiCommand("held.restore-item", null, source);
 		} else if (action == STATUS_ACTION_APPROVE_SELECTED) {
 			self.confirmApproveSelectedHeld();
 		} else if (action == STATUS_ACTION_DISMISS_CONFLICT) {
-			self.dismissConflictDetail();
+			self.runUiCommand("held.dismiss-detail", null, source);
+		} else if (action == STATUS_ACTION_TOGGLE_GOALS_DRAWER) {
+			self.runUiCommand(self.isGoalsDrawerOpen() ? "debug.close-goals" : "debug.open-goals", null, source);
 		}
 	}
 
@@ -2321,19 +2680,26 @@ class StatusWindow implements IApplicationWork {
 	public void openSettings() {
 		self.dismissConflictDetail();
 		self.refreshSettingsPopoverContent();
+		self._goalsHost.telemetrySettings.refreshStatusLabel();
 		self._settingsPopover.showAt(self._windowW, self._windowH, self._header.settingsAnchorX(), self._header.settingsAnchorY());
+		self._goalsHost.telemetryBridge.recordModal("settings", true);
 	}
 
-	public void closeSettings() { self._settingsPopover.dismiss(); }
+	public void closeSettings() {
+		bool wasOpen = self._settingsPopover.isVisible();
+		self._settingsPopover.dismiss();
+		if (wasOpen) { self._goalsHost.telemetryBridge.recordModal("settings", false); }
+	}
 
 	public void toggleSettings() {
 		if (self._settingsPopover.isVisible()) { self.closeSettings(); }
 		else { self.openSettings(); }
 	}
 
-	public void onSettingsDismissed() {}
+	public void onSettingsDismissed() { self._goalsHost.telemetryBridge.recordModal("settings", false); }
 
 	public void onConflictDismissed() {
+		self._goalsHost.telemetryBridge.recordModal("conflict-detail", false);
 		if (!self._selectedHeldPath.isEmpty()) {
 			self._selectedHeldPath = "";
 			self.syncHeldRowSelectionVisuals();
@@ -2341,8 +2707,10 @@ class StatusWindow implements IApplicationWork {
 	}
 
 	public void dismissConflictDetail() {
-		if (self._conflictPopover.isVisible()) {
+		bool wasOpen = self._conflictPopover.isVisible();
+		if (wasOpen) {
 			self._conflictPopover.dismiss();
+			self._goalsHost.telemetryBridge.recordModal("conflict-detail", false);
 		}
 		if (!self._selectedHeldPath.isEmpty()) {
 			self._selectedHeldPath = "";
@@ -2402,6 +2770,7 @@ class StatusWindow implements IApplicationWork {
 		double anchorY = Math.minDouble(self._windowH - 60.0, self._heldCardY + 29.0 + rowOffset);
 		double anchorX = Math.maxDouble(24.0, (self._windowW - 396.0) * 0.5);
 		self._conflictPopover.showEntry(target, anchorX, anchorY, self._windowW, self._windowH);
+		self._goalsHost.telemetryBridge.recordModal("conflict-detail", true);
 		return true;
 	}
 
@@ -2426,6 +2795,7 @@ class StatusWindow implements IApplicationWork {
 		self._keepLocal.setEnabled(self._heldLocalCount > 0);
 		self.applyHeaderSemantics(self._current);
 		self.layout(self._windowW, self._windowH);
+		self._commands.resetDigest();
 	}
 
 	public bool restoreSelectedHeld() {
@@ -2448,7 +2818,12 @@ class StatusWindow implements IApplicationWork {
 		}
 		string detail = isLocal ? f"This will move only \"{path}\" to Google Drive trash. Other held items will stay paused." : f"This will remove only \"{path}\" from this computer. Other held items will stay paused.";
 		int chosen = self._window.confirm(f"Allow deletion of \"{path}\"?", detail, ["Cancel", "Allow Deletion"]);
-		if (chosen == 1) { self.approveSelectedHeld(); }
+		if (chosen == 1) {
+			var args = JSONValue.makeObject();
+			args.set("path", JSONValue.makeString(path));
+			args.set("confirmed", JSONValue.makeBool(true));
+			self.runUiCommand("held.approve-item", args, COMMAND_SOURCE_BUTTON);
+		}
 	}
 
 	public bool approveSelectedHeld() {
@@ -2470,6 +2845,7 @@ class StatusWindow implements IApplicationWork {
 		self.bindHeldPageRows(self.heldPathColumnWidth(self._windowW));
 		self._heldScroll.scrollTo(0.0);
 		self.layout(self._windowW, self._windowH);
+		self._commands.resetDigest();
 	}
 
 	public void clearHeldFilter() {
@@ -2485,6 +2861,7 @@ class StatusWindow implements IApplicationWork {
 		self.bindHeldPageRows(self.heldPathColumnWidth(self._windowW));
 		self._heldScroll.scrollTo(0.0);
 		self.layout(self._windowW, self._windowH);
+		self._commands.resetDigest();
 	}
 
 	private @ui(blocking) void confirmAllowDeletions() {
@@ -2504,24 +2881,33 @@ class StatusWindow implements IApplicationWork {
 			breakdown = ".";
 		}
 		int chosen = self._window.confirm(f"Allow {countText}?", f"This will carry out {countText}{scopeNote}{breakdown} Cancel keeps everything untouched.", ["Cancel", HeldList.allowConfirmAction(total)]);
-		if (chosen == 1) { self.submitArgv("btrdrive", ["resume", "--runtime", self._runtime]); }
+		if (chosen == 1) {
+			var args = JSONValue.makeObject();
+			args.set("confirmed", JSONValue.makeBool(true));
+			self.runUiCommand("held.allow-all", args, COMMAND_SOURCE_BUTTON);
+		}
 	}
 
 	public void openKeptFolder(string pinPath) {
 		string target = pinPath.isEmpty() ? self._mount : f"{self._mount}/{pinPath}";
-		self.submitWork(DriveStatusWork.forOpenFolder(target));
+		self._bridge.recordOpenedPath(target);
+		if (!self._bridge.isSandboxMode()) { self.submitWork(DriveStatusWork.forOpenFolder(target)); }
 	}
 
 	public void copyKeptFolderPath(string pinPath) {
 		string target = pinPath.isEmpty() ? self._mount : f"{self._mount}/{pinPath}";
-		self.submitWork(DriveStatusWork.forCopyText(target));
+		self._bridge.recordCopiedText(target);
+		if (!self._bridge.isSandboxMode()) { self.submitWork(DriveStatusWork.forCopyText(target)); }
 	}
 
 	public @ui(blocking) void confirmUnpinFolder(string pinPath) {
 		if (pinPath.isEmpty()) { return; }
 		int chosen = self._window.confirm(f"Stop Keeping \"{pinPath}\" Offline?", "Google Drive will keep your files in the cloud and download them on demand when opened. Existing local copies may be reclaimed to free disk space.", ["Cancel", "Stop Keeping Offline"]);
 		if (chosen == 1) {
-			self.submitArgv("btrdrive", ["unpin", "--runtime", self._runtime, pinPath]);
+			var args = JSONValue.makeObject();
+			args.set("path", JSONValue.makeString(pinPath));
+			args.set("confirmed", JSONValue.makeBool(true));
+			self.runUiCommand("kept.unpin", args, COMMAND_SOURCE_MENU);
 		}
 	}
 
@@ -2559,6 +2945,7 @@ class StatusWindow implements IApplicationWork {
 		self.bindHeldPageRows(self.heldPathColumnWidth(self._windowW));
 		self._heldScroll.scrollTo(0.0);
 		self.layout(self._windowW, self._windowH);
+		self._commands.resetDigest();
 	}
 
 	private void updateHeldSummaryLabel() {
@@ -2754,34 +3141,6 @@ class StatusWindow implements IApplicationWork {
 		}
 	}
 
-	// Reconciles pooled kept-folder row views in place when progress.pins changes; zero churn on live transitions.
-	private void reconcileKeptRows(Vector<DrivePin> pins, KeptSectionMode mode, string currentPath) {
-		self._keptPinCount = pins.length;
-		while (self._keptRows.length < pins.length) {
-			var row = KeptRowView(self);
-			self._keptRowsContainer.attach(row.view());
-			row.bindEvents();
-			self._keptRows.push(row);
-		}
-		for (int index = 0; index < pins.length; index++) {
-			KeptRowView row = self._keptRows.get(index);
-			row.setVisible(true);
-			row.update(pins.get(index), mode, currentPath, index > 0);
-		}
-		for (int index = pins.length; index < self._keptRows.length; index++) {
-			self._keptRows.get(index).setVisible(false);
-		}
-		// Trim excess pooled rows only if pool grew very large (always detach + close cleanly).
-		while (self._keptRows.length > pins.length && self._keptRows.length > 16) {
-			int last = self._keptRows.length - 1;
-			KeptRowView removed = self._keptRows.get(last);
-			self._keptRows.remove(last);
-			self._keptRowsContainer.detach(removed.view());
-			removed.closeDetached();
-		}
-		self._keptContentH = (double)pins.length * 52.0;
-	}
-
 	private void applyHeaderSemantics(DriveProgress progress) { self._header.apply(progress, self._heldEntries.length); }
 
 	// Updates every control and layout section dynamically without reopening the window.
@@ -2857,24 +3216,8 @@ class StatusWindow implements IApplicationWork {
 		self.refreshRecoveryBanner();
 
 		// Kept folders card: honest muted styling on Paused as well as Stopped / Sign-in Required
-		if (!progress.running || progress.signInRefused) { self._keptMode = KEPT_MODE_STALE; }
-		else if (state == "paused") { self._keptMode = KEPT_MODE_PAUSED; }
-		else { self._keptMode = KEPT_MODE_LIVE; }
-
-		bool mutedKept = self._keptMode != KEPT_MODE_LIVE;
-		self._keptCard.setColors(mutedKept ? StudioColors.cardBorderDimmed() : StudioColors.cardBorder(), mutedKept ? StudioColors.cardDimmed() : StudioColors.card());
-		self._keptCountPill.setBadge(f"{progress.pins.length}", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), true);
-		self._keptToggleLabel.setText(f"\u25b8 Kept on This Computer ({DriveCount.words(progress.pins.length)})");
-		if (self._keptMode == KEPT_MODE_STALE) {
-			self._keptStalePill.setBadge("Last known \u00b7 Not syncing", StudioColors.redPillBorder(), StudioColors.redPillBg());
-		} else if (self._keptMode == KEPT_MODE_PAUSED) {
-			self._keptStalePill.setBadge("Paused", StudioColors.mutedPillBorder(), StudioColors.mutedPillBg(), true);
-		}
-		self.reconcileKeptRows(progress.orderedPins(), self._keptMode, progress.current);
+		self._kept.apply(progress, self);
 		bool hasPins = progress.pins.length > 0;
-		self._keptEmptyLabel.setVisible(!hasPins);
-		self._keptEmptySub.setVisible(!hasPins);
-		self._keptScroll.setVisible(hasPins);
 
 		// Footnote
 		if (hasPins) {
@@ -2906,7 +3249,7 @@ class StatusWindow implements IApplicationWork {
 		if (modeChanged) {
 			self._wasHeldMode = self._showHeld;
 			self._window.setMinimumContentSize(self._showHeld ? 680.0 : 480.0, self._showHeld ? 460.0 : 320.0);
-			self._keptUserExpanded = false;
+			self._kept.setUserExpanded(false);
 		}
 
 		double targetW = self._windowW;
@@ -2934,6 +3277,7 @@ class StatusWindow implements IApplicationWork {
 			self._inProgrammaticResize = false;
 		}
 		self.layout(self._windowW, self._windowH);
+		self._commands.resetDigest();
 	}
 
 	public void onWindowResized(double width, double height) {
@@ -2989,7 +3333,7 @@ class StatusWindow implements IApplicationWork {
 
 		// Kept folders section
 		y += 16.0 + 22.0 + 8.0;
-		int pinCount = self._keptPinCount;
+		int pinCount = self._kept.pinCount();
 		double keptInnerH = pinCount == 0 ? 74.0 : (double)(pinCount > 4 ? 4 : pinCount) * 52.0;
 		y += keptInnerH + 2.0;
 
@@ -3029,8 +3373,7 @@ class StatusWindow implements IApplicationWork {
 
 		// Collapse Kept on This Computer into a single-line toggle at compact held heights (< 540 px)
 		// unless the user explicitly expanded it, giving Held Deletions >= 6 visible rows at 680x460.
-		if (!compactHeld) { self._keptUserExpanded = false; }
-		self._keptCollapsed = compactHeld && !self._keptUserExpanded;
+		bool keptCollapsed = self._kept.prepareCollapse(compactHeld);
 
 		// Precompute bottom chrome (footer + footnote + kept section) so held table flexes cleanly with ZERO overlap!
 		double btnH = compactHeld ? 30.0 : 32.0;
@@ -3049,7 +3392,7 @@ class StatusWindow implements IApplicationWork {
 		double footGapAbove = compactHeld ? 6.0 : (compact ? 8.0 : 12.0);
 		double footY = footerDividerY - footGapBelow - footH;
 
-		int pinCount = self._keptPinCount;
+		int pinCount = self._kept.pinCount();
 		double maxKeptInnerH = pinCount == 0 ? 74.0 : (double)(pinCount > 4 ? 4 : pinCount) * 52.0;
 
 		// 3. Held Deletions Table (stable viewport height allocated by window size across All / Here / Drive filters!)
@@ -3104,7 +3447,7 @@ class StatusWindow implements IApplicationWork {
 			double actionBarH = Math.maxDouble(compactHeld ? 44.0 : 46.0, noteH + 14.0);
 
 			double minKeptBlock = 0.0;
-			if (self._keptCollapsed) {
+			if (keptCollapsed) {
 				minKeptBlock = sectionGap + 26.0 + footGapAbove;
 			} else {
 				double minKeptInner = pinCount == 0 ? 54.0 : (compactHeld ? 52.0 : (pinCount > 2 ? 104.0 : (double)pinCount * 52.0));
@@ -3231,88 +3574,7 @@ class StatusWindow implements IApplicationWork {
 
 		// 4. Kept Folders Section (collapsed single-line toggle at compact held heights, full card otherwise)
 		y += sectionGap;
-		self._keptSectionY = y;
-		double keptBottom = y;
-		if (self._keptCollapsed) {
-			self._keptHeading.setVisible(false);
-			self._keptCountPill.setVisible(false);
-			self._keptStalePill.setVisible(false);
-			self._keptCollapseBtn.setVisible(false);
-			self._keptCard.setVisible(false);
-			self._keptToggleCard.setVisible(true);
-			self._keptToggleCard.arrange(pad, y, contentW, 26.0);
-			double tInnerW = Math.maxDouble(120.0, contentW - 2.0);
-			if (self._cachedKeptToggleHintW < 0.0) { self._cachedKeptToggleHintW = Math.ceilDouble(self._keptToggleHint.fittingWidth()); }
-			double hintW = self._cachedKeptToggleHintW;
-			self._keptToggleHint.arrange(tInnerW - 12.0 - hintW, 4.0, hintW, 16.0);
-			self._keptToggleLabel.arrange(12.0, 4.0, Math.maxDouble(80.0, tInnerW - 24.0 - hintW - 8.0), 16.0);
-			self._keptToggleButton.arrange(0.0, 0.0, tInnerW, 24.0);
-			keptBottom = y + 26.0;
-		} else {
-			self._keptToggleCard.setVisible(false);
-			self._keptHeading.setVisible(true);
-			self._keptCountPill.setVisible(true);
-			self._keptCard.setVisible(true);
-			bool showKeptPill = self._keptMode != KEPT_MODE_LIVE;
-			bool showCollapse = compactHeld && self._keptUserExpanded;
-			self._keptStalePill.setVisible(showKeptPill && !showCollapse);
-			self._keptCollapseBtn.setVisible(showCollapse);
-
-			if (self._cachedKeptHeadingW < 0.0) { self._cachedKeptHeadingW = Math.ceilDouble(self._keptHeading.fittingWidth()); }
-			double keptHeadW = self._cachedKeptHeadingW;
-			self._keptHeading.arrange(pad, y + 2.0, keptHeadW, 18.0);
-			double countPillW = self._keptCountPill.fittingWidth(7.0, 26.0);
-			self._keptCountPill.arrange(pad + keptHeadW + 8.0, y + 1.0, countPillW, 20.0);
-			if (showCollapse) {
-				double colW = self._keptCollapseBtn.fittingWidth();
-				self._keptCollapseBtn.arrange(width - pad - colW, y, colW, 22.0);
-			} else if (showKeptPill) {
-				double staleMin = self._keptMode == KEPT_MODE_PAUSED ? 62.0 : 120.0;
-				double staleW = self._keptStalePill.fittingWidth(9.0, staleMin);
-				self._keptStalePill.arrange(width - pad - staleW, y + 1.0, staleW, 20.0);
-			}
-			y += 22.0 + (compact ? 6.0 : 8.0);
-
-			double availKeptH = Math.maxDouble(54.0, footY - footGapAbove - y);
-			double keptInnerH = Math.minDouble(maxKeptInnerH, Math.maxDouble(52.0, availKeptH - 2.0));
-			if (pinCount > 0) {
-				int fitKept = (int)Math.floorDouble(keptInnerH / 52.0);
-				if (fitKept < 1) { fitKept = 1; }
-				if (fitKept > pinCount) { fitKept = pinCount; }
-				keptInnerH = (double)fitKept * 52.0;
-			} else {
-				keptInnerH = Math.minDouble(Math.maxDouble(74.0, availKeptH - 2.0), 104.0);
-			}
-			self._keptViewportH = keptInnerH;
-			self._keptCard.arrange(pad, y, contentW, keptInnerH + 2.0);
-			double keptInnerW = Math.maxDouble(120.0, contentW - 2.0);
-
-			if (pinCount == 0) {
-				double subW = Math.maxDouble(80.0, keptInnerW - 28.0);
-				double subH = PathFormat.measureWrappedHeight(self._keptEmptySub, subW, 16.0);
-				double blockH = 18.0 + 5.0 + subH;
-				double topY = Math.floorDouble((keptInnerH - blockH) / 2.0);
-				self._keptEmptyLabel.arrange(14.0, topY, subW, 18.0);
-				self._keptEmptySub.arrange(14.0, topY + 23.0, subW, subH);
-				self._keptScrollTrack.setVisible(false);
-			} else {
-				bool keptOverflows = self._keptContentH > self._keptViewportH + 0.5;
-				double rowW = keptOverflows ? Math.maxDouble(120.0, keptInnerW - 14.0) : keptInnerW;
-				self._keptScroll.arrange(0.0, 0.0, keptInnerW, self._keptViewportH);
-				double contentH = Math.maxDouble(self._keptViewportH, self._keptContentH);
-				self._keptScroll.setContentSize(keptInnerW, contentH);
-				self._keptRowsContainer.arrange(0.0, 0.0, keptInnerW, contentH);
-				for (int index = 0; index < pinCount && index < self._keptRows.length; index++) {
-					self._keptRows.get(index).arrange((double)index * 52.0, rowW);
-				}
-				self._keptScrollTrack.setVisible(keptOverflows);
-				if (keptOverflows) {
-					self._keptScrollTrack.arrange(keptInnerW - 9.0, 2.0, 6.0, Math.maxDouble(16.0, self._keptViewportH - 4.0));
-					self.updateKeptScrollThumb();
-				}
-			}
-			keptBottom = y + keptInnerH + 2.0;
-		}
+		double keptBottom = self._kept.arrange(pad, y, width, contentW, footY, footGapAbove, maxKeptInnerH, compact, compactHeld);
 
 		// 5. Footnote (never overlaps kept card or toggle)
 		bool showFootnote = keptBottom + footGapAbove + footH <= footerDividerY - 4.0;
@@ -3353,16 +3615,7 @@ class StatusWindow implements IApplicationWork {
 		self._heldScrollThumb.arrange(0.0, thumbY, 6.0, thumbH);
 	}
 
-	public void updateKeptScrollThumb() {
-		if (self._keptContentH <= self._keptViewportH + 0.5) { return; }
-		double trackH = Math.maxDouble(16.0, self._keptViewportH - 4.0);
-		double ratio = self._keptViewportH / self._keptContentH;
-		double thumbH = Math.maxDouble(22.0, Math.floorDouble(trackH * ratio));
-		double maxOffset = Math.maxDouble(1.0, self._keptContentH - self._keptViewportH);
-		double progress = Math.maxDouble(0.0, Math.minDouble(1.0, self._keptScroll.scrollOffset() / maxOffset));
-		double thumbY = Math.floorDouble((trackH - thumbH) * progress);
-		self._keptScrollThumb.arrange(0.0, thumbY, 6.0, thumbH);
-	}
+	public void updateKeptScrollThumb() { self._kept.updateScrollThumb(); }
 
 	public void open() {
 		self._window.show();
@@ -3370,6 +3623,7 @@ class StatusWindow implements IApplicationWork {
 	}
 
 	public void close() {
+		self._closed = true;
 		ICallbackRegistration? timer = self._timer;
 		self._timer = null;
 		if (timer != null) { timer.cancel(); }
@@ -3382,15 +3636,93 @@ class StatusWindow implements IApplicationWork {
 			self._conflictPopover.dismiss();
 			self._header.stopSpinner();
 		}
+		self._settingsPopover.close();
+		self._goalsHost.close();
 		self._contextScope.cancel();
-		for row in self._keptRows {
-			if (windowOpen) { row.setVisible(false); }
-			row.scope().cancel();
-		}
+		self._kept.close(windowOpen);
 		BackgroundJobExecutor? worker = self._worker;
 		self._worker = null;
 		if (worker != null) { worker.close(BACKGROUND_JOBS_CANCEL_PENDING); }
 	}
+
+	// --- Internal bridge hooks for StatusCommandBridge ---
+
+	public bool isClosed() { return self._closed || !self._window.isOpen(); }
+
+	public string runtimeDir() { return self._runtime; }
+
+	public string mountDir() { return self._mount; }
+
+	public DriveProgress currentProgress() { return self._current; }
+
+	public string listedHeldText() { return self._listedHeldText; }
+
+	public Vector<HeldEntry> heldEntries() { return self._heldEntries; }
+
+	public int heldPage() { return self._heldPage; }
+
+	public string heldFilterName() {
+		if (self._heldFilter == HELD_FILTER_HERE) { return "here"; }
+		if (self._heldFilter == HELD_FILTER_DRIVE) { return "drive"; }
+		return "all";
+	}
+
+	public bool isKeptUserExpanded() { return self._kept.isUserExpanded(); }
+
+	public void setKeptUserExpanded(bool expanded) {
+		self._kept.setUserExpanded(expanded);
+		self.layout(self._windowW, self._windowH);
+	}
+
+	public bool canToggleCurrentPause() { return self.canTogglePause(self._current); }
+
+	public bool isRecoverySignIn() { return self._recoveryIsSignIn; }
+
+	public bool isUserResized() { return self._userResized; }
+
+	public void setUserResized(bool resized) { self._userResized = resized; }
+
+	public double windowWidth() { return self._windowW; }
+
+	public double windowHeight() { return self._windowH; }
+
+	public void setAuthBannerState(bool inProgress, string url, string message, bool refreshLayout) {
+		self._authInProgress = inProgress;
+		self._authUrl = url;
+		self._authStatusMessage = message;
+		if (refreshLayout) {
+			self.refreshRecoveryBanner();
+			self.layout(self._windowW, self._windowH);
+		}
+	}
+
+	public void submitDriveArgv(string executable, Vector<string> arguments) { self.submitArgv(executable, arguments); }
+
+	public void submitDriveWork(DriveStatusWork work) { self.submitWork(work); }
+
+	public void removeHeldPath(string path) { self.removeHeldEntryByPath(path); }
+
+	public void applyHeldFilterAndQuery(string origin, string query) {
+		HeldOriginFilter nextFilter = HELD_FILTER_ALL;
+		if (origin == "here" && self._heldLocalCount > 0) { nextFilter = HELD_FILTER_HERE; }
+		else if (origin == "drive" && self._heldRemoteCount > 0) { nextFilter = HELD_FILTER_DRIVE; }
+		string normalized = query == null ? "" : query.trim().toLower();
+		self._heldFilter = nextFilter;
+		self._heldSearchQuery = normalized;
+		if (self._heldSearch.query().trim().toLower() != normalized) {
+			self._heldSearch.setQuery(normalized, false);
+		}
+		self._heldPage = 0;
+		self.rebuildFilteredHeldEntries();
+		self.reconcileHeldSelection();
+		self.updateHeldFilterControls();
+		self.updateHeldSummaryLabel();
+		self.bindHeldPageRows(self.heldPathColumnWidth(self._windowW));
+		self._heldScroll.scrollTo(0.0);
+		self.layout(self._windowW, self._windowH);
+	}
+
+	public void syncMenuBar() { self.syncMenuBarIfChanged(); }
 
 	public void pollWorker() { self.drainWorker(); }
 
@@ -3472,7 +3804,7 @@ class StatusWindow implements IApplicationWork {
 		self._contextScope.pollCompletion();
 		self.drainWorker();
 		BackgroundJobExecutor? worker = self._worker;
-		if (worker != null && !self._refreshInFlight) {
+		if (!self._bridge.isSandboxMode() && worker != null && !self._refreshInFlight) {
 			bool loadHeld = self._showHeld || self._current.held;
 			bool triggerHeld = loadHeld && self._ticks % 20 == 0;
 			self._ticks++;
@@ -3484,4 +3816,405 @@ class StatusWindow implements IApplicationWork {
 		}
 		self._timer = GUI.postAfter(1.0, self);
 	}
+}
+
+/// Bridges `StatusWindow` to `Library.Core.Commands`, `GoalsMCP`, and non-destructive
+/// `GoalSandbox` snapshot/restore playback without bloating the window layout class.
+class StatusCommandBridge implements IDriveCommandTarget, IDriveSandboxHost {
+	private StatusWindow _host;
+	private Map<string, string> _readerPolicies = {};
+	private string _lastOpenedPath = "";
+	private string _lastCopiedText = "";
+	private bool _sandboxMode = false;
+	private string _sandboxJourneyId = "";
+	private string _sandboxVariant = "";
+	private bool _sandboxCloseRequested = false;
+	private DriveSandboxSnapshot? _sandboxSnapshot = null;
+
+	public StatusCommandBridge(StatusWindow host) { self._host = host; }
+
+	public bool isSandboxMode() { return self._sandboxMode; }
+
+	public string lastOpenedPath() { return self._lastOpenedPath; }
+
+	public string lastCopiedText() { return self._lastCopiedText; }
+
+	public int readerPolicyCount() { return self._readerPolicies.length; }
+
+	public void recordOpenedPath(string path) { self._lastOpenedPath = path; }
+
+	public void recordCopiedText(string text) { self._lastCopiedText = text; }
+
+	public string digest() {
+		DriveProgress cur = self._host.currentProgress();
+		Vector<string> pinPaths = [];
+		for pin in cur.pins { pinPaths.push(pin.path); }
+		pinPaths.sort();
+		Vector<string> ruleParts = [];
+		for key in self._readerPolicies.keys().sorted() { ruleParts.push(f"{key}={self._readerPolicies.get(key)}"); }
+		return f"{(cur.paused ? 1 : 0)}|{Strings.join(pinPaths, ",")}|{(self._host.isKeptUserExpanded() ? 1 : 0)}|{self._host.heldFilterName()}|{self._host.heldSearchQuery()}|{Strings.join(ruleParts, ",")}";
+	}
+
+	public bool cmdIsClosed() { return self._host.isClosed(); }
+
+	public bool cmdIsPaused() { return self._host.currentProgress().paused; }
+
+	public bool cmdCanTogglePause() { return self._host.canToggleCurrentPause(); }
+
+	public bool cmdIsHeldVisible() { return self._host.isHeldVisible(); }
+
+	public int cmdHeldLocalCount() { return self._host.heldLocalCount(); }
+
+	public int cmdHeldTotalCount() { return self._host.heldTotalCount(); }
+
+	public int cmdHeldFilteredCount() { return self._host.heldFilteredCount(); }
+
+	public int cmdHeldPage() { return self._host.heldPage(); }
+
+	public int cmdHeldPageCount() { return self._host.heldPageCount(); }
+
+	public string cmdHeldFilterName() { return self._host.heldFilterName(); }
+
+	public string cmdHeldSearchQuery() { return self._host.heldSearchQuery(); }
+
+	public string cmdSelectedHeldPath() { return self._host.selectedHeldPath(); }
+
+	public bool cmdIsConflictDetailOpen() { return self._host.isConflictDetailOpen(); }
+
+	public bool cmdIsKeptExpanded() { return self._host.isKeptUserExpanded(); }
+
+	public bool cmdIsPinned(string path) {
+		for pin in self._host.currentProgress().pins {
+			if (pin.path == path) { return true; }
+		}
+		return false;
+	}
+
+	public bool cmdHasAuthUrl() { return !self._host.authUrl().isEmpty(); }
+
+	public bool cmdIsRecoveryVisible() { return self._host.isRecoveryVisible(); }
+
+	public string cmdReaderPolicy(string reader) { return self._readerPolicies.getOrDefault(reader, ""); }
+
+	public JSONValue cmdStatusJSON() {
+		DriveProgress cur = self._host.currentProgress();
+		int offlinePins = 0;
+		for pin in cur.pins {
+			if (!pin.here) { offlinePins++; }
+		}
+		var obj = JSONValue.makeObject();
+		obj.set("state", JSONValue.makeString(cur.state()));
+		obj.set("headline", JSONValue.makeString(cur.headline()));
+		obj.set("running", JSONValue.makeBool(cur.running));
+		obj.set("online", JSONValue.makeBool(cur.online));
+		obj.set("paused", JSONValue.makeBool(cur.paused));
+		obj.set("signInRefused", JSONValue.makeBool(cur.signInRefused));
+		obj.set("driveFull", JSONValue.makeBool(cur.driveFull));
+		obj.set("diskFull", JSONValue.makeBool(cur.diskFull));
+		obj.set("held", JSONValue.makeBool(self._host.isHeldVisible()));
+		obj.set("heldTotal", JSONValue.makeInt(self._host.heldTotalCount()));
+		obj.set("heldLocal", JSONValue.makeInt(self._host.heldLocalCount()));
+		obj.set("heldRemote", JSONValue.makeInt(self._host.heldRemoteCount()));
+		obj.set("heldFiltered", JSONValue.makeInt(self._host.heldFilteredCount()));
+		obj.set("heldPage", JSONValue.makeInt(self._host.heldPage()));
+		obj.set("heldPageCount", JSONValue.makeInt(self._host.heldPageCount()));
+		obj.set("heldFilter", JSONValue.makeString(self._host.heldFilterName()));
+		obj.set("heldSearchQuery", JSONValue.makeString(self._host.heldSearchQuery()));
+		obj.set("selectedHeldPath", JSONValue.makeString(self._host.selectedHeldPath()));
+		obj.set("keptCount", JSONValue.makeInt(cur.pins.length));
+		obj.set("offlinePinCount", JSONValue.makeInt(offlinePins));
+		obj.set("keptCollapsed", JSONValue.makeBool(self._host.isKeptCollapsed()));
+		obj.set("keptExpanded", JSONValue.makeBool(self._host.isKeptUserExpanded()));
+		obj.set("settingsOpen", JSONValue.makeBool(self._host.isSettingsOpen()));
+		obj.set("conflictDetailOpen", JSONValue.makeBool(self._host.isConflictDetailOpen()));
+		obj.set("goalsDrawerOpen", JSONValue.makeBool(self._host.isGoalsDrawerOpen()));
+		obj.set("authInProgress", JSONValue.makeBool(self._host.isAuthInProgress()));
+		obj.set("hasAuthUrl", JSONValue.makeBool(!self._host.authUrl().isEmpty()));
+		obj.set("readerRuleCount", JSONValue.makeInt(self._readerPolicies.length));
+		obj.set("telemetryEnabled", JSONValue.makeBool(Telemetry.isEnabled()));
+		obj.set("sandboxMode", JSONValue.makeBool(self._sandboxMode));
+		obj.set("closeRequested", JSONValue.makeBool(self._sandboxCloseRequested));
+		obj.set("lastOpenedPath", JSONValue.makeString(self._lastOpenedPath));
+		obj.set("lastCopiedText", JSONValue.makeString(self._lastCopiedText));
+		return obj;
+	}
+
+	public void cmdOpenMount() {
+		self._lastOpenedPath = self._host.mountDir();
+		if (!self._sandboxMode) { self._host.submitDriveWork(DriveStatusWork.forOpenFolder(self._host.mountDir())); }
+	}
+
+	public void cmdRefresh() {
+		if (self._sandboxMode) {
+			DriveProgress cur = self._host.currentProgress();
+			if (!cur.running || !cur.online || cur.signInRefused || cur.driveFull || cur.diskFull) {
+				var recovered = DriveSandboxFixtures.baseProgress(self._host.mountDir(), true, true, false, false);
+				self._host.setAuthBannerState(false, "", "", false);
+				self._host.applyState(recovered, "", [], false);
+			}
+			return;
+		}
+		self._host.triggerImmediateRefresh();
+	}
+
+	public void cmdCloseWindow() {
+		if (self._sandboxMode) {
+			self._sandboxCloseRequested = true;
+			return;
+		}
+		GUI.requestQuit();
+	}
+
+	public bool cmdSetPaused(bool paused) {
+		if (!self._host.canToggleCurrentPause()) { return false; }
+		if (!self._sandboxMode) {
+			self._host.submitDriveArgv("btrdrive", [paused ? "pause" : "unpause", "--runtime", self._host.runtimeDir()]);
+		}
+		var next = DriveProgressCopier.copy(self._host.currentProgress());
+		next.paused = paused;
+		self._host.applyState(next, self._host.listedHeldText(), self._host.heldEntries(), false);
+		return true;
+	}
+
+	public void cmdTogglePause() {
+		if (!self._host.canToggleCurrentPause()) { return; }
+		if (self._sandboxMode) {
+			self.cmdSetPaused(!self._host.currentProgress().paused);
+			return;
+		}
+		self._host.submitDriveWork(DriveStatusWork.forTogglePause(self._host.runtimeDir()));
+	}
+
+	public bool cmdOpenKeptFolder(string path) {
+		self._host.openKeptFolder(path);
+		return true;
+	}
+
+	public bool cmdCopyKeptPath(string path) {
+		self._host.copyKeptFolderPath(path);
+		return true;
+	}
+
+	public bool cmdSetPinned(string path, bool pinned) {
+		if (path.isEmpty()) { return false; }
+		if (!self._sandboxMode) {
+			self._host.submitDriveArgv("btrdrive", [pinned ? "pin" : "unpin", "--runtime", self._host.runtimeDir(), path]);
+		}
+		var next = DriveProgressCopier.copy(self._host.currentProgress());
+		Vector<DrivePin> updated = [];
+		bool exists = false;
+		for pin in next.pins {
+			if (pin.path == path) {
+				exists = true;
+				if (pinned) { updated.push(pin); }
+			} else {
+				updated.push(pin);
+			}
+		}
+		if (pinned && !exists) {
+			var added = DrivePin(path, f"{self._host.mountDir()}/{path}", true);
+			added.files = 12;
+			added.inDrive = 48000000LL;
+			added.onDisk = 48000000LL;
+			added.free = 180000000000LL;
+			updated.push(added);
+		}
+		next.pins = updated;
+		self._host.applyState(next, self._host.listedHeldText(), self._host.heldEntries(), false);
+		return true;
+	}
+
+	public void cmdSetKeptExpanded(bool expanded) { self._host.setKeptUserExpanded(expanded); }
+
+	public void cmdRestoreHeldFilter(string origin, string query) { self._host.applyHeldFilterAndQuery(origin, query); }
+
+	public bool cmdSetHeldPage(int page) {
+		if (!self._host.isHeldVisible()) { return false; }
+		self._host.setHeldPage(page);
+		return true;
+	}
+
+	public bool cmdInspectHeld(string path, int index) {
+		if (!self._host.isHeldVisible()) { return false; }
+		if (!path.isEmpty()) { return self._host.inspectHeldPath(path); }
+		return self._host.inspectHeldIndex(index);
+	}
+
+	public void cmdDismissConflictDetail() { self._host.dismissConflictDetail(); }
+
+	public bool cmdRestoreHeldItem(string path) {
+		if (!self._host.isHeldVisible() || path.isEmpty()) { return false; }
+		if (!self._sandboxMode) { self._host.submitDriveArgv("btrdrive", ["keep-item", "--runtime", self._host.runtimeDir(), path]); }
+		self._host.removeHeldPath(path);
+		return true;
+	}
+
+	public bool cmdApproveHeldItem(string path) {
+		if (!self._host.isHeldVisible() || path.isEmpty()) { return false; }
+		if (!self._sandboxMode) { self._host.submitDriveArgv("btrdrive", ["allow-delete-item", "--runtime", self._host.runtimeDir(), path]); }
+		self._host.removeHeldPath(path);
+		return true;
+	}
+
+	public bool cmdRestoreLocalHeld() {
+		if (!self._host.isHeldVisible() || self._host.heldLocalCount() <= 0) { return false; }
+		if (!self._sandboxMode) {
+			self._host.submitDriveArgv("btrdrive", ["keep", "--runtime", self._host.runtimeDir()]);
+			return true;
+		}
+		Vector<HeldEntry> remaining = [];
+		for entry in self._host.heldEntries() {
+			if (!entry.isLocal()) { remaining.push(entry); }
+		}
+		var next = DriveProgressCopier.copy(self._host.currentProgress());
+		next.held = remaining.length > 0;
+		self._host.applyState(next, HeldList.text(remaining), remaining, false);
+		return true;
+	}
+
+	public bool cmdAllowAllHeld() {
+		if (!self._host.isHeldVisible()) { return false; }
+		if (!self._sandboxMode) {
+			self._host.submitDriveArgv("btrdrive", ["resume", "--runtime", self._host.runtimeDir()]);
+			return true;
+		}
+		var next = DriveProgressCopier.copy(self._host.currentProgress());
+		next.held = false;
+		self._host.applyState(next, "", [], false);
+		return true;
+	}
+
+	public void cmdSignInOrCheck() {
+		if (self._sandboxMode) {
+			if (!self._host.isRecoverySignIn()) {
+				self.cmdRefresh();
+				return;
+			}
+			if (self._host.isAuthInProgress()) {
+				self._host.setAuthBannerState(false, "", "Sign-in cancelled. Click Sign In\u2026 to try again.", true);
+			} else {
+				self._host.setAuthBannerState(true, "https://accounts.google.com/o/oauth2/v2/auth?client_id=btrdrive-sandbox-client&redirect_uri=http%3A%2F%2F127.0.0.1%3A53683%2F&response_type=code&code_challenge_method=S256", "Waiting for Google sign-in in your browser\u2026 Use Open Link or Copy Link if the browser did not open.", true);
+			}
+			return;
+		}
+		if (self._host.isRecoverySignIn()) { self._host.startInteractiveSignIn(); }
+		else { self._host.triggerImmediateRefresh(); }
+	}
+
+	public bool cmdOpenAuthUrl() {
+		string url = self._host.authUrl();
+		if (url.isEmpty()) { return false; }
+		self._lastOpenedPath = url;
+		if (!self._sandboxMode) { self._host.submitDriveWork(DriveStatusWork.forOpenUrl(url)); }
+		return true;
+	}
+
+	public bool cmdCopyAuthUrl() {
+		string url = self._host.authUrl();
+		if (url.isEmpty()) { return false; }
+		self._lastCopiedText = url;
+		if (!self._sandboxMode) { self._host.submitDriveWork(DriveStatusWork.forCopyText(url)); }
+		self._host.setAuthBannerState(self._host.isAuthInProgress(), url, "Sign-in URL copied to clipboard. Paste it into your browser to finish signing in.", true);
+		return true;
+	}
+
+	public void cmdOpenSettings() { self._host.openSettings(); }
+
+	public void cmdCloseSettings() { self._host.closeSettings(); }
+
+	public bool cmdSetReaderPolicy(string reader, string decision) {
+		if (reader.isEmpty()) { return false; }
+		if (decision != "once" && decision != "allow" && decision != "block" && decision != "forget") { return false; }
+		if (!self._sandboxMode) {
+			self._host.submitDriveArgv("btrdrive", ["readers", decision, reader, "--runtime", self._host.runtimeDir()]);
+		}
+		if (decision == "forget") {
+			self._readerPolicies.remove(reader);
+		} else {
+			self._readerPolicies.put(reader, decision);
+		}
+		return true;
+	}
+
+	public void cmdOpenGoalsDrawer() {
+		self._host.closeSettings();
+		self._host.goalsHost().openDrawer();
+	}
+
+	public void cmdCloseGoalsDrawer() { self._host.goalsHost().closeDrawer(); }
+
+	public void enterSandboxPlayback(string journeyId, string variant, string workspaceDir) {
+		if (!self._sandboxMode) {
+			var snap = DriveSandboxSnapshot(self._host.currentProgress());
+			snap.heldText = self._host.listedHeldText();
+			for e in self._host.heldEntries() { snap.heldEntries.push(e); }
+			snap.heldOrigin = self._host.heldFilterName();
+			snap.heldSearchQuery = self._host.heldSearchQuery();
+			snap.heldPage = self._host.heldPage();
+			snap.selectedHeldPath = self._host.selectedHeldPath();
+			snap.keptUserExpanded = self._host.isKeptUserExpanded();
+			snap.authUrl = self._host.authUrl();
+			snap.authStatusMessage = self._host.authStatusMessage();
+			snap.authInProgress = self._host.isAuthInProgress();
+			snap.settingsOpen = self._host.isSettingsOpen();
+			snap.conflictOpen = self._host.isConflictDetailOpen();
+			snap.goalsDrawerOpen = self._host.isGoalsDrawerOpen();
+			for k in self._readerPolicies.keys() { snap.readerPolicies.put(k, self._readerPolicies.get(k)); }
+			snap.userResized = self._host.isUserResized();
+			snap.windowW = self._host.windowWidth();
+			snap.windowH = self._host.windowHeight();
+			self._sandboxSnapshot = snap;
+		}
+		self._sandboxMode = true;
+		self._sandboxJourneyId = journeyId;
+		self._sandboxVariant = variant;
+		self._sandboxCloseRequested = false;
+		self._readerPolicies = {};
+		self._host.setAuthBannerState(false, "", "", false);
+		self._host.closeSettings();
+		self._host.dismissConflictDetail();
+		var seedProgress = DriveSandboxFixtures.initialProgress(self._host.mountDir(), journeyId, variant);
+		Vector<HeldEntry> seedHeld = seedProgress.held ? DriveSandboxFixtures.heldEntries(variant == "large-paginated") : [];
+		self._host.applyState(seedProgress, HeldList.text(seedHeld), seedHeld, false);
+		self._host.commands().resetDigest();
+	}
+
+	public void exitSandboxPlayback() {
+		if (!self._sandboxMode) { return; }
+		self._sandboxMode = false;
+		self._sandboxJourneyId = "";
+		self._sandboxVariant = "";
+		self._sandboxCloseRequested = false;
+		DriveSandboxSnapshot? snap = self._sandboxSnapshot;
+		self._sandboxSnapshot = null;
+		self._host.closeSettings();
+		self._host.dismissConflictDetail();
+		if (snap != null) {
+			self._host.setAuthBannerState(snap.authInProgress, snap.authUrl, snap.authStatusMessage, false);
+			self._host.setKeptUserExpanded(snap.keptUserExpanded);
+			self._readerPolicies = {};
+			for k in snap.readerPolicies.keys() { self._readerPolicies.put(k, snap.readerPolicies.get(k)); }
+			self._host.setUserResized(snap.userResized);
+			self._host.applyState(snap.progress, snap.heldText, snap.heldEntries, false);
+			if (self._host.isHeldVisible()) {
+				self._host.applyHeldFilterAndQuery(snap.heldOrigin, snap.heldSearchQuery);
+				self._host.setHeldPage(snap.heldPage);
+				if (snap.conflictOpen && !snap.selectedHeldPath.isEmpty()) {
+					self._host.inspectHeldPath(snap.selectedHeldPath);
+				}
+			}
+			if (snap.settingsOpen) { self._host.openSettings(); }
+			if (snap.goalsDrawerOpen && !self._host.isGoalsDrawerOpen()) { self._host.goalsHost().openDrawer(); }
+			else if (!snap.goalsDrawerOpen && self._host.isGoalsDrawerOpen()) { self._host.goalsHost().closeDrawer(); }
+		}
+		self._host.commands().resetDigest();
+	}
+
+	public void revealFolderPath(string folderPath) {
+		if (folderPath.isEmpty()) { return; }
+		self._lastOpenedPath = folderPath;
+		if (!self._sandboxMode) { self._host.submitDriveWork(DriveStatusWork.forOpenFolder(folderPath)); }
+	}
+
+	public void onGoalsDrawerClosed() { self._host.syncMenuBar(); }
 }

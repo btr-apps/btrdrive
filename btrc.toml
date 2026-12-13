@@ -74,3 +74,11 @@ cmd = [".github/ci/checks.sh", "vm"]
 [task.qa]
 description = "Build and run the declarative QA suite against the status window"
 cmd = ["btrc-build", "test", "qa"]
+
+[task.goals-run]
+description = "Run BTRDrive Goals & Telemetry QA evaluation suite and emit canonical 5-check receipt"
+cmd = ["btrc-build", "test", "qa"]
+
+[task.goals-play]
+description = "Play a BTRDrive goal or journey non-destructively inside an isolated GoalSandbox"
+cmd = ["btrc-build", "run", "btrdrive-status", "--"]

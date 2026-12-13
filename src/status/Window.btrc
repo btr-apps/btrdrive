@@ -1,25 +1,75 @@
 import Library.Interop.Callback;
+import Library.Interop.MCP.StdioTransport;
+import Library.System.CLI;
 import Library.System.Platform;
+import Library.System.Telemetry.SessionStore;
+import Library.System.Terminal.Console;
+import Library.Testing.Goals.GoalManifest;
+import Library.Testing.Goals.GoalPlayer;
 import Library.UI.Native;
 
 import ./Progress.btrc;
 import ./StatusWindow.btrc;
 
-int main() {
+int main(Vector<string> given) {
+	CLICommandLine options = CLICommandLine.parseFrom(CLIArgs.from(given), 0);
+	bool mcpStdio = options.has("--mcp-stdio");
+	string playGoal = options.option("--play-goal", Environment.get("BTRC_GOAL_PLAY", "")).trim();
+	string variant = options.option("--variant", Environment.get("BTRC_GOAL_VARIANT", "")).trim();
+	int paceMs = options.option("--pace-ms", Environment.get("BTRC_GOAL_PACE_MS", "0")).toInt();
+	bool live = options.has("--live") || Environment.get("BTRC_GOAL_LIVE", "0") == "1";
+
 	string runtime = DrivePlatform.defaultRuntimeDir();
 	string mount = Environment.get("BTRDRIVE_MOUNT", Environment.get("HOME", "") + "/Drive");
 	GUI.initialize();
 	var actions = CallbackScope();
 	StatusWindow? status = null;
+	int exitCode = 0;
 	try {
-		StatusWindow current = StatusWindow(runtime, mount, actions);
+		bool interactiveWindow = !mcpStdio && playGoal.isEmpty();
+		StatusWindow current = StatusWindow(runtime, mount, actions, interactiveWindow, true);
 		status = current;
-		current.open();
-		GUI.run();
+		if (mcpStdio) {
+			MCPStdio.serve(current.mcpServer());
+		} else if (!playGoal.isEmpty()) {
+			var host = current.goalsHost();
+			var manifest = host.manifest;
+			string targetJourney = playGoal;
+			GoalSpec? goal = manifest.findGoal(playGoal);
+			if (goal != null && !goal.journeys.isEmpty()) {
+				targetJourney = goal.journeys.get(0);
+			} else if (manifest.findJourney(playGoal) == null) {
+				ActionSpec? act = manifest.findAction(playGoal);
+				if (act != null) {
+					for j in manifest.journeys {
+						if (j.actions.contains(act.id)) {
+							targetJourney = j.id;
+							break;
+						}
+					}
+				}
+			}
+			JourneySpec? journey = manifest.findJourney(targetJourney);
+			if (journey == null) {
+				Console.error(f"btrdrive-status: unknown goal, journey, or action '{playGoal}'");
+				return 1;
+			}
+			string resolvedVariant = variant.isEmpty() ? journey.defaultVariant() : variant;
+			current.window().show();
+			if (resolvedVariant != "default") { host.registerPlaybooksOn(host.mcpPlayer); }
+			var opts = GoalPlayOptions(resolvedVariant, live && paceMs <= 0 ? 350 : paceMs, live ? SESSION_KIND_PLAYBACK : SESSION_KIND_EVAL);
+			opts.fixtureRoot = host.fixtureRoot;
+			var result = host.mcpPlayer.playAll(targetJourney, opts);
+			Console.log(result.toJSON().stringify());
+			exitCode = result.succeeded() ? 0 : 1;
+		} else {
+			current.open();
+			GUI.run();
+		}
 	} finally {
 		if (status != null) { status.close(); }
 		actions.cancel();
 		GUI.close();
 	}
-	return 0;
+	return exitCode;
 }
