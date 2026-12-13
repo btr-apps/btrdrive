@@ -2255,7 +2255,7 @@ class StatusWindow implements IApplicationWork {
 		if (action == STATUS_ACTION_OPEN_MOUNT) {
 			self.submitWork(DriveStatusWork.forOpenFolder(self._mount));
 		} else if (action == STATUS_ACTION_CLOSE) {
-			self._window.close();
+			GUI.requestQuit();
 		} else if (action == STATUS_ACTION_TOGGLE_PAUSE) {
 			if (!self.canTogglePause(self._current)) { return; }
 			self.submitWork(DriveStatusWork.forTogglePause(self._runtime));

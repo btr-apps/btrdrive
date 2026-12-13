@@ -116,7 +116,7 @@ class TrayScenario {
 		print("Escape closes it, and the program ends");
 		self.machine.sendKey("esc");
 		self.machine.waitUntil("! pgrep -x .btrdrive-statu && ! pgrep -x btrdrive-status", 30);
-		Check.that(self.machine.succeed("journalctl --no-pager | grep -c -E 'btrdrive-status.*(dumped core|terminated abnormally)' || true").trim() == "0", "without a crash");
+		Check.that(self.machine.succeed("journalctl --no-pager | grep -c -E 'btrdrive-status.*(dumped core|core-dump|code=dumped|terminated abnormally)' || true").trim() == "0", "without a crash");
 
 		print("Many deletions at once wait for a yes: the tray says so and the window lists them");
 		self.drive.control(f"delete?id={self.drive.id("Archive")}");  // one change that takes six entries with it
