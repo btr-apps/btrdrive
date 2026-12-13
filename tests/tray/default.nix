@@ -10,9 +10,12 @@ let
     ${pkgs.systemd}/bin/systemctl --user import-environment WAYLAND_DISPLAY
     exec ${pkgs.coreutils}/bin/sleep infinity
   '';
-  host = pkgs.writeShellScriptBin "tray-host" ''
-    exec ${pkgs.python3.withPackages (python: [ python.dbus-python python.pygobject3 ])}/bin/python3 ${./watcher.py}
-  '';
+  build = inputs.btrc.lib.buildPackage pkgs;
+  host = build {
+    name = "tray-host";
+    src = pkgs.lib.fileset.toSource { root = ./.; fileset = ./Watcher.btrc; };
+    programs.tray-host = "Watcher.btrc";
+  };
 in (import ../lib/vm-test.nix { inherit pkgs inputs; }) {
   name = "btrdrive-tray";
   graphical = true;

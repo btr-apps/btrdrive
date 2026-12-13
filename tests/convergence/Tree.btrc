@@ -1,0 +1,171 @@
+//! Renders the fake Drive's JSON dump as sorted `"sha256 path"` lines using
+//! the same live-tree and duplicate-name numbering rules as the client.
+//! Pure BTRC replacement for `tests/convergence/tree.py`.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Set;
+import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.System.CLI;
+import Library.System.FileSystem;
+import Library.System.Terminal.Console;
+
+class DumpEntry {
+	public string id;
+	public string name;
+	public string parent;
+	public bool trashed;
+	public bool hasChecksum;
+	public string checksum;
+
+	public DumpEntry(string id, string name, string parent, bool trashed, bool hasChecksum, string checksum) {
+		self.id = id;
+		self.name = name;
+		self.parent = parent;
+		self.trashed = trashed;
+		self.hasChecksum = hasChecksum;
+		self.checksum = checksum;
+	}
+}
+
+class ConvergenceTree {
+	private Map<string, DumpEntry> _entries = {};
+	private Map<string, string> _local = {};
+
+	public ConvergenceTree(string rawJson) {
+		JSONValue parsed = JSONValue.parse(rawJson);
+		if (!parsed.isArray()) { throw "expected JSON array from fake Drive dump"; }
+		for (int i = 0; i < parsed.length; i++) {
+			JSONValue item = parsed.at(i);
+			if (!item.isObject()) { continue; }
+			string id = item.has("id") && item.get("id").isString() ? item.get("id").asString() : "";
+			string name = item.has("name") && item.get("name").isString() ? item.get("name").asString() : "";
+			bool trashed = item.has("trashed") && item.get("trashed").isBool() ? item.get("trashed").asBool() : false;
+			string parent = "";
+			if (item.has("parents") && item.get("parents").isArray() && item.get("parents").length > 0) {
+				JSONValue p0 = item.get("parents").at(0);
+				if (p0.isString()) { parent = p0.asString(); }
+			}
+			bool hasSum = item.has("sha256Checksum") && item.get("sha256Checksum").isString();
+			string sum = hasSum ? item.get("sha256Checksum").asString() : "";
+			self._entries.put(id, DumpEntry(id, name, parent, trashed, hasSum, sum));
+		}
+		self.resolveLocalNames();
+	}
+
+	private string numbered(string name, int number) {
+		if (number <= 1) { return name; }
+		int dot = name.lastIndexOf(".");
+		if (dot <= 0) { return f"{name} ({number})"; }
+		string stem = name.substring(0, dot);
+		string ext = name.substring(dot, name.length - dot);
+		return f"{stem} ({number}){ext}";
+	}
+
+	private bool isLive(DumpEntry entry) {
+		DumpEntry? cur = entry;
+		int guard = 0;
+		while (cur != null && guard < 256) {
+			if (cur.trashed) { return false; }
+			if (cur.parent.isEmpty() || !self._entries.has(cur.parent)) { return true; }
+			cur = self._entries.get(cur.parent);
+			guard++;
+		}
+		return true;
+	}
+
+	private void resolveLocalNames() {
+		Map<string, Vector<string>> folders = {};
+		for id in self._entries.keys() {
+			DumpEntry entry = self._entries.get(id);
+			if (!self.isLive(entry)) { continue; }
+			string key = entry.parent.isEmpty() ? "__none__" : entry.parent;
+			Vector<string> members = folders.has(key) ? folders.get(key) : [];
+			members.push(f"{entry.name}/{entry.id}");
+			folders.put(key, members);
+		}
+		for key in folders.keys() {
+			Vector<string> sortKeys = folders.get(key);
+			sortKeys.sort();
+			Set<string> taken = Set();
+			Vector<DumpEntry> others = [];
+			string previous = "";
+			bool hasPrev = false;
+			for sk in sortKeys {
+				int slash = sk.lastIndexOf("/");
+				string eid = sk.substring(slash + 1, sk.length - slash - 1);
+				DumpEntry entry = self._entries.get(eid);
+				if ((!hasPrev || entry.name != previous) && !taken.contains(entry.name)) {
+					self._local.put(entry.id, entry.name);
+					taken.add(entry.name);
+				} else {
+					others.push(entry);
+				}
+				previous = entry.name;
+				hasPrev = true;
+			}
+			for entry in others {
+				int number = 2;
+				while (taken.contains(self.numbered(entry.name, number))) { number++; }
+				string assigned = self.numbered(entry.name, number);
+				self._local.put(entry.id, assigned);
+				taken.add(assigned);
+			}
+		}
+	}
+
+	private string fullPath(DumpEntry entry) {
+		string localName = self._local.getOrDefault(entry.id, entry.name);
+		if (entry.parent.isEmpty() || entry.parent == "root" || !self._entries.has(entry.parent)) {
+			return localName;
+		}
+		return f"{self.fullPath(self._entries.get(entry.parent))}/{localName}";
+	}
+
+	public void printSortedLines() {
+		Vector<string> keyed = [];
+		for id in self._entries.keys() {
+			DumpEntry entry = self._entries.get(id);
+			if (!entry.hasChecksum || !self.isLive(entry)) { continue; }
+			string p = self.fullPath(entry);
+			keyed.push(f"{p}\t{entry.checksum}");
+		}
+		keyed.sort();
+		for row in keyed {
+			int tab = row.indexOf("\t");
+			string p = row.substring(0, tab);
+			string sum = row.substring(tab + 1, row.length - tab - 1);
+			Console.log(f"{sum} {p}");
+		}
+	}
+
+	public void printDebugLive() {
+		Vector<string> ids = self._entries.keys();
+		ids.sort();
+		int shown = 0;
+		for id in ids {
+			DumpEntry e = self._entries.get(id);
+			if (e.trashed) { continue; }
+			string parent = e.parent.isEmpty() ? "-" : e.parent;
+			Console.log(f"{e.id} {parent} False {e.name}");
+			shown++;
+			if (shown >= 80) { break; }
+		}
+	}
+}
+
+int main(Vector<string> given) {
+	try {
+		CLICommandLine options = CLICommandLine.parseFrom(CLIArgs.from(given), 0);
+		bool debug = options.has("--debug");
+		string inputPath = options.operand(0, "/dev/stdin");
+		string raw = FileSystem.readText(inputPath);
+		var tree = ConvergenceTree(raw);
+		if (debug) { tree.printDebugLive(); }
+		else { tree.printSortedLines(); }
+		return 0;
+	} catch (string error) {
+		Console.error(f"btrdrive-convergence-tree: {error}");
+		return 1;
+	}
+}

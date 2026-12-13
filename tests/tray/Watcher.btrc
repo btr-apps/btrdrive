@@ -1,0 +1,43 @@
+//! Minimal StatusNotifierWatcher D-Bus host for `vm-tray`, written in pure BTRC
+//! using `Library.Interop.DBus` without Python, dbus-python, or PyGObject.
+
+import Library.Interop.DBus.DBusConnection;
+import Library.Interop.DBus.DBusMessage;
+import Library.System.FileSystem;
+import Library.System.Terminal.Console;
+
+int main() {
+	DBusConnection? opened = DBusConnection.session();
+	if (opened == null) {
+		Console.error("tray-host: cannot connect to D-Bus session bus");
+		return 1;
+	}
+	DBusConnection bus = opened;
+	if (!bus.ownName("org.kde.StatusNotifierWatcher")) {
+		Console.error(f"tray-host: cannot own org.kde.StatusNotifierWatcher ({bus.lastError()})");
+		bus.close();
+		return 1;
+	}
+	while (bus.readWrite(1000)) {
+		while (true) {
+			DBusMessage? next = bus.popMessage();
+			if (next == null) { break; }
+			DBusMessage msg = next;
+			if (msg.isMethodCall("org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem")) {
+				string item = msg.reader().readString();
+				FileSystem.appendText("/tmp/tray-items", f"{item}\n");
+				if (!msg.noReply()) { bus.send(DBusMessage.methodReturn(msg)); }
+			} else if (msg.isMethodCall("org.freedesktop.DBus.Introspectable", "Introspect")) {
+				if (!msg.noReply()) {
+					DBusMessage reply = DBusMessage.methodReturn(msg);
+					reply.writer().appendString("<node/>");
+					bus.send(reply);
+				}
+			} else if (msg.type() == DBUS_MESSAGE_TYPE_METHOD_CALL && !msg.noReply()) {
+				bus.send(DBusMessage.error(msg, "org.freedesktop.DBus.Error.UnknownMethod", f"Unknown method {msg.member()}"));
+			}
+		}
+	}
+	bus.close();
+	return 0;
+}

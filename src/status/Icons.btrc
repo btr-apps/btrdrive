@@ -1,0 +1,345 @@
+//! Generates BTRDrive's tray SVG and 36x36 (@2x Retina) PNG status icons
+//! over the Google Drive mark, replacing the legacy Python icon script.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Text.StringBuilder;
+import Library.Media.Image.PNG;
+import Library.Media.Image.Pixels;
+import Library.System.CLI;
+import Library.System.FileSystem;
+import Library.System.Terminal.Console;
+
+struct IconPoint {
+	double x;
+	double y;
+};
+
+struct IconColor {
+	double r;
+	double g;
+	double b;
+	double a;
+};
+
+class IconRaster {
+	class IconPoint pt(double x, double y) {
+		IconPoint p = { x, y };
+		return p;
+	}
+
+	class IconColor color(double r, double g, double b, double a) {
+		IconColor c = { r, g, b, a };
+		return c;
+	}
+
+	class IconColor hex(string code, double alpha = 255.0) {
+		string clean = code.startsWith("#") ? code.substring(1, code.length - 1) : code;
+		if (clean.length < 6) { return IconRaster.color(0.0, 0.0, 0.0, alpha); }
+		int r = IconRaster.hexByte(clean, 0);
+		int g = IconRaster.hexByte(clean, 2);
+		int b = IconRaster.hexByte(clean, 4);
+		return IconRaster.color((double)r, (double)g, (double)b, alpha);
+	}
+
+	private class int hexNibble(char c) {
+		if (c >= '0' && c <= '9') { return (int)(c - '0'); }
+		if (c >= 'a' && c <= 'f') { return 10 + (int)(c - 'a'); }
+		if (c >= 'A' && c <= 'F') { return 10 + (int)(c - 'A'); }
+		return 0;
+	}
+
+	private class int hexByte(string s, int at) { return IconRaster.hexNibble(s[at]) * 16 + IconRaster.hexNibble(s[at + 1]); }
+
+	class bool pointInPoly(double x, double y, Vector<IconPoint> poly) {
+		bool inside = false;
+		int n = poly.length;
+		int j = n - 1;
+		for (int i = 0; i < n; i++) {
+			IconPoint pi = poly.get(i);
+			IconPoint pj = poly.get(j);
+			if (((pi.y > y) != (pj.y > y)) && (x < (pj.x - pi.x) * (y - pi.y) / (pj.y - pi.y) + pi.x)) {
+				inside = !inside;
+			}
+			j = i;
+		}
+		return inside;
+	}
+
+	class bool inRoundedRect(double x, double y, double rx, double ry, double rw, double rh, double rad) {
+		if (x < rx || x > rx + rw || y < ry || y > ry + rh) { return false; }
+		double cx = Math.minDouble(Math.maxDouble(x, rx + rad), rx + rw - rad);
+		double cy = Math.minDouble(Math.maxDouble(y, ry + rad), ry + rh - rad);
+		double dx = x - cx;
+		double dy = y - cy;
+		return dx * dx + dy * dy <= rad * rad;
+	}
+
+	class IconColor blend(IconColor dst, IconColor src) {
+		if (src.a <= 0.0) { return dst; }
+		double sa = src.a / 255.0;
+		double da = dst.a / 255.0;
+		double outA = sa + da * (1.0 - sa);
+		if (outA <= 0.000001) { return IconRaster.color(0.0, 0.0, 0.0, 0.0); }
+		double outR = (src.r * sa + dst.r * da * (1.0 - sa)) / outA;
+		double outG = (src.g * sa + dst.g * da * (1.0 - sa)) / outA;
+		double outB = (src.b * sa + dst.b * da * (1.0 - sa)) / outA;
+		return IconRaster.color(outR, outG, outB, outA * 255.0);
+	}
+
+	class string fmt3(double v) {
+		long long scaled = (long long)Math.roundDouble(v * 1000.0);
+		bool neg = scaled < 0LL;
+		if (neg) { scaled = -scaled; }
+		long long whole = scaled / 1000LL;
+		long long frac = scaled % 1000LL;
+		string pad = frac < 10LL ? "00" : (frac < 100LL ? "0" : "");
+		return f"{(neg ? "-" : "")}{whole}.{pad}{frac}";
+	}
+
+	class string pad3(int n) {
+		if (n < 10) { return f"00{n}"; }
+		if (n < 100) { return f"0{n}"; }
+		return f"{n}";
+	}
+}
+
+class DriveIconGenerator {
+	private Vector<IconPoint> _greenRibbon;
+	private Vector<IconPoint> _yellowRibbon;
+	private Vector<IconPoint> _blueRibbon;
+	private Vector<IconPoint> _arrowTip1;
+	private Vector<IconPoint> _arrowTip2;
+
+	public DriveIconGenerator() {
+		self._greenRibbon = [
+			IconRaster.pt(21.5, 10.0),
+			IconRaster.pt(32.0, 10.0),
+			IconRaster.pt(16.5, 38.0),
+			IconRaster.pt(11.2, 47.5),
+			IconRaster.pt(6.0, 38.0)
+		];
+		self._yellowRibbon = [
+			IconRaster.pt(32.0, 10.0),
+			IconRaster.pt(42.5, 10.0),
+			IconRaster.pt(58.0, 38.0),
+			IconRaster.pt(47.5, 38.0)
+		];
+		self._blueRibbon = [
+			IconRaster.pt(16.5, 38.0),
+			IconRaster.pt(58.0, 38.0),
+			IconRaster.pt(52.8, 47.5),
+			IconRaster.pt(11.2, 47.5)
+		];
+		double bx = 46.0;
+		double by = 46.0;
+		double ringR = 17.0 - 7.5;
+		self._arrowTip1 = [
+			IconRaster.pt(bx + ringR * 0.6 - 4.5, by - ringR * 0.8 - 5.0),
+			IconRaster.pt(bx + ringR * 0.6 + 3.5, by - ringR * 0.8 - 0.5),
+			IconRaster.pt(bx + ringR * 0.6 - 3.0, by - ringR * 0.8 + 4.5)
+		];
+		self._arrowTip2 = [];
+		for p in self._arrowTip1 {
+			self._arrowTip2.push(IconRaster.pt(2.0 * bx - p.x, 2.0 * by - p.y));
+		}
+	}
+
+	private string stripSvgEnvelope(string raw) {
+		int open = raw.indexOf("<svg");
+		int bodyStart = 0;
+		if (open >= 0) {
+			int relGt = raw.substring(open, raw.length - open).indexOf(">");
+			if (relGt >= 0) { bodyStart = open + relGt + 1; }
+		}
+		int close = raw.lastIndexOf("</svg>");
+		int bodyEnd = close >= bodyStart ? close : raw.length;
+		return raw.substring(bodyStart, bodyEnd - bodyStart);
+	}
+
+	private string markSvg(string body, string opacity) { return f"<g opacity=\"{opacity}\">{body}</g>"; }
+
+	private string discSvg(string fill) { return f"<circle cx=\"46.0\" cy=\"46.0\" r=\"17.0\" fill=\"#ffffff\"/><circle cx=\"46.0\" cy=\"46.0\" r=\"14.5\" fill=\"{fill}\"/>"; }
+
+	private string pieSvg(int percent) {
+		double x = 46.0;
+		double y = 46.0;
+		double r = 14.5;
+		if (percent >= 100) { return "<circle cx=\"46.0\" cy=\"46.0\" r=\"14.5\" fill=\"#1a73e8\"/>"; }
+		if (percent <= 0) { return ""; }
+		double angle = 2.0 * Math.PIDouble() * (double)percent / 100.0;
+		double endX = x + r * Math.sinDouble(angle);
+		double endY = y - r * Math.cosDouble(angle);
+		int large = percent > 50 ? 1 : 0;
+		return f"<path d=\"M 46.0 46.0 L 46.0 31.5 A 14.5 14.5 0 {large} 1 {IconRaster.fmt3(endX)} {IconRaster.fmt3(endY)} Z\" fill=\"#1a73e8\"/>";
+	}
+
+	private string arrowsSvg() {
+		double x = 46.0;
+		double y = 46.0;
+		double r = 9.5;
+		string ex = IconRaster.fmt3(x + r * 0.6);
+		string ey = IconRaster.fmt3(y - r * 0.8);
+		string t1x = IconRaster.fmt3(x + r * 0.6 - 4.5);
+		string t1y = IconRaster.fmt3(y - r * 0.8 - 5.0);
+		string t2x = IconRaster.fmt3(x + r * 0.6 + 3.5);
+		string t2y = IconRaster.fmt3(y - r * 0.8 - 0.5);
+		string t3x = IconRaster.fmt3(x + r * 0.6 - 3.0);
+		string t3y = IconRaster.fmt3(y - r * 0.8 + 4.5);
+		var sb = StringBuilder();
+		Vector<int> turns = [0, 180];
+		for turn in turns {
+			sb.append(f"<g transform=\"rotate({turn} 46.0 46.0)\"><path d=\"M 36.5 46.0 A 9.5 9.5 0 0 1 {ex} {ey}\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"3.2\" stroke-linecap=\"round\"/>");
+			sb.append(f"<path d=\"M {t1x} {t1y} L {t2x} {t2y} L {t3x} {t3y} Z\" fill=\"#ffffff\"/></g>");
+		}
+		return sb.toString();
+	}
+
+	private string barsSvg() { return "<rect x=\"39.5\" y=\"39.0\" width=\"4.5\" height=\"14\" rx=\"1\" fill=\"#ffffff\"/><rect x=\"48.0\" y=\"39.0\" width=\"4.5\" height=\"14\" rx=\"1\" fill=\"#ffffff\"/>"; }
+
+	private string exclamationSvg() { return "<rect x=\"43.6\" y=\"37.0\" width=\"4.8\" height=\"11\" rx=\"1.5\" fill=\"#ffffff\"/><circle cx=\"46.0\" cy=\"52.5\" r=\"2.7\" fill=\"#ffffff\"/>"; }
+
+	private IconColor sample(double x, double y, double markOpacity, string badgeKind, IconColor badgeFill, int percent) {
+		IconColor color = IconRaster.color(0.0, 0.0, 0.0, 0.0);
+		double markAlpha = Math.roundDouble(255.0 * markOpacity);
+		if (IconRaster.pointInPoly(x, y, self._greenRibbon)) { color = IconRaster.blend(color, IconRaster.color(15.0, 157.0, 88.0, markAlpha)); }
+		if (IconRaster.pointInPoly(x, y, self._yellowRibbon)) { color = IconRaster.blend(color, IconRaster.color(244.0, 180.0, 0.0, markAlpha)); }
+		if (IconRaster.pointInPoly(x, y, self._blueRibbon)) { color = IconRaster.blend(color, IconRaster.color(66.0, 133.0, 244.0, markAlpha)); }
+		if (badgeKind.isEmpty()) { return color; }
+
+		double bx = 46.0;
+		double by = 46.0;
+		double br = 17.0;
+		double dx = x - bx;
+		double dy = y - by;
+		double dist2 = dx * dx + dy * dy;
+		if (dist2 <= br * br) { color = IconRaster.blend(color, IconRaster.color(255.0, 255.0, 255.0, 255.0)); }
+		double innerR = br - 2.5;
+		if (dist2 <= innerR * innerR) {
+			color = IconRaster.blend(color, badgeFill);
+			if (badgeKind == "pie" && percent > 0) {
+				if (percent >= 100) {
+					color = IconRaster.blend(color, IconRaster.color(26.0, 115.0, 232.0, 255.0));
+				} else {
+					double angle = Math.atan2Double(dx, -dy);
+					if (angle < 0.0) { angle += 2.0 * Math.PIDouble(); }
+					if (angle <= 2.0 * Math.PIDouble() * ((double)percent / 100.0)) {
+						color = IconRaster.blend(color, IconRaster.color(26.0, 115.0, 232.0, 255.0));
+					}
+				}
+			} else if (badgeKind == "bars") {
+				if (IconRaster.inRoundedRect(x, y, bx - 6.5, by - 7.0, 4.5, 14.0, 1.0) || IconRaster.inRoundedRect(x, y, bx + 2.0, by - 7.0, 4.5, 14.0, 1.0)) {
+					color = IconRaster.blend(color, IconRaster.color(255.0, 255.0, 255.0, 255.0));
+				}
+			} else if (badgeKind == "exclamation") {
+				double dotDy = y - (by + 6.5);
+				if (IconRaster.inRoundedRect(x, y, bx - 2.4, by - 9.0, 4.8, 11.0, 1.5) || (dx * dx + dotDy * dotDy <= 2.7 * 2.7)) {
+					color = IconRaster.blend(color, IconRaster.color(255.0, 255.0, 255.0, 255.0));
+				}
+			} else if (badgeKind == "arrows") {
+				double dist = Math.sqrtDouble(dist2);
+				double ringR = br - 7.5;
+				double ang = Math.atan2Double(dy, dx);
+				double pi = Math.PIDouble();
+				bool inArc = Math.absDouble(dist - ringR) <= 1.7 && ((ang >= -pi && ang <= -0.92) || (ang >= 0.0 && ang <= pi - 0.92));
+				if (inArc || IconRaster.pointInPoly(x, y, self._arrowTip1) || IconRaster.pointInPoly(x, y, self._arrowTip2)) {
+					color = IconRaster.blend(color, IconRaster.color(255.0, 255.0, 255.0, 255.0));
+				}
+			}
+		}
+		return color;
+	}
+
+	private void writeSvg(string outDir, string name, string inner) {
+		string doc = f"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">{inner}</svg>\n";
+		if (!FileSystem.writeText(PathTools.join(outDir, f"{name}.svg"), doc)) {
+			throw f"Failed to write {name}.svg";
+		}
+	}
+
+	private void writePng(string outDir, string name, double markOpacity, string badgeKind, IconColor badgeFill, int percent) {
+		int size = 36;
+		double scale = 64.0 / (double)size;
+		int sub = 4;
+		double invSamples = 1.0 / (double)(sub * sub);
+		var image = Image(size, size);
+		for (int py = 0; py < size; py++) {
+			for (int px = 0; px < size; px++) {
+				double ar = 0.0;
+				double ag = 0.0;
+				double ab = 0.0;
+				double aa = 0.0;
+				for (int sy = 0; sy < sub; sy++) {
+					double vy = ((double)py + ((double)sy + 0.5) / (double)sub) * scale;
+					for (int sx = 0; sx < sub; sx++) {
+						double vx = ((double)px + ((double)sx + 0.5) / (double)sub) * scale;
+						IconColor s = self.sample(vx, vy, markOpacity, badgeKind, badgeFill, percent);
+						if (s.a > 0.0) {
+							double w = s.a / 255.0;
+							ar += s.r * w;
+							ag += s.g * w;
+							ab += s.b * w;
+							aa += s.a;
+						}
+					}
+				}
+				aa *= invSamples;
+				if (aa > 0.5) {
+					double wsum = aa * (double)(sub * sub) / 255.0;
+					int r = Math.clamp((int)Math.roundDouble(ar / wsum), 0, 255);
+					int g = Math.clamp((int)Math.roundDouble(ag / wsum), 0, 255);
+					int b = Math.clamp((int)Math.roundDouble(ab / wsum), 0, 255);
+					int a = Math.clamp((int)Math.roundDouble(aa), 0, 255);
+					image.setRGBA(px, py, r, g, b, a);
+				}
+			}
+		}
+		Bytes png = PNG.encode(image);
+		if (!FileSystem.writeBytes(PathTools.join(outDir, f"{name}.png"), png)) {
+			throw f"Failed to write {name}.png";
+		}
+	}
+
+	public void generateAll(string markSvgPath, string outDir) {
+		FileSystem.mkdirp(outDir, 0o755);
+		string body = self.stripSvgEnvelope(FileSystem.readText(markSvgPath));
+		string fullMark = self.markSvg(body, "1.0");
+		IconColor none = IconRaster.color(0.0, 0.0, 0.0, 0.0);
+
+		self.writeSvg(outDir, "synced", fullMark);
+		self.writePng(outDir, "synced", 1.0, "", none, 0);
+
+		self.writeSvg(outDir, "syncing", fullMark + self.discSvg("#1a73e8") + self.arrowsSvg());
+		self.writePng(outDir, "syncing", 1.0, "arrows", IconRaster.hex("#1a73e8"), 0);
+
+		IconColor pieBg = IconRaster.hex("#c6dafc");
+		for (int pct = 0; pct <= 100; pct += 5) {
+			string name = f"syncing-{IconRaster.pad3(pct)}";
+			self.writeSvg(outDir, name, fullMark + self.discSvg("#c6dafc") + self.pieSvg(pct));
+			self.writePng(outDir, name, 1.0, "pie", pieBg, pct);
+		}
+
+		self.writeSvg(outDir, "paused", fullMark + self.discSvg("#5f6368") + self.barsSvg());
+		self.writePng(outDir, "paused", 1.0, "bars", IconRaster.hex("#5f6368"), 0);
+
+		self.writeSvg(outDir, "offline", self.markSvg(body, "0.35"));
+		self.writePng(outDir, "offline", 0.35, "", none, 0);
+
+		self.writeSvg(outDir, "attention", fullMark + self.discSvg("#e37400") + self.exclamationSvg());
+		self.writePng(outDir, "attention", 1.0, "exclamation", IconRaster.hex("#e37400"), 0);
+	}
+}
+
+int main(Vector<string> given) {
+	try {
+		CLIArgs args = CLIArgs.from(given);
+		string source = args.require(0, "Usage: btrdrive-icons MARK.svg OUT_DIR");
+		string outDir = args.require(1, "Usage: btrdrive-icons MARK.svg OUT_DIR");
+		DriveIconGenerator().generateAll(source, outDir);
+		return 0;
+	} catch (string error) {
+		Console.error(f"btrdrive-icons: {error}");
+		return 1;
+	}
+}

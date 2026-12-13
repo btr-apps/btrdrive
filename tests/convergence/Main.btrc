@@ -38,7 +38,7 @@ class ConvergenceScenario {
 
 		for seed in self.seeds {
 			print(f"Two clients change the same Drive at random, seed {seed}");
-			self.machine.succeed(f"python3 /etc/btrdrive-test/operations.py {seed} 120 {self.one.mount} {self.two.mount} /tmp/expected", 600);
+			self.machine.succeed(f"btrdrive-convergence-ops {seed} 120 {self.one.mount} {self.two.mount} /tmp/expected", 600);
 			self.agree();
 		}
 	}
@@ -58,12 +58,12 @@ class ConvergenceScenario {
 		Check.that(first.contains("only-a-") && first.contains("only-b-") && first.contains("shared-"), "and it is not an empty agreement");
 
 		print("The Drive holds the same tree");
-		self.machine.succeed(f"curl -sS -X POST '{self.one.fake}/__control/dump' > /tmp/dump.json && python3 /etc/btrdrive-test/tree.py < /tmp/dump.json > /tmp/remote.list");
+		self.machine.succeed(f"curl -sS -X POST '{self.one.fake}/__control/dump' > /tmp/dump.json && btrdrive-convergence-tree /tmp/dump.json > /tmp/remote.list");
 		self.machine.succeed(f"cd {self.one.mount} && find . -type f -exec sha256sum {{}} + | sed 's|  \\./| |' | LC_ALL=C sort -k2 > /tmp/local.list; LC_ALL=C sort -k2 -o /tmp/remote.list /tmp/remote.list");
 		string difference = self.machine.succeed("diff /tmp/remote.list /tmp/local.list | cut -c1-12,60-160 || true");
 		if (!difference.isEmpty()) {
 			print(difference);
-			print(self.machine.succeed("python3 -c 'import json; [print(e[\"id\"], (e.get(\"parents\") or [\"-\"])[0], e[\"trashed\"], e[\"name\"]) for e in json.load(open(\"/tmp/dump.json\"))]' | grep -v ' True ' | head -80; for s in /var/lib/btrdrive-test/store /var/lib/btrdrive-test/second/store; do cd $s/tree; find shared-* -type f | while read f; do echo \"$f $(getfattr --absolute-names -n user.drive.id --only-values \"$f\" 2>/dev/null)\"; done; done"));
+			print(self.machine.succeed("btrdrive-convergence-tree --debug /tmp/dump.json; for s in /var/lib/btrdrive-test/store /var/lib/btrdrive-test/second/store; do cd $s/tree; find shared-* -type f | while read f; do echo \"$f $(getfattr --absolute-names -n user.drive.id --only-values \"$f\" 2>/dev/null)\"; done; done"));
 		}
 		Check.equal(difference, "", "what is on the Drive is what is on both machines");
 

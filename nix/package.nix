@@ -15,8 +15,13 @@ let
     programs.btrdrive-ask = "ask/Ask.btrc";
   } // window);
   # The tray's pictures: the Drive's mark from an icon theme, and the same with how far along it is.
-  icons = pkgs.runCommand "btrdrive-tray-icons" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-    python3 ${../src/status/icons.py} ${pkgs.papirus-icon-theme}/share/icons/Papirus/64x64/apps/google-drive.svg $out
+  iconsTool = build {
+    name = "btrdrive-icons";
+    src = src "status/Icons.btrc";
+    programs.btrdrive-icons = "status/Icons.btrc";
+  };
+  icons = pkgs.runCommand "btrdrive-tray-icons" {} ''
+    ${iconsTool}/bin/btrdrive-icons ${pkgs.papirus-icon-theme}/share/icons/Papirus/64x64/apps/google-drive.svg $out
   '';
   btrdrive = build {
     name = "btrdrive";

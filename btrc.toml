@@ -27,6 +27,9 @@ entry = "src/ask/Ask.btrc"
 [bin.btrdrive-tray]
 entry = "src/status/Tray.btrc"
 
+[bin.btrdrive-icons]
+entry = "src/status/Icons.btrc"
+
 [bin.btrdrive-fake]
 entry = "src/testing/FakeDrive.btrc"
 
