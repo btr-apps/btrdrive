@@ -1,0 +1,31 @@
+manifest-version = 1
+
+[package]
+name = "btrdrive_nautilus"
+exports = ["MenuPolicy", "MenuBridge"]
+
+[workspace]
+build_dir = "build"
+
+[defaults]
+strict_imports = true
+target = "host"
+
+[lib.btrdrive-menu]
+entry = "MenuBridge.btrc"
+kind = "shared"
+
+[bin.menu-policy-test]
+entry = "PolicyTest.btrc"
+
+[[native.bindings]]
+module = "MenuBridge"
+header = "Selection.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"BtrDriveMenuSelection",
+	"btrdriveSelectionCount",
+	"btrdriveSelectionPath",
+	"btrdriveSelectionProgram"
+]

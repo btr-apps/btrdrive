@@ -67,13 +67,49 @@ let
     cmakeFlags = [ "-DBTRDRIVE_PROGRAM=${btrdrive}/bin/btrdrive" "-DKDE_INSTALL_PLUGINDIR=lib/qt-6/plugins" ];
     dontWrapQtApps = true;
   };
+  # Keep the Nautilus ABI and the btrc policy library separate. Only the
+  # module belongs in the directory Nautilus scans for extensions.
+  nautilusMenu = pkgs.stdenv.mkDerivation {
+    name = "btrdrive-nautilus-menu";
+    src = ../src/menu/nautilus;
+    nativeBuildInputs = [ inputs.btrc.packages.${pkgs.stdenv.buildPlatform.system}.btrc-build pkgs.pkg-config ];
+    buildInputs = [ pkgs.glib pkgs.nautilus ];
+    dontConfigure = true;
+    buildPhase = ''
+      runHook preBuild
+      export HOME="$TMPDIR/home" BTRC_CACHE_DIR="$TMPDIR/btrc-cache"
+      mkdir -p "$HOME"
+      btrc-build build -j 1 btrdrive-menu menu-policy-test
+      "$CC" -std=c11 -Wall -Wextra -Werror -fPIC -shared -Wl,-z,defs \
+        -DBTRDRIVE_PROGRAM='"${btrdrive}/bin/btrdrive"' MenuProvider.c \
+        -Lbuild/lib -Wl,-rpath,"$out/lib" -lbtrdrive-menu \
+        $(pkg-config --cflags --libs libnautilus-extension-4 gmodule-2.0) \
+        -o libbtrdrive-nautilus.so
+      runHook postBuild
+    '';
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      build/bin/menu-policy-test
+      for symbol in initialize list_types shutdown; do
+        nm -D --defined-only libbtrdrive-nautilus.so | grep -q " nautilus_module_$symbol$"
+      done
+      runHook postCheck
+    '';
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 build/lib/libbtrdrive-menu.so "$out/lib/libbtrdrive-menu.so"
+      install -Dm755 libbtrdrive-nautilus.so "$out/lib/nautilus/extensions-4/libbtrdrive-nautilus.so"
+      runHook postInstall
+    '';
+  };
   showStatus = pkgs.writeShellScript "btrdrive-show-status" ''
     # One window: a click while it is open does nothing. It is told where the engine is by the tray, not by the session.
     exec ${pkgs.systemd}/bin/systemd-run --user --collect --quiet --unit=btrdrive-status \
       ''${BTRDRIVE_RUNTIME:+--setenv=BTRDRIVE_RUNTIME="$BTRDRIVE_RUNTIME"} ''${BTRDRIVE_MOUNT:+--setenv=BTRDRIVE_MOUNT="$BTRDRIVE_MOUNT"} ${status}/bin/btrdrive-status
   '';
 in {
-  inherit ask btrdrive dolphinMenu icons status statusEntry;
+  inherit ask btrdrive dolphinMenu nautilusMenu icons status statusEntry;
   # The tray's program with its pictures, the window a click opens, and the commands its menu runs.
   tray = pkgs.runCommand "btrdrive-tray" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
     makeWrapper ${tray}/bin/btrdrive-tray $out/bin/btrdrive-tray \

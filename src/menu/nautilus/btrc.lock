@@ -1,0 +1,1 @@
+{"manifest-hash":"0c551c51c6597c1c5a968cdf21e75caa82e163f7569ca195a123868d4bf0bced","packages":[{"dependencies":{},"manifest-hash":"1fad53afc38ffb801db66b5d333c83c3644a006340d9b51662572c67b06e5840","name":"btrdrive_nautilus","source":{"path":"."}}],"root":"btrdrive_nautilus","schema":3}
