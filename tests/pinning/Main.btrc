@@ -46,7 +46,10 @@ class PinningScenario {
 	private void pinned() {
 		print("A pinned folder is downloaded without anyone reading it");
 		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download'");
-		for path in ["Pinned/p1.bin", "Pinned/p2.bin", "Pinned/Deep/p3.bin"] { Check.equal(self.drive.state(path), "local", f"{path} is downloaded"); }
+		for path in ["Pinned/p1.bin", "Pinned/p2.bin", "Pinned/Deep/p3.bin"] {
+			Check.equal(self.drive.state(path), "local", f"{path} is downloaded");
+			self.machine.waitUntil(f"grep -Fq '[DOWNLOADED] {path}' {self.drive.runtime}/activity.log");
+		}
 		Check.equal(self.drive.state("Loose/l1.bin"), "cloud", "and nothing outside it is");
 		Check.equal(self.blocks("Loose/l1.bin"), "0", "a file that is not downloaded takes no room");
 		self.machine.succeed(f"cmp {self.mount}/Pinned/Deep/p3.bin {self.drive.source}/p3");
@@ -123,6 +126,18 @@ class PinningScenario {
 		self.machine.succeed("sleep 7");  // past the first 5s pause: retried once, still refused, logged only once
 		Check.equal(self.machine.succeed(f"journalctl -u btrdrive-engine.service --no-pager | grep -c 'fetching {flakyId}: The fake refused this request' || true").trim(), "1", "the failure is said once in the log, not at every try");
 
+		// Rebuilding for a nested pin must not forget the parent's pending
+		// download while its state is unreadable. No transfer is running here.
+		self.drive.drive("pause");
+		string retryPath = self.drive.store + "/tree/Pinned/Retry/flaky.bin";
+		self.machine.succeed(f"setfattr -x user.drive.state {retryPath}");
+		self.drive.drive("pin Pinned/Retry");
+		Check.that(self.drive.drive("progress").contains("download 1 "), "nested pins keep the unknown file once");
+		self.drive.drive("unpin Pinned/Retry");
+		Check.that(self.drive.drive("progress").contains("download 1 "), "the parent pin still owns the retry");
+		self.machine.succeed(f"setfattr -n user.drive.state -v cloud {retryPath}");
+		self.drive.drive("unpause");
+
 		self.drive.control("refuse?count=0");
 		self.machine.waitUntil(f"test \"$(getfattr --absolute-names -n user.drive.state --only-values {self.drive.store}/tree/Pinned/Retry/flaky.bin)\" = local && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download'", 60);
 		self.machine.succeed(f"cmp {self.mount}/Pinned/Retry/flaky.bin {self.drive.source}/p1");
@@ -170,10 +185,10 @@ class PinningScenario {
 		Check.that(report.contains(f"differs from the Drive: {local}/z.bin"), "a file that differs is named");
 		self.machine.succeed(f"cmp {local}/z.bin {self.drive.source}/z-local");
 		Check.equal(self.drive.state("Adopt/z.bin"), "cloud", "and is left where it was, with the Drive's version untouched");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py new.txt | grep -q ' False$'");
+		self.machine.waitUntil(f"{self.drive.entries("new.txt")} | grep -q ' False$'");
 		Check.that(self.drive.onDrive("new.txt", self.drive.sha(f"{self.mount}/Adopt/Fresh/new.txt")), "a file the Drive did not have is uploaded in its folder");
 		self.machine.succeed(f"echo edit >> {self.mount}/Adopt/x.bin");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py x.bin | grep -q \" $(sha256sum < {self.mount}/Adopt/x.bin | cut -d' ' -f1) False\"");
+		self.machine.waitUntil(f"{self.drive.entries("x.bin")} | grep -q \" $(sha256sum < {self.mount}/Adopt/x.bin | cut -d' ' -f1) False\"");
 		Check.that(true, "an adopted file syncs like any other");
 	}
 
@@ -195,6 +210,33 @@ class PinningScenario {
 		self.machine.succeed(f"mkdir -p {local} && head -c 100000 /dev/urandom > {local}/z.bin && touch -r {self.drive.store}/tree/Adopt/z.bin {local}/z.bin");  // z.bin: right size and time, wrong contents
 		Check.that(self.drive.drive(f"adopt {local} Adopt --match-times").contains("1 adopted"), "size and time are enough for an adoption that asks for no reading");
 		Check.that(self.machine.fail(f"btrdrive verify Adopt --mount {self.mount} --runtime {self.drive.runtime} 2>&1").contains("differs from the Drive: " + self.mount + "/Adopt/z.bin"), "and the check by contents names the file whose contents are not the Drive's");
+	}
+
+	private void pausedReads() {
+		self.drive.drive("pause");
+		string folder = self.drive.folder(self.drive.id("Pinned"), "Paused");
+		Vector<string> names = ["p1", "p2"];
+		int total = 0;
+		for name in names {
+			self.drive.put(folder, name, name);
+			total += self.machine.succeed(f"stat -c %s {self.drive.source}/{name}").trim().toInt();
+			self.machine.waitUntil(f"test -e {self.mount}/Pinned/Paused/{name}");
+		}
+		self.drive.drive("pin Pinned/Paused");
+		string progress = self.drive.drive("progress");
+		Check.that(progress.contains(f"download {names.length} 0 {total}\n"), f"overlapping pins count each file once: {progress}");
+		int arrived = 0;
+		int pending = names.length;
+		for name in names {
+			self.machine.succeed(f"cmp {self.mount}/Pinned/Paused/{name} {self.drive.source}/{name}");
+			arrived += self.machine.succeed(f"stat -c %s {self.drive.source}/{name}").trim().toInt();
+			pending--;
+			string expected = pending == 0 ? "download 0 0 0" : f"download {pending} {arrived} {total}";
+			progress = self.drive.drive("progress");
+			Check.that(progress.contains(expected + "\n"), f"reads satisfy a paused pin: {progress}");
+		}
+		self.drive.drive("unpin Pinned/Paused");
+		self.drive.drive("unpause");
 	}
 
 	// Downloads (a pinned piece, a small-file batch, and a read's range) run beside the engine,
@@ -234,7 +276,16 @@ class PinningScenario {
 		Check.that(statusBatch.startsWith("online") && !statusBatch.contains("busy with one transfer"), f"btrdrive status answers while a small-file batch is on its way: {statusBatch.trim()}");
 		self.machine.succeed(f"timeout 2 cmp {self.mount}/Loose/quick-during-batch.bin {self.drive.source}/l2");
 		Check.equal(self.drive.state("Pinned/batch-slow-a.bin"), "cloud", "a read finished while a small-file pinned batch was still on its way");
+		// Truncate through the door while the first response is in flight.
+		// Only the other member of this batch is a completed download.
+		self.machine.succeed(f"printf local-edit > {self.mount}/Pinned/batch-slow-a.bin");
 		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download'", 30);
+		string activity = self.drive.runtime + "/activity.log";
+		self.machine.waitUntil(f"grep -Fq '[DOWNLOADED] Pinned/batch-slow-b.bin' {activity}");
+		self.machine.succeed(f"printf local-edit | cmp - {self.mount}/Pinned/batch-slow-a.bin && cmp {self.mount}/Pinned/batch-slow-b.bin {self.drive.source}/p3");
+		Check.equal(self.machine.succeed(f"grep -Fc '[SKIPPED] Pinned/batch-slow-a.bin' {activity}").trim(), "1", "a late reply reports the local edit exactly once");
+		Check.equal(self.machine.succeed(f"grep -Fc '[DOWNLOADED] Pinned/batch-slow-b.bin' {activity}").trim(), "1", "a successful pin reports one download");
+		self.machine.succeed(f"! grep -Fq '[DOWNLOADED] Pinned/batch-slow-a.bin' {activity} && ! grep -Fq '[SKIPPED] Pinned/batch-slow-b.bin' {activity}");
 
 		// One program's read range stalled in flight does not block btrdrive status or another program's read.
 		self.drive.put(loose, "slow-read.bin", "l3");
@@ -304,6 +355,7 @@ class PinningScenario {
 		self.givenBack();
 		self.adopted();
 		self.verified();
+		self.pausedReads();
 		self.whileDownloading();
 		self.whileListing();
 		self.startsWithoutLookingAtEachFile();

@@ -51,7 +51,7 @@ class ModuleScenario {
 		Check.that(self.asUser("btrdrive pins").contains("Pinned"), "the command line reaches the engine without options");
 		self.asUser(f"echo mine > {self.mount}/Docs/note.txt");
 		Check.equal(self.machine.succeed(f"stat -c %U {self.store}/tree/Docs/note.txt").trim(), "fixture", "what the user makes is the user's");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py note.txt | grep -q ' False$'");
+		self.machine.waitUntil(f"{self.drive.entries("note.txt")} | grep -q ' False$'");
 		Check.that(self.machine.fail(f"ls {self.mount} 2>&1").contains("denied"), "the mount is the user's alone: even root is refused");
 		Check.equal(self.machine.succeed(f"stat -c %a {self.store}").trim(), "700", "the store is closed to everyone else");
 

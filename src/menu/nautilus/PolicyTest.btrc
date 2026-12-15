@@ -1,0 +1,49 @@
+import Library.System.FileSystem;
+import Library.Testing;
+
+import ./MenuPolicy.btrc;
+
+void menuScope() {
+	var policy = DriveMenuPolicy("/home/sam/Drive/", "");
+	Expect.isTrue(policy.accepts("/home/sam/Drive/Music"));
+	Expect.isTrue(policy.accepts("/home/sam/Drive/One/Two"));
+	Expect.isTrue(DriveMenuPolicy("", "/home/sam").accepts("/home/sam/Drive/Photos"));
+	Expect.isFalse(DriveMenuPolicy("", "").accepts("/Drive/Photos"));
+	Expect.isFalse(DriveMenuPolicy("/", "/home/sam").accepts("/Photos"));
+	for path in ["", "relative", "/home/sam/Drive", "/home/sam/Drive/", "/home/sam/Drive-copy/Photos", "/home/sam/Other", "sftp://remote/Drive/Photos"] {
+		Expect.isFalse(policy.accepts(path), f"outside the mount: {path}");
+	}
+}
+
+void menuActivation() {
+	var temp = TestDir("btrdrive-menu-");
+	string root = temp.path;
+	var policy = DriveMenuPolicy(root, "");
+	string folder = temp.mkdir("album", 0o700);
+	Expect.isTrue(policy.attached(folder));
+	Expect.isFalse(policy.attached(root + "/missing"));
+	Expect.intEq(FileSystem.symlink(folder, root + "/alias"), 0);
+	Expect.isFalse(policy.attached(root + "/alias"));
+	Expect.isFalse(policy.attached(temp.writeFile("audio", "not a folder")));
+}
+
+void menuArguments() {
+	var policy = DriveMenuPolicy("/Drive", "");
+	for path in ["/Drive/../outside", "/Drive/./One", "/Drive//Two", "/Drive/d/..", "/Drive/dir\\file", "/Drive/C:/Documents", "/Drive/line\nbreak", "/Drive/command\tpath"] {
+		Expect.intEq(policy.arguments(path, true).length, 0, "invalid path");
+	}
+	string folder = "/Drive/--offline 'Mix' $(echo hi) & café";
+	var args = policy.arguments(folder, true);
+	Expect.intEq(args.length, 4);
+	Expect.strEq(args.get(0), "pin");
+	Expect.strEq(args.get(1), folder);
+	Expect.strEq(args.get(2), "--mount");
+	Expect.strEq(args.get(3), "/Drive");
+	Expect.strEq(policy.arguments(folder, false).get(0), "unpin");
+}
+
+int main() {
+	var suite = TestSuite("Nautilus folder actions");
+	suite.add("folder scope", menuScope).add("activation", menuActivation).add("literal command arguments", menuArguments);
+	return suite.run();
+}

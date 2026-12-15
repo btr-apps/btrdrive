@@ -332,12 +332,13 @@ class StatusCommandBridge implements IDriveCommandTarget, IDriveSandboxHost {
 		self._host.worker().submitWork(DriveStatusWork.forTogglePause(self._host.runtimeDir()));
 	}
 
+	public void restoreBandwidth(int mbps) {
+		if (!self._sandbox.active && mbps >= 0) { self._bandwidthLimitMb = mbps; }
+	}
+
 	public bool cmdSetBandwidthLimit(int mbps) {
-		if (mbps < 0) { return false; }
+		if (mbps < 0 || (!self._sandbox.active && !self._host.worker().setBandwidth(mbps))) { return false; }
 		self._bandwidthLimitMb = mbps;
-		if (!self._sandbox.active) {
-			self._host.worker().submitWork(DriveStatusWork.forWriteText(PathTools.join(self._host.runtimeDir(), "bandwidth-limit"), f"{mbps}\n"));
-		}
 		self._host.activityLog().appendEvent("LIMIT", f"Transfer bandwidth limit set to {(mbps > 0 ? f"{mbps} MB/s" : "Unlimited")}");
 		self._host.refreshSettingsContent();
 		return true;
@@ -493,7 +494,10 @@ class StatusCommandBridge implements IDriveCommandTarget, IDriveSandboxHost {
 
 	public void cmdCloseActivityLog() { self._host.activityLog().closeWindow(); self._host.syncMenuBar(); }
 
-	public void cmdClearActivityLog() { self._host.activityLog().clear(); }
+	public void cmdClearActivityLog() {
+		self._host.activityLog().clear();
+		if (!self._sandbox.active && !self._host.worker().clearHistory()) { self._host.activityLog().appendEvent("ERROR", "Could not clear transfer history."); }
+	}
 
 	public int cmdSearchActivityLog(string query) { return self._host.activityLog().search(query); }
 

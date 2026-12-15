@@ -1,0 +1,51 @@
+import Library.System.FileSystem;
+
+// Selection is evaluated from the file manager's cached local folder paths.
+// Never open, resolve or enumerate a cloud folder just to display its menu.
+class DriveMenuPolicy {
+	private string root;
+	private string prefix;
+
+	public DriveMenuPolicy(string mount, string home) {
+		string path = mount.isEmpty() && !home.isEmpty() ? home + "/Drive" : mount;
+		while (path.length > 1 && path.endsWith("/")) { path = path.substring(0, path.length - 1); }
+		self.root = DriveMenuPolicy.valid(path) ? path : "";
+		self.prefix = self.root + "/";
+	}
+
+	private class bool valid(string path) {
+		if (!path.startsWith("/") || path.length <= 1 || path.endsWith("/")) { return false; }
+		if (path.contains("//") || path.contains("/../") || path.contains("/./") || path.endsWith("/..") || path.endsWith("/.")) { return false; }
+		Bytes bytes = Bytes.fromString(path);
+		if (!bytes.isNulFreeUtf8()) { return false; }
+		for (int i = 0; i < bytes.length; i++) {
+			int b = bytes.get(i);
+			if (b < 32 || b == 127 || b == '\\') { return false; }
+		}
+		return true;
+	}
+
+	public bool accepts(string path) {
+		if (self.root.isEmpty() || !path.startsWith(self.prefix) || !DriveMenuPolicy.valid(path)) { return false; }
+		// The engine rejects a drive-letter prefix on a relative path.
+		int start = self.prefix.length;
+		if (path.length > start + 1 && path.charAt(start + 1) == ':') {
+			char first = path.charAt(start);
+			if ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) { return false; }
+		}
+		return true;
+	}
+
+	// Recheck every component on activation, off the GTK thread. A symlink
+	// or a folder replaced after menu creation must not redirect the action.
+	public bool attached(string path) {
+		if (!self.accepts(path) || !FileSystem.isDir(path)) { return false; }
+		string mount = FileSystem.realPath(self.root);
+		return !mount.isEmpty() && FileSystem.realPath(path) == mount + path.substring(self.root.length, path.length - self.root.length);
+	}
+
+	public Vector<string> arguments(string path, bool pin) {
+		if (!self.accepts(path)) { return []; }
+		return [pin ? "pin" : "unpin", path, "--mount", self.root];
+	}
+}

@@ -1,3 +1,4 @@
+import Library.Core.Text.Strings;
 import Library.Crypto.Hash;
 import Library.System.Terminal.Console;
 import Library.System.FileSystem;
@@ -5,10 +6,12 @@ import Library.System.FileSystem.IO;
 
 import ../remote/DriveApi.btrc;
 import ../remote/DriveFile.btrc;
+import ../remote/TransferLimit.btrc;
 import ../store/Store.btrc;
 import ../store/StoreFile.btrc;
 import ../store/Volumes.btrc;
 import ../status/Held.btrc;
+import ../status/TransferHistory.btrc;
 import ./Planner.btrc;
 
 class UploadRefusal {  // a path the Drive refused outright: waits out a growing pause, or tries again if it changes here
@@ -59,6 +62,7 @@ class UploadFlight {  // one file currently on its way up via a background curl
 class Uploader {
 	private DriveApi api;
 	private Store store;
+	public TransferHistory history = TransferHistory();
 	private Vector<string> paths = [];  // tree-relative, still to look at
 	private Map<string, bool> listed = {};  // the same paths, to find one quickly
 	private bool unsorted = false;
@@ -96,7 +100,7 @@ class Uploader {
 		string path = self.store.journal("deleted");
 		if (!FileSystem.exists(path)) { return; }
 		for line in Strings.split(FileSystem.readText(path), "\n") {
-			long long when = line.trim().toLong();
+			long long when = Strings.parseInt64(line.trim()).value;
 			if (when > 0LL) { self.recentDeletions.push(when); }
 		}
 	}
@@ -498,6 +502,7 @@ class Uploader {
 		self.store.add(remote);
 		self.add(kept);
 		self.conflicts++;
+		self.history.record("CONFLICT", f"{path} (local copy saved as {kept})");
 	}
 
 	// The same for a change that arrives from the Drive while the file here has changes waiting.
@@ -615,6 +620,11 @@ class Uploader {
 		return false;
 	}
 
+	private void uploadedFile(string path) {
+		self.uploaded++;
+		self.history.record("UPLOADED", path);
+	}
+
 	private void landOne(UploadFlight flight) {
 		string path = flight.path;
 		DriveFile? sent = self.api.sent(flight.sending);
@@ -628,36 +638,38 @@ class Uploader {
 		StoreFile? opened = FileSystem.isSymlink(full) || !FileSystem.exists(full) ? null : StoreFile.open(full);
 		if (!flight.isNew) {
 			if (flight.adopted) {
-				self.uploaded++;
+				self.uploadedFile(path);
 				return;
 			}
 			StoreFile? known = self.store.file(sent.id);
-			if (known == null) { return; }
+			if (known == null) { self.history.record("SKIPPED", f"{path} (no longer in the store)"); return; }
 			StoreFile held = known;
 			if (held.attribute("state") != "local" || held.attribute("revision") != flight.baseRevision) {
-				self.uploaded++;
+				self.uploadedFile(path);
 				return;
 			}
 			held.setAttribute("revision", sent.revision);
 			held.setAttribute("version", f"{sent.version}");
 			held.setAttribute("sha256", sent.sha256);
 			held.setAttribute("synced", flight.before);
-			self.uploaded++;
+			self.uploadedFile(path);
 			return;
 		}
 		self.doubted.remove(path);
-		if (opened != null && opened.attribute("id") == sent.id) { return; }
+		if (opened != null && opened.attribute("id") == sent.id) { self.history.record("UPLOADED", path); return; }
 		if (opened == null || !opened.attribute("id").isEmpty()) {
+			self.history.record("SKIPPED", f"{path} (changed during upload)");
 			if (self.api.trash(sent.id) == null) { Console.error(f"btrdrive: {path} changed here while it was being sent, and the copy that arrived on the Drive could not be trashed"); }
 			return;
 		}
 		StoreFile held = opened;
 		if (self.feedTrashed.has(sent.id)) {
 			if (held.shape() == flight.before) {
-				self.store.adopt(full, sent, StorePaths.normalizeNfc(PathTools.basename(path)));
+				self.store.adopt(full, sent);
 				self.store.discard(sent.id);
 				self.uploaded++;
 			}
+			self.history.record("SKIPPED", f"{path} (deleted on Drive during upload)");
 			return;
 		}
 		if (self.store.knows(sent.id)) {
@@ -670,14 +682,14 @@ class Uploader {
 					held.close();
 					StorePaths.remove(full);
 					self.store.settle(PathTools.dirname(full));
-					self.uploaded++;
+					self.uploadedFile(path);
 				}
 				return;
 			}
 		}
-		self.store.adopt(full, sent, StorePaths.normalizeNfc(PathTools.basename(path)));
+		self.store.adopt(full, sent);
 		held.setAttribute("synced", flight.before);
-		self.uploaded++;
+		self.uploadedFile(path);
 	}
 
 	private void land() {
@@ -693,9 +705,26 @@ class Uploader {
 		if (self.flights.length == 0) { self.feedTrashed.clear(); }
 	}
 
+	// A rate change resumes in the same server session. Never interrupt a
+	// send if its session could not be saved, or if the response has arrived.
+	public void refreshBandwidth() {
+		self.land();
+		Vector<UploadFlight> retained = [];
+		for flight in self.flights {
+			if (flight.sending.kept.isEmpty() || !FileSystem.isFile(flight.sending.kept)) {
+				retained.push(flight);
+				continue;
+			}
+			self.api.abandon(flight.sending);
+			if (flight.isNew) { self.doubted.put(flight.path, true); }
+			if (!self.later.contains(flight.path)) { self.add(flight.path); }
+		}
+		self.flights = retained;
+	}
+
 	// Begins sending a file, up to `maxUploads` at once. False either way: the entry is looked at again.
 	private bool begin(string path, string id, string parent, string name, string content, StoreFile held) {
-		int limit = self.maxUploads > 0 ? self.maxUploads : 1;
+		int limit = self.api.bandwidth().limited() || self.maxUploads < 1 ? 1 : self.maxUploads;
 		if (self.flights.length >= limit) { return false; }
 		string before = held.shape();
 		long long size = held.size();
@@ -715,17 +744,20 @@ class Uploader {
 	private bool sync(string path) {
 		if (self.sendingPath(path)) { return false; }  // on its way
 		if (self.local(path)) {
+			self.history.record("SKIPPED", f"{path} (kept on this device)");
 			self.refused.remove(path);
 			return true;
 		}
 		if (self.store.unavailable(path)) { return false; }  // on a volume that is not here: it waits
 		string full = self.store.real(path);
 		if (FileSystem.isSymlink(full) || !FileSystem.exists(full)) {
+			self.history.record("SKIPPED", f"{path} (missing or a symbolic link)");
 			self.refused.remove(path);
 			return true;
 		}
 		StoreFile? opened = StoreFile.open(full);
 		if (opened == null) {
+			self.history.record("SKIPPED", f"{path} (could not open)");
 			self.refused.remove(path);
 			return true;
 		}
@@ -746,8 +778,9 @@ class Uploader {
 			parent = self.folderId(parentFull);
 			if (parent.isEmpty()) { return false; }
 		}
-		string local = StorePaths.normalizeNfc(PathTools.basename(path));
-		string name = local.replace("∕", "/");
+		string local = PathTools.basename(path);
+		string localNfc = StorePaths.normalizeNfc(local);
+		string name = localNfc.replace("∕", "/");
 		string id = held.attribute("id");
 		if (self.sendingId(id)) { return false; }  // renamed while its content is on its way
 		if (id.isEmpty() && folder) {
@@ -759,7 +792,7 @@ class Uploader {
 			}
 			self.doubted.remove(path);
 			self.refused.remove(path);
-			self.store.adopt(full, made, local);
+			self.store.adopt(full, made);
 			return true;
 		}
 		if (!folder && StorePaths.nowSeconds() * 1000LL - held.modified() < (long long)self.quietSeconds * 1000LL) { return false; }  // still being written
@@ -770,12 +803,13 @@ class Uploader {
 			if (sent == null) { return self.begin(path, "", parent, name, full, held); }
 			self.doubted.remove(path);
 			self.refused.remove(path);
-			self.store.adopt(full, sent, local);
+			self.store.adopt(full, sent);
 			held.setAttribute("synced", before);
-			self.uploaded++;
+			self.uploadedFile(path);
 			return before == held.shape();
 		}
-		if (held.attribute("parent") != parent || StorePaths.normalizeNfc(held.attribute("local")) != local) {
+		string previous = held.attribute("local");
+		if (held.attribute("parent") != parent || StorePaths.normalizeNfc(previous) != localNfc) {
 			DrivePatch patch = DrivePatch();
 			patch.name = name;
 			if (!folder) { patch.modified = held.modified(); }
@@ -800,6 +834,10 @@ class Uploader {
 				self.store.update(moved);
 				return true;
 			}
+		} else if (previous != local) {
+			// A normalization-only rename changes the local path without moving the Drive entry.
+			held.setAttribute("local", local);
+			if (folder) { self.store.relocated(id, self.store.folderPath(id), full); }
 		}
 		if (folder || held.attribute("state") != "local" || held.attribute("synced") == held.shape()) {
 			self.refused.remove(path);

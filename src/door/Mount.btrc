@@ -1,0 +1,5 @@
+import Library.System.CLI;
+
+class DriveMount {
+	class void serve(CLICommandLine options, string store, string directory, string runtimeDir) { MountHost.serve(options, store, directory, runtimeDir); }
+}

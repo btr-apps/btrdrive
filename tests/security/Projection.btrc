@@ -1,0 +1,107 @@
+import Library.Core.Bytes;
+import Library.System.CloudFiles.CloudFileEvent;
+import Library.System.FileSystem;
+
+import testkit.Check;
+import ../../src/door/CloudProjection.btrc;
+import ../../src/remote/DriveFile.btrc;
+import ../../src/status/Held.btrc;
+import ../../src/status/Progress.btrc;
+import ../../src/store/DownloadedRanges.btrc;
+import ../../src/store/Store.btrc;
+import ../../src/store/StoreFile.btrc;
+import ../../src/store/Volumes.btrc;
+
+class ProjectionContract {
+	// Exercise the Windows callback policy against real held files. This
+	// test never registers a sync root or touches a user's mounted tree.
+	class void run(string scratch) {
+		Check.that(DriveFile.byteCount("4294967296") == 4294967296LL, "an offset above the 32-bit limit remains exact");
+		Check.that(DriveFile.byteCount("9007199254740993") == 9007199254740993LL, "a size keeps all digits above the double precision limit");
+		for bad in ["", "1x", "+1", "-1", " 12", "9223372036854775808"] {
+			Check.that(DriveFile.byteCount(bad) < 0LL, "reject an invalid byte count");
+		}
+		var progress = DriveProgress.parse("download 1 4294967296 8589934592\nlimits 8589934592 0");
+		Check.that(progress.cacheLimit == 8589934592LL && progress.downloadPercent() == 50, "progress and cache sizes preserve whole files above 4 GiB");
+		var held = HeldEntry.parse("here\t1700000000000\t9007199254740993\t-1\t-1\t0\tproject.wav");
+		Check.that(held != null && held.wasModified == 1700000000000LL && held.wasSize == 9007199254740993LL, "deletion review keeps exact bytes and timestamps");
+		Check.that(CloudProjection.valid("Drafts/April mix.wav") && CloudProjection.separate("C:/files", "C:/files-private"), "ordinary Windows paths stay valid");
+		for path in ["../secret", "broken//path", "file:stream", "NUL.txt", "CON", "aux ", "C:/x", "draft."] {
+			Check.that(!CloudProjection.valid(path), "reject a device, stream or unrepresentable file name");
+		}
+		Check.that(!CloudProjection.separate("C:/Drive", "c:\\drive\\private"), "do not place the private store below the visible tree");
+		var ranges = DownloadedRanges(Bytes(), 4294975488LL);
+		var firstRange = ranges.adding(4294967296LL, 4294971392LL);
+		var covered = DownloadedRanges(firstRange, 4294975488LL);
+		Check.that(covered.firstMissing(0LL) == 0LL && covered.firstPresent(0LL) == 4294967296LL, "unwritten allocation units never authorize a read");
+		var tail = covered.adding(4294971392LL, 4294975488LL);
+		Check.that(DownloadedRanges(tail, 4294975488LL).firstMissing(4294967296LL) == 4294975488LL, "adjacent ranges coalesce above 4 GiB");
+		Check.that(DownloadedRanges(tail, 900LL).firstMissing(0LL) == 0LL, "an out-of-bounds marker cannot authorize a read");
+		Check.that(DownloadedRanges(Bytes.fromString("invalid"), 42LL).firstPresent(0LL) == 42LL, "a malformed marker starts empty");
+		var event = CloudFileEvent();
+		event.kind = CLOUD_FETCH;
+		event.offset = 4294967296LL;
+		event.length = 4096LL;
+		event.size = event.offset + 4112LL;
+		Check.that(CloudProjection.validRange(event), "large aligned read stays exact");
+		event.token = 37LL;
+		event.transferKey = 7LL;
+		event.requestKey = 3LL;
+		var cancel = CloudFileEvent();
+		cancel.kind = CLOUD_CANCEL;
+		cancel.transferKey = event.transferKey;
+		cancel.requestKey = event.requestKey;
+		cancel.offset = event.offset + 4095LL;
+		cancel.length = 2LL;
+		Check.that(CloudProjection.cancelled(event, event.offset, cancel), "a cancellation with no token retires an overlapping fetch");
+		Check.that(!CloudProjection.cancelled(event, event.offset + 4096LL, cancel), "never cancel a completed fetch");
+		cancel.requestKey++;
+		Check.that(!CloudProjection.cancelled(event, event.offset, cancel), "another request on the same transfer stays active");
+		cancel.requestKey = event.requestKey;
+		cancel.transferKey++;
+		Check.that(!CloudProjection.cancelled(event, event.offset, cancel), "another transfer stays active");
+		cancel.transferKey = event.transferKey;
+		event.offset += 4096LL;
+		event.token++;
+		event.length = 16LL;
+		Check.that(CloudProjection.validRange(event), "permit unaligned tail at EOF");
+		Check.that(CloudProjection.cancelled(event, event.offset, cancel), "one cancellation can span two fetch tokens");
+		cancel.length = 1LL;
+		Check.that(!CloudProjection.cancelled(event, event.offset, cancel), "adjacent ranges do not overlap");
+		event.length = 9223372036854775807LL;
+		Check.that(!CloudProjection.validRange(event), "reject range overflow");
+		event.length = 8LL;
+		Check.that(!CloudProjection.validRange(event), "reject unaligned data before EOF");
+		var store = Store(scratch + "/projection");
+		event.kind = CLOUD_CLOSE;
+		event.fileId = 31LL;
+		event.path = "mix.wav";
+		event.size = 6LL;
+		var first = CloudLocalEdit(store, event, null);
+		Check.that(first.append(Bytes.fromString("one")) && !FileSystem.exists(store.real(event.path)), "never publish a partial write");
+		Check.that(first.append(Bytes.fromString("two")) && !first.append(Bytes()), "publish once the complete dirty close is staged");
+		Check.equal(FileSystem.readText(store.real(event.path)), "onetwo", "a new file has the exact bytes from the closed snapshot");
+		var original = StoreFile.open(store.real(event.path), true);
+		if (original == null) { throw "cannot open projected edit"; }
+		Check.that(original.setAttribute("id", "song") && original.setAttribute("revision", "1"), "attach remote identity");
+		string index = Volumes.idLink(store.volumes.root, "song");
+		FileSystem.mkdirp(PathTools.dirname(index));
+		Check.that(StorePaths.link(store.real(event.path), index), "index the original version");
+		event.identity = Bytes.fromString("song\t2");
+		Check.that(!CloudProjection.matches(event, original), "reject a stale placeholder even when its size matches");
+		event.identity = Bytes.fromString("song\t1");
+		Check.that(CloudProjection.matches(event, original), "match by both Drive id and revision");
+		var update = CloudLocalEdit(store, event, original);
+		Check.that(update.append(Bytes.fromString("edited")) && !update.append(Bytes()), "publish a dirty update");
+		Check.equal(FileSystem.readText(index), "edited", "id index follows the complete replacement");
+		Check.equal(FileSystem.readText(store.journal("journal")), "changed mix.wav\nchanged mix.wav\n", "journal both writes before publication");
+		Check.equal(original.read(0LL, 6).toString(), "onetwo", "a prior held read remains tied to the old version");
+		bool blocked = false;
+		try {
+			var stale = CloudLocalEdit(store, event, original);
+			stale.append(Bytes.fromString("stale!"));
+			stale.append(Bytes());
+		} catch (string error) { blocked = true; }
+		Check.that(blocked && FileSystem.readText(index) == "edited", "an obsolete staged write cannot overwrite a new version");
+	}
+}

@@ -1,7 +1,10 @@
 import Library.Core.Text.Strings;
+import Library.Core.Text.Unicode;
 import Library.Core.Time.DateTime;
+import Library.Core.Time.Timer;
 import Library.Net.HTTP;
 import Library.Net.Sockets;
+import Library.Net.IPC.LocalRecordChannel;
 import Library.System.CLI;
 import Library.System.FileSystem;
 import Library.System.FileSystem.IO;
@@ -9,8 +12,11 @@ import Library.System.Platform;
 import Library.UI.Native.Tray.TrayModel;
 
 import testkit.Check;
+import ./DoorBackpressure.btrc;
+import ./Mount.btrc;
+import ./Projection.btrc;
 import ../../src/auth/Login.btrc;
-import ../../src/door/Channel.btrc;
+import ../../src/door/DoorProtocol.btrc;
 import ../../src/engine/Engine.btrc;
 import ../../src/engine/Mirror.btrc;
 import ../../src/engine/Readers.btrc;
@@ -20,6 +26,7 @@ import ../../src/remote/DriveFile.btrc;
 import ../../src/remote/Transport.btrc;
 import ../../src/status/Held.btrc;
 import ../../src/status/Progress.btrc;
+import ../../src/status/TransferHistory.btrc;
 import ../../src/store/Store.btrc;
 import ../../src/store/StoreFile.btrc;
 import ../../src/store/Volumes.btrc;
@@ -90,62 +97,73 @@ class SecurityAndDurabilityContract {
 		string runDir = self.scratch + "/sock-run";
 		FileSystem.mkdirp(runDir, 0o755);
 		FileSystem.chmod(runDir, 0o755);
-		string sockPath = runDir + "/engine.sock";
+		Check.equal(DrivePlatform.runtimePath("./sock-run/"), PathTools.join(Platform.currentDirectory(), "sock-run"), "relative runtime directories resolve from the working directory");
+		string sockPath = DrivePlatform.runtimePath(runDir + "/") + "/engine.sock";
 
-		Channel? listenerOpt = Channel.listen(sockPath);
-		Check.that(listenerOpt != null, "Channel.listen succeeds on user runtime dir");
+		LocalRecordChannel? listenerOpt = LocalRecordChannel.listen(sockPath);
+		Check.that(listenerOpt != null, "LocalRecordChannel.listen succeeds on user runtime dir");
 		if (listenerOpt == null) { return; }
-		Channel listener = listenerOpt;
+		LocalRecordChannel listener = listenerOpt;
 
-		Check.that(FileSystem.stat(runDir).permissions() == 0o700, "Channel.listen tightens parent runtime directory to 0700");
-		Check.that(FileSystem.stat(sockPath).permissions() == 0o600, "Channel.listen locks Unix socket permissions to 0600");
+		Check.that(FileSystem.stat(runDir).permissions() == 0o700, "LocalRecordChannel.listen tightens parent runtime directory to 0700");
+		Check.that(FileSystem.stat(sockPath).permissions() == 0o600, "LocalRecordChannel.listen locks Unix socket permissions to 0600");
 
-		Channel? clientOpt = Channel.connect(sockPath);
-		Check.that(clientOpt != null, "Channel.connect connects to 0600 socket as same UID");
+		LocalRecordChannel? clientOpt = LocalRecordChannel.connect(sockPath);
+		Check.that(clientOpt != null, "LocalRecordChannel.connect connects to 0600 socket as same UID");
 		if (clientOpt == null) {
 			listener.close();
 			return;
 		}
-		Channel client = clientOpt;
+		LocalRecordChannel client = clientOpt;
 
-		Channel? serverOpt = listener.accept();
-		Check.that(serverOpt != null, "Channel.accept verifies same-UID peer and accepts connection");
+		Check.that(LocalRecordChannel.wait(null, listener, -1, 1000) == 2, "listener wakes the engine when a command arrives");
+		LocalRecordChannel? serverOpt = listener.accept();
+		Check.that(serverOpt != null, "LocalRecordChannel.accept verifies same-UID peer and accepts connection");
 		if (serverOpt == null) {
 			client.close();
 			listener.close();
 			return;
 		}
-		Channel server = serverOpt;
+		LocalRecordChannel server = serverOpt;
 
 		long myUid = (long)Platform.euid();
 		Check.that(server.peerUid() == myUid, f"accepted socket peerUid ({server.peerUid()}) matches geteuid() ({myUid})");
 		Check.that(client.peerUid() == myUid, f"connected socket peerUid ({client.peerUid()}) matches geteuid() ({myUid})");
 
-		// Poll repeatedly on an idle nonblocking socket (exercises zero-alloc EAGAIN sentinel path).
+		// Poll repeatedly on an idle nonblocking socket.
 		for (int i = 0; i < 500; i++) {
-			Check.equal(server.receive(), "", "idle Channel.receive returns empty string without closing");
+			Check.equal(server.receive(), "", "idle LocalRecordChannel.receive returns empty string without closing");
 			Check.that(server.isOpen(), "socket remains open across EAGAIN polls");
 		}
 
-		// Round-trip small and larger framed payloads.
+		// The greeting must arrive as a separate record even when a command follows immediately.
+		Check.equal(DoorProtocol.greeting(DoorProtocol.version()), "hello 1", "the engine can reconnect to a version 1 mount");
+		Check.that(client.send(DoorProtocol.greeting(DoorProtocol.version())), "engine sends its protocol version");
 		Check.that(client.send("keep-item\tDocuments/report.pdf"), "client sends framed IPC message");
-		Check.that(Channel.wait(server.handle(), -1, -1, 1000) == 1, "Channel.wait wakes on readable socket");
-		Check.equal(server.receive(), "keep-item\tDocuments/report.pdf", "server receives exact IPC message");
+		Check.that(LocalRecordChannel.wait(server, listener, -1, 1000) == 1, "LocalRecordChannel.wait wakes on readable socket");
+		Check.that(DoorProtocol.greeted(server.receiveWithin(1000)) == DoorProtocol.version(), "mount reads the engine greeting first");
+		Check.equal(server.receiveWithin(1000), "keep-item\tDocuments/report.pdf", "server receives exact IPC message");
 
 		string big = "";
 		for (int i = 0; i < 150; i++) { big = big + "0123456789abcdef"; }
-		Check.that(server.send(big), "server sends 2400-byte framed reply");
-		Check.that(Channel.wait(client.handle(), -1, -1, 1000) == 1, "Channel.wait wakes on large reply");
-		Check.equal(client.receive(), big, "client receives full 2400-byte framed reply intact");
+		Check.that(server.send(big) && server.flushWithin(200), "server flushes its framed reply before close");
+		Check.that(LocalRecordChannel.wait(client, null, -1, 1000) == 1, "LocalRecordChannel.wait wakes on large reply");
+		Check.equal(client.receiveWithin(1000), big, "client receives full 2400-byte framed reply intact");
+		DoorBackpressure.run(server, client);
 
 		client.close();
-		Check.that(Channel.wait(server.handle(), -1, -1, 1000) == 1, "Channel.wait wakes on peer EOF");
+		Check.that(LocalRecordChannel.wait(server, listener, -1, 1000) == 1, "LocalRecordChannel.wait wakes on peer EOF");
 		Check.equal(server.receive(), "", "peer EOF returns empty string");
 		Check.that(!server.isOpen(), "peer EOF closes server channel cleanly");
 		listener.close();
+		Check.that(!FileSystem.exists(sockPath), "closing the listener removes the socket it created");
+		Check.that(LocalRecordChannel.prepareDirectory(runDir), "the engine can prepare its progress directory before listening");
+		string alias = self.scratch + "/runtime-link";
+		Check.that(FileSystem.symlink(runDir, alias) == 0, "created a symlink to a runtime directory");
+		Check.that(!LocalRecordChannel.prepareDirectory(alias), "a symlink cannot stand in for the private runtime directory");
 	}
 
-	// 2. Native.h > 8192-byte btrdriveReadAllBytes (no truncation), pread error handling (no silent EOF),
+	// 2. Whole-file reads above 8192 bytes, pread error handling (no silent EOF),
 	//    and durable atomic writes.
 	private void nativeFileIOAndDurability() {
 		string bigPath = self.scratch + "/over-8k.bin";
@@ -156,7 +174,7 @@ class SecurityAndDurabilityContract {
 		Bytes? readBack = StorePaths.tryContents(bigPath);
 		Check.that(readBack != null, "StorePaths.tryContents succeeds on 32 KiB file");
 		if (readBack != null) {
-			Check.that(readBack.length == 32768, f"btrdriveReadAllBytes reads full 32768 bytes without 8192 truncation (got {readBack.length})");
+			Check.that(readBack.length == 32768, f"StorePaths.tryContents reads all 32768 bytes (got {readBack.length})");
 			Check.that(readBack == payload, "32 KiB content matches byte for byte");
 		}
 
@@ -185,9 +203,112 @@ class SecurityAndDurabilityContract {
 		Check.that(StorePaths.writeAtomic(atomicPath, "v2-updated\n", 0o600), "StorePaths.writeAtomic replaces file");
 		Check.equal(FileSystem.readText(atomicPath), "v2-updated\n", "atomic v2 content matches");
 		Check.that(StorePaths.removeDurable(atomicPath) && !FileSystem.exists(atomicPath), "StorePaths.removeDurable removes file cleanly");
+		Check.that(StorePaths.removeDurable(atomicPath), "removing the same journal twice succeeds");
+		Check.that(!StorePaths.writeAtomic(self.scratch + "/missing/position", "v3"), "publishing to a missing directory fails");
+
+		string listing = self.scratch + "/listing";
+		Check.that(FileSystem.mkdirp(listing + "/folder") == 0, "created a directory entry");
+		Check.that(StorePaths.writeAtomic(listing + "/.hidden", "content"), "created a hidden file");
+		Check.that(FileSystem.symlink("folder", listing + "/alias") == 0, "created a directory symlink");
+		var entries = StorePaths.kinds(listing);
+		Check.that(entries.length == 3 && entries.contains("dfolder") && entries.contains("lalias") && entries.contains("f.hidden"), "directory entries retain kinds and hidden names");
+		var folders = StorePaths.kinds(listing, true);
+		Check.that(folders.length == 1 && folders.get(0) == "dfolder", "folder scan skips symlinks and files");
+		Check.that(StorePaths.tryContents(listing) == null, "a directory read reports an I/O error");
 	}
 
 	// 3. Path traversal rejection, DriveFile ID validation, Windows quoting hardening.
+	private void transferHistory() {
+		string runtime = self.scratch + "/history";
+		FileSystem.mkdirp(runtime, 0o700);
+		var history = TransferHistory(runtime);
+		history.record("DOWNLOADED", "one\n[FALSE]\x1b[31m");
+		Check.that(history.flush(), "create private history");
+		Check.that(FileSystem.stat(runtime + "/activity.log").permissions() == 0o600, "transfer filenames stay private");
+		var first = TransferHistory.read(runtime);
+		Check.that(first.lines.toString().contains("[DOWNLOADED] one?[FALSE]?[31m\n"), "filenames cannot inject events or terminal escapes");
+		Check.that(TransferHistory.read(runtime, first.cursor()).lines.length == 0, "no duplicate activity on refresh");
+		FileSystem.appendText(runtime + "/activity.log", "[UPLOADED] caf");
+		Check.that(TransferHistory.read(runtime, first.cursor()).lines.length == 0, "hold an incomplete line");
+		FileSystem.appendText(runtime + "/activity.log", "é\n");
+		Check.equal(TransferHistory.read(runtime, first.cursor()).lines.toString(), "[UPLOADED] café\n", "deliver a completed line once");
+
+		string pad = "x";
+		while ((long long)pad.length < TransferHistory.segmentBytes() / 2LL) { pad += pad; }
+		history.record("UPLOADED", pad);
+		history.record("SKIPPED", pad);
+		Check.that(history.flush(), "rotate history");
+		var rotated = TransferHistory.read(runtime, first.cursor());
+		string lines = rotated.lines.toString();
+		Check.that(lines.startsWith("[UPLOADED] café\n") && lines.contains("[SKIPPED]") && !lines.contains("[DOWNLOADED]"), "drain old and then new segment without replay");
+		Check.that(TransferHistory.read(runtime).lines.toString().contains("[DOWNLOADED]"), "restart restores retained activity");
+		Check.that(TransferHistory.clear(runtime) && TransferHistory.read(runtime).lines.length == 0, "clear survives a restart");
+		history.record("CONFLICT", "next.txt");
+		Check.that(history.flush(), "append after clear");
+		string next = TransferHistory.read(runtime).lines.toString();
+		Check.that(next.contains("[CONFLICT] next.txt") && !next.contains("[SKIPPED]"), "clear preserves later events");
+	}
+
+	private void namedEntries() {
+		string name = "café & tea's";
+		string action = "entries?name=" + HTTPUrl.encode(name);
+		Check.equal(self.control(action), "", "unmatched entries are empty");
+		string folder = self.remoteFolder("root", name);
+		string file = self.remoteFile(folder, name, "abc");
+		string sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+		string first = f"{folder} root - - False\n";
+		string second = f"{file} {folder} 3 {sha}";
+		Check.equal(self.control(action), first + second + " False\n", "fixture rows preserve order and exact filenames");
+		self.control(f"trash?id={file}");
+		Check.equal(self.control(action), first + second + " True\n", "fixture rows report trashed entries");
+		string other = self.remoteFile("root", "Apple", "abc");
+		self.control(f"trash?id={other}");
+		Check.equal(self.control("trashed"), "Apple " + name, "fixture lists only trashed names in order");
+		self.control(f"delete?id={other}");
+		self.control(f"delete?id={file}");
+		Check.equal(self.control(action), first, "fixture excludes permanently deleted entries");
+		Check.equal(self.control("trashed"), "", "permanently deleted files leave the trash");
+		self.control(f"delete?id={folder}");
+	}
+
+	private void transferEvents() {
+		string runtime = self.scratch + "/events";
+		FileSystem.mkdirp(runtime, 0o700);
+		self.remoteFolder("root", "Activity");
+		var store = Store(self.scratch + "/events-store");
+		var engine = Engine(self.api, store, runtime + "/door.sock");
+		engine.following().build();
+		var uploader = engine.uploader;
+		uploader.ignored.push("*.part");
+		uploader.quietSeconds = 0;
+		string path = "Activity/report.txt";
+		Check.that(FileSystem.writeAtomicPrivate(store.real(path), "first"), "create test upload");
+		uploader.queue(path);
+		uploader.queue("Activity/work.part");
+		long long deadline = MonotonicClock.milliseconds() + 10000LL;
+		while (uploader.waiting() > 0 && MonotonicClock.milliseconds() < deadline) {
+			uploader.work();
+			if (uploader.waiting() > 0) { Timer.sleepMillis(10); }
+		}
+		Check.that(uploader.uploaded == 1 && uploader.waiting() == 0 && uploader.history.flush(), "finish one fake upload");
+		var batch = TransferHistory.read(runtime);
+		string lines = batch.lines.toString();
+		Check.that(lines.contains("[SKIPPED] Activity/work.part") && lines.contains("[UPLOADED] Activity/report.txt"), "engine reports skipped and completed uploads");
+		Check.that(Strings.split(lines, "[UPLOADED]").length == 2, "one event per upload, including final sync check");
+		StoreFile? local = StoreFile.open(store.real(path));
+		if (local == null) { throw "cannot open uploaded file"; }
+		string id = local.attribute("id");
+		local.close();
+		Check.that(!id.isEmpty() && FileSystem.appendText(store.real(path), "local edit"), "edit uploaded file");
+		self.control(f"put?id={id}", "remote edit");
+		DriveFile? remote = self.api.file(id);
+		if (remote == null) { throw "missing remote edit"; }
+		uploader.collide(id, remote);
+		Check.that(uploader.conflicts == 1 && uploader.history.flush(), "keep local edit under its own name");
+		string conflict = TransferHistory.read(runtime, batch.cursor()).lines.toString();
+		Check.that(conflict.contains("[CONFLICT] Activity/report.txt (local copy saved as Activity/") && !conflict.contains("[UPLOADED]"), "conflict names the retained copy without replay");
+	}
+
 	private void pathAndQuotingValidation() {
 		Check.that(Volumes.isValidRelativePath("Documents/report.pdf", false), "normal relative path is valid");
 		Check.that(Volumes.isValidRelativePath("", true), "empty path allowed when allowEmpty=true");
@@ -256,10 +377,114 @@ class SecurityAndDurabilityContract {
 		// Unicode NFC normalization: macOS NFD vs Google Drive NFC.
 		string nfdCafe = "cafe\u0301.txt";
 		string nfcCafe = "caf\u00e9.txt";
+		Check.equal(Unicode.nfd(nfcCafe), nfdCafe, "decomposed macOS spelling keeps the filename extension");
+		Check.equal(Store.localName("A\u0315\u0300.txt"), "\u00c0\u0315.txt", "combining marks reorder before filename composition");
 		Check.equal(StorePaths.normalizeNfc(nfdCafe), nfcCafe, "NFD Latin accented filename normalizes to NFC");
 		Check.equal(Store.localName(nfdCafe), nfcCafe, "Store.localName normalizes NFD to NFC");
 		Check.equal(StorePaths.normalizeNfc("\u304b\u3099.txt"), "\u304c.txt", "NFD Kana voiced mark normalizes to NFC");
 		Check.equal(StorePaths.normalizeNfc("\u1112\u1161\u11ab.txt"), "\ud55c.txt", "NFD Hangul Jamo composes to NFC");
+	}
+
+	// The store tests run on a volume that supports user.drive.* extended attributes.
+	private void heldMetadata() {
+		string path = self.scratch + "/held-name";
+		Check.that(StorePaths.writeAtomic(path, "original"), "create a file with a Drive name");
+		var held = StoreFile.open(path, true);
+		Check.that(held != null, "open the original for a metadata update");
+		if (held == null) { return; }
+		Check.that(held.tryAttribute("state") == "", "absent metadata is distinguishable from a failed read");
+		Check.that(held.hasNoDriveAttributes(), "a fresh file has no Drive attributes");
+		Check.that(held.setAttribute("windows", "") && !held.hasNoDriveAttributes(), "even empty provider metadata protects a stranded file");
+		Check.that(held.setAttribute("name", "caf\u00e9"), "set a Unicode Drive attribute");
+		Check.that(StorePaths.writeAtomic(path, "replacement"), "replace the path behind an open file");
+		var replacement = StoreFile.open(path);
+		Check.that(replacement != null, "open the replacement");
+		Check.equal(held.attribute("name"), "caf\u00e9", "the original file keeps its Drive name");
+		Check.that(held.setAttribute("name", "renamed"), "update the original through its open descriptor");
+		if (replacement != null) { Check.equal(replacement.attribute("name"), "", "the replacement inherits no Drive metadata"); }
+		Check.that(held.removeAttribute("name") && held.attribute("name").isEmpty(), "remove the original attribute");
+		Check.that(held.firstPresent(0LL) == 0LL && held.complete(), "the held file has data at the start and no missing range");
+		held.close();
+		Check.that(held.tryAttribute("state") == null, "a closed file reports a failed metadata read");
+		Check.that(!held.hasNoDriveAttributes(), "failed reads cannot authorize cleanup");
+	}
+
+	// A pinned batch and an on-demand read can both finish the same revision.
+	// A local edit between their replies still carries that revision.
+	private void lateDownload() {
+		string path = self.scratch + "/hydrated";
+		string part = self.scratch + "/response";
+		Check.that(StorePaths.writeAtomic(path, "edited") && StorePaths.writeAtomic(part, "remote"), "stage a local edit and a delayed download");
+		var target = StoreFile.open(path, true);
+		var source = StoreFile.open(part);
+		if (target == null || source == null) { throw "cannot open the download fixture"; }
+		Check.that(target.setAttribute("revision", "r1") && target.setAttribute("state", "local"), "the first download already made the file local");
+		string shape = target.shape();
+		Check.that(target.commitDownload(self.scratch, 0LL, source, 6LL) == 0LL, "a late response contributes no downloaded bytes");
+		Check.that(target.shape() == shape && target.read(0LL, 6).toString() == "edited", "a delayed download preserves local content and time");
+		Check.that(target.removeAttribute("state") && target.commitDownload(self.scratch, 0LL, source, 6LL) < 0LL, "missing state cannot authorize a download");
+		Check.equal(target.read(0LL, 6).toString(), "edited", "a failed state check leaves bytes untouched");
+		Check.that(target.setAttribute("state", "cloud") && target.commitDownload(self.scratch, 0LL, source, 6LL) == 6LL, "a cloud file accepts its download");
+		Check.equal(target.read(0LL, 6).toString(), "remote", "the committed response is readable");
+	}
+
+	// Distinct Drive IDs can have canonically equivalent names. Keep the bytes of
+	// the local directory entry even when Drive wants a normalized spelling.
+	private void unicodeFilenameSync() {
+		string root = self.scratch + "/names";
+		string folder = self.remoteFolder("root", "Names");
+		string first = self.remoteFile(folder, "caf\u00e9.txt", "one");
+		string second = self.remoteFile(folder, "cafe\u0301.txt", "two");
+		string plain = Strings.lessThan(first, second) ? first : second;
+		string numbered = plain == first ? second : first;
+		Store store = Store(root);
+		Mirror mirror = Mirror(self.api, store);
+		mirror.build();
+		string original = "Names/caf\u00e9.txt";
+		string duplicate = "Names/caf\u00e9 (2).txt";
+		Check.equal(store.filePath(plain), store.real(original), "the first Drive ID owns the NFC name");
+		Check.equal(store.filePath(numbered), store.real(duplicate), "the second ID gets a distinct local name");
+
+		string renamed = "Names/re\u0301sume\u0301.txt";
+		Check.that(StorePaths.rename(store.real(duplicate), store.real(renamed)), "rename the numbered file using decomposed accents");
+		Uploader uploader = Uploader(self.api, store);
+		uploader.quietSeconds = 0;
+		self.control("log?clear=1");
+		uploader.queue(renamed);
+		uploader.work();
+		Check.equal(self.control("log?clear=1"), f"PATCH /drive/v3/files/{numbered}\n", "rename only the selected Drive ID");
+		DriveFile? remote = self.api.file(numbered);
+		Check.that(remote != null && remote.name == "r\u00e9sum\u00e9.txt", "Drive receives the NFC spelling");
+		mirror.follow();
+
+		Store restarted = Store(root);
+		restarted.scan();
+		Check.equal(restarted.filePath(numbered), restarted.real(renamed), "an ID lookup keeps the actual local filename after restart");
+		Check.equal(restarted.filePath(plain), restarted.real(original), "the other ID stays in place");
+		Uploader again = Uploader(self.api, restarted);
+		again.quietSeconds = 0;
+		again.queue(original);
+		again.queue(renamed);
+		self.control("log?clear=1");
+		again.work();
+		Check.that(again.waiting() == 0, "both filenames reconcile");
+		Check.equal(self.control("log"), "\n", "rescanning the names sends no extra changes");
+
+		string created = "Names/nin\u0303o.txt";
+		Check.that(FileSystem.writeAtomicPrivate(restarted.real(created), "three"), "write a decomposed local filename");
+		again.queue(created);
+		long long deadline = MonotonicClock.milliseconds() + 10000LL;
+		while (again.waiting() > 0 && MonotonicClock.milliseconds() < deadline) {
+			again.work();
+			if (again.waiting() > 0) { Timer.sleepMillis(10); }
+		}
+		Check.that(again.uploaded == 1 && again.waiting() == 0, "one new filename uploads once");
+		StoreFile? uploaded = StoreFile.open(restarted.real(created));
+		if (uploaded == null) { throw "cannot open the uploaded filename"; }
+		string id = uploaded.attribute("id");
+		Check.equal(restarted.filePath(id), restarted.real(created), "upload preserves the local entry spelling");
+		DriveFile? sent = self.api.file(id);
+		Check.that(sent != null && sent.name == "ni\u00f1o.txt", "new Drive entry uses NFC");
 	}
 
 	// 4b. Store-backed NFC mirroring (zero rename churn between NFD/NFC) and startup .settling-* crash recovery.
@@ -290,12 +515,14 @@ class SecurityAndDurabilityContract {
 		self.control("log?clear=1");
 		uniUploader.work();
 		Check.that(!self.control("log").contains("PATCH /drive/v3/files/"), "macOS NFD vs Drive NFC produces zero rename PATCH churn");
+		Check.equal(uniStore.filePath(nfcId), uniStore.real("Unicode/" + nfcCafe), "a local spelling change updates the ID lookup");
 
 		// Startup .settling-* crash recovery: tracked .settling-* reconciled, untracked garbage deleted.
 		Check.that(uniUploader.local(".settling-temp-123"), "Uploader.local ignores .settling-* temporary files");
 		string garbagePath = uniStore.tree() + "/Unicode/.settling-orphan-garbage";
 		Check.that(Path.writeAll(garbagePath, "half-written crash trash"), "planted untracked .settling- garbage");
 		string recoveredId = self.remoteFile(uniFolder, "recovered.txt", "important");
+		string folderId = self.remoteFolder(uniFolder, "R\u00e9sum\u00e9");
 		uniMirror.follow();
 		string canonicalPath = uniStore.filePath(recoveredId);
 		Check.that(!canonicalPath.isEmpty(), "recovered.txt is mirrored before simulated crash");
@@ -309,6 +536,40 @@ class SecurityAndDurabilityContract {
 		Check.that(!FileSystem.exists(garbagePath), "untracked .settling-* garbage was deleted on startup");
 		Check.that(!FileSystem.exists(strandedPath) && FileSystem.exists(canonicalPath), "tracked .settling-* file was reconciled back to canonical filename");
 		Check.equal(restarted.filePath(recoveredId), canonicalPath, "reconciled file is indexed at canonical path");
+		self.retryFolderRecovery(restarted, folderId);
+	}
+
+	private void retryFolderRecovery(Store store, string id) {
+		string original = store.folderPath(id);
+		string stranded = store.tree() + "/Unicode/.settling-" + id;
+		Check.that(!original.isEmpty() && StorePaths.rename(original, stranded), "strand a mirrored folder mid-rename");
+		Check.that(Path.writeAll(stranded + "/draft", "unsynced"), "write a local edit inside the stranded folder");
+		StoreFile? folder = StoreFile.open(stranded);
+		if (folder == null) { throw "cannot open the stranded folder"; }
+		Check.that(folder.removeAttribute("name"), "simulate incomplete Drive metadata");
+		folder.close();
+
+		bool failed = false;
+		try { store.scan(); } catch (string error) { failed = true; }
+		Check.that(FileSystem.exists(stranded + "/draft"), "incomplete metadata never discards local edits");
+		Check.that(failed && store.recoveredSettling == 0, "incomplete metadata stops recovery without claiming success");
+		StoreFile? repair = StoreFile.open(stranded);
+		if (repair == null) { throw "cannot reopen the stranded folder"; }
+		Check.that(repair.setAttribute("name", "Re\u0301sume\u0301"), "restore the Drive name in decomposed form");
+		repair.close();
+
+		store.scan();
+		Check.equal(store.folderPath(id), original, "retry restores the NFC folder at its original Drive ID");
+		Check.equal(FileSystem.readText(original + "/draft"), "unsynced", "the draft survives recovery");
+
+		FileSystem.mkdirp(stranded);
+		Check.that(Path.writeAll(stranded + "/draft", "pending"), "strand a folder with no remaining metadata");
+		failed = false;
+		try { store.scan(); } catch (string error) { failed = true; }
+		Check.that(failed && FileSystem.exists(stranded + "/draft"), "cleanup cannot remove a nonempty untracked folder");
+		Check.that(StorePaths.remove(stranded + "/draft"), "remove the fixture draft");
+		store.scan();
+		Check.that(!FileSystem.exists(stranded), "retry can remove the empty untracked folder");
 	}
 
 	// 5. Rolling 24-hour remote deletion brake: persists across polls AND restarts, never resets per poll,
@@ -512,15 +773,23 @@ class SecurityAndDurabilityContract {
 		if (mode == "all" || mode == "sandbox") {
 			self.socketSecurity();
 			self.nativeFileIOAndDurability();
+			self.transferHistory();
+			self.namedEntries();
 			self.pathAndQuotingValidation();
+			ProjectionContract.run(self.scratch);
 			self.unicodeNormalization();
 			self.interactiveLoginSession();
 			self.portability();
 		}
 		if (mode == "all" || mode == "store") {
+			MountContract.run(self.scratch);
+			self.heldMetadata();
+			self.lateDownload();
+			self.unicodeFilenameSync();
 			self.storeUnicodeAndCrashRecovery();
 			self.rolling24hDeletionBrake();
 			self.perItemHeldDeletionIpc();
+			self.transferEvents();
 		}
 	}
 }

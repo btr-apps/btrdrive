@@ -4,6 +4,7 @@
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.btrdrive;
+  gnome = config.services.desktopManager.gnome.enable or false;
   home = config.users.users.${cfg.user}.home;
   programs = import ./package.nix { inherit pkgs inputs; };
   btrdrive = "${programs.btrdrive}/bin/btrdrive";
@@ -72,8 +73,10 @@ in {
     services.btrdrive.ignore = [ "*.part" "*.crdownload" "*.kate-swp" ".~lock.*" ".goutputstream-*" ".#*" ];  # other modules add their programs' names
     environment.systemPackages = [ programs.btrdrive ]
       ++ lib.optional cfg.tray programs.statusEntry
-      ++ lib.optional (cfg.tray || (config.services.desktopManager.plasma6.enable or false)) programs.dolphinMenu;
-    environment.pathsToLink = lib.optional (cfg.tray || (config.services.desktopManager.plasma6.enable or false)) "/lib/qt-6/plugins";
+      ++ lib.optional (cfg.tray || (config.services.desktopManager.plasma6.enable or false)) programs.dolphinMenu
+      ++ lib.optional gnome programs.nautilusMenu;
+    environment.pathsToLink = lib.optional (cfg.tray || (config.services.desktopManager.plasma6.enable or false)) "/lib/qt-6/plugins"
+      ++ lib.optional gnome "/lib/nautilus/extensions-4";
     environment.sessionVariables = { BTRDRIVE_RUNTIME = runtime; BTRDRIVE_MOUNT = cfg.mountPoint; };
     systemd.tmpfiles.rules = [ "d /var/lib/btrdrive 0755 root root -" "d ${cfg.store} 0700 ${cfg.user} ${cfg.group} -" ];
 

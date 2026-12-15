@@ -1,3 +1,4 @@
+import Library.Core.Text.Strings;
 
 import ./Timestamp.btrc;
 
@@ -17,6 +18,13 @@ class DriveFile {  // one entry of the Drive, as the API describes it
 	class string fields() { return "id,name,parents,mimeType,size,modifiedTime,sha256Checksum,headRevisionId,version,trashed,thumbnailLink"; }
 
 	class string folderType() { return "application/vnd.google-apps.folder"; }
+
+	// Protocol sizes and offsets are unsigned decimal digits but all our
+	// data offsets are signed 64-bit. Windows long cannot hold large files.
+	class long long byteCount(string field) {
+		var number = Strings.parseUInt64(field);
+		return number.ok && number.value <= 9223372036854775807ULL ? (long long)number.value : -1LL;
+	}
 
 	// Strict allowlist for Drive file/folder IDs: [A-Za-z0-9_-]{1,256}.
 	class bool isValidId(string id) {
@@ -47,12 +55,18 @@ class DriveFile {  // one entry of the Drive, as the API describes it
 			file.parent = parentId;
 		}
 		file.mimeType = value.get("mimeType").asString();
-		file.size = value.get("size").asString().toLong();
+		if (value.get("size").isString()) {
+			file.size = DriveFile.byteCount(value.get("size").asString());
+			if (file.size < 0LL) { return null; }
+		}
 		long long modified = Timestamp.parse(value.get("modifiedTime").asString());
 		file.modified = modified < 0LL ? 0LL : modified;
 		file.sha256 = value.get("sha256Checksum").asString();
 		file.revision = value.get("headRevisionId").asString();
-		file.version = value.get("version").asString().toLong();
+		if (value.get("version").isString()) {
+			file.version = DriveFile.byteCount(value.get("version").asString());
+			if (file.version < 0LL) { return null; }
+		}
 		file.trashed = value.get("trashed").asBool();
 		file.thumbnailLink = value.get("thumbnailLink").asString();
 		return file;

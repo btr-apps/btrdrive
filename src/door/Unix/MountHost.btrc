@@ -1,0 +1,36 @@
+import Library.System.CLI;
+import Library.System.FUSE.IUserspaceFileSystem;
+import Library.System.FUSE.Userspace;
+import Library.System.Platform;
+import Library.System.Terminal.Console;
+
+import ../Door.btrc;
+import ../DoorProtocol.btrc;
+
+class MountHost {
+	class void serve(CLICommandLine options, string store, string directory, string runtimeDir) {
+		if (Platform.isMacOS() && !Userspace.supported()) {
+			throw "Mounting Drive requires macOS 15.4 or later and the signed BTRC FSKit extension enabled in System Settings.";
+		}
+		DoorProtocol.prepareRuntime(runtimeDir);
+		Door door = Door(store, runtimeDir + "/door.sock");
+		door.readOnly = options.has("--read-only");
+		door.unguarded = options.has("--unguarded");
+		door.speaks = options.option("--speaks", f"{door.speaks}").toInt();
+		for declared in options.values("--place") {
+			if (!door.volumes.place(declared)) { throw f"--place wants PATH=LOCATION, not {declared}"; }
+		}
+		for declared in options.values("--place-device") {
+			if (!door.volumes.require(declared)) { throw f"--place-device wants LOCATION=DEVICE for a placed location, not {declared}"; }
+		}
+		door.volumes.loadFollowed();
+		UserspaceOptions mounting = UserspaceOptions();
+		mounting.name = "btrdrive";
+		mounting.passthrough = Platform.isLinux();
+		mounting.allowOthers = options.has("--allow-others");
+		UserspaceMount mount = Userspace.mount(door, directory, mounting);
+		Console.log("READY");
+		Console.flush();
+		door.serve(mount);
+	}
+}

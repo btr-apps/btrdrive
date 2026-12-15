@@ -5,6 +5,7 @@ import Library.Net.HTTP;
 
 import ./DriveFile.btrc;
 import ./Timestamp.btrc;
+import ./TransferLimit.btrc;
 import ./Transport.btrc;
 
 enum DriveFailure {
@@ -156,6 +157,8 @@ class DriveApi {
 		self.credentials = credentials;
 	}
 
+	public TransferLimit bandwidth() { return self.transport.bandwidth; }
+
 	public long long accessExpiresUnixSeconds() { return self.accessExpiresEpoch; }
 
 	public void setAccessExpiresUnixSeconds(long long epochSeconds) { self.accessExpiresEpoch = epochSeconds; }
@@ -225,7 +228,9 @@ class DriveApi {
 		int step = self.waits ? attempt : (self.strikes < 5 ? self.strikes : 5);
 		long long wait = (long long)self.backoffMilliseconds << step;
 		string asked = response.header("retry-after");
-		if (!asked.isEmpty() && asked.toLong() * 1000LL > wait) { wait = asked.toLong() * 1000LL; }
+		long long seconds = DriveFile.byteCount(asked);
+		if (seconds >= 60LL) { wait = 60000LL; }
+		else if (seconds > 0LL && seconds * 1000LL > wait) { wait = seconds * 1000LL; }
 		if (wait > 60000LL) { wait = 60000LL; }
 		self.strikes++;
 		if (self.waits) {
@@ -582,8 +587,10 @@ class DriveApi {
 			return self.landed == null ? -1LL : size;
 		}
 		string range = asked.header("range");  // "bytes=0-41": 42 bytes are there; no header: none
-		int dash = range.indexOf("-");
-		return dash < 0 ? 0LL : range.substring(dash + 1, range.length - dash - 1).toLong() + 1LL;
+		if (range.isEmpty()) { return 0LL; }
+		if (!range.startsWith("bytes=0-")) { return -1LL; }
+		long long last = DriveFile.byteCount(range.substring(8, range.length - 8));
+		return last < 0LL || last >= size ? -1LL : last + 1LL;
 	}
 
 	// Send a file's content: a new file under `parent`, or new content for `id`. One of the two is empty.

@@ -12,25 +12,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 
-#if defined(__linux__)
-#include <linux/fs.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <libproc.h>
 #include <sys/param.h>
 #include <sys/sysctl.h>
 #endif
-
-#include "UnicodeNfc.h"
-
-// Native filesystem, durability, process-identity, and Unicode NFC primitives
-// shared across Linux and macOS.
 
 typedef struct BtrDriveBufferStorage {
 	unsigned char *bytes;
@@ -105,156 +97,6 @@ static inline int btrdriveSyncDir(const char* dirPath) {
 	return result;
 }
 
-static inline int btrdriveSyncParentOf(const char* path) {
-	if (!path || path[0] == '\0') { return -1; }
-	const char* slash = strrchr(path, '/');
-	if (!slash) { return btrdriveSyncDir("."); }
-	if (slash == path) { return btrdriveSyncDir("/"); }
-	size_t dirLen = (size_t)(slash - path);
-	char* dir = (char*)malloc(dirLen + 1u);
-	if (!dir) { return -1; }
-	memcpy(dir, path, dirLen);
-	dir[dirLen] = '\0';
-	int result = btrdriveSyncDir(dir);
-	free(dir);
-	return result;
-}
-
-// Atomic durable write: creates a unique sibling temp file with explicit mode
-// (fchmod before writing), writes all bytes, flushes with F_FULLFSYNC/fsync,
-// closes, renames into place, and fsyncs the parent directory.
-static inline int btrdriveWriteAtomicDurable(const char* path, const char* content, int mode) {
-	if (!path || path[0] == '\0') {
-		errno = EINVAL;
-		return -1;
-	}
-	if (!content) { content = ""; }
-	const char* slash = strrchr(path, '/');
-	const char* base = slash ? (slash + 1) : path;
-	size_t dirLen = slash ? (size_t)(slash - path) : 0u;
-	char* dir = NULL;
-	if (!slash) {
-		dir = (char*)malloc(2u);
-		if (!dir) { return -1; }
-		dir[0] = '.';
-		dir[1] = '\0';
-	} else if (dirLen == 0u) {
-		dir = (char*)malloc(2u);
-		if (!dir) { return -1; }
-		dir[0] = '/';
-		dir[1] = '\0';
-	} else {
-		dir = (char*)malloc(dirLen + 1u);
-		if (!dir) { return -1; }
-		memcpy(dir, path, dirLen);
-		dir[dirLen] = '\0';
-	}
-
-	size_t tmpCap = strlen(dir) + strlen(base) + 64u;
-	char* tmpPath = (char*)malloc(tmpCap);
-	if (!tmpPath) {
-		free(dir);
-		return -1;
-	}
-
-	int fd = -1;
-	unsigned long pid = (unsigned long)getpid();
-	static unsigned long seq = 0u;
-	for (int attempt = 0; attempt < 128; attempt++) {
-		unsigned long ticket = ++seq;
-		int writtenName = snprintf(tmpPath, tmpCap, "%s/.%s.tmp.%lu.%lu", dir, base, pid, ticket);
-		if (writtenName < 0 || (size_t)writtenName >= tmpCap) {
-			free(tmpPath);
-			free(dir);
-			errno = ENAMETOOLONG;
-			return -1;
-		}
-		fd = open(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)mode);
-		if (fd >= 0) { break; }
-		if (errno != EEXIST) {
-			int saved = errno;
-			free(tmpPath);
-			free(dir);
-			errno = saved;
-			return -1;
-		}
-	}
-	if (fd < 0) {
-		free(tmpPath);
-		free(dir);
-		return -1;
-	}
-
-	if (fchmod(fd, (mode_t)mode) != 0) {
-		int saved = errno;
-		close(fd);
-		unlink(tmpPath);
-		free(tmpPath);
-		free(dir);
-		errno = saved;
-		return -1;
-	}
-
-	size_t length = strlen(content);
-	size_t done = 0u;
-	while (done < length) {
-		ssize_t wrote = write(fd, content + done, length - done);
-		if (wrote < 0) {
-			if (errno == EINTR) { continue; }
-			int saved = errno;
-			close(fd);
-			unlink(tmpPath);
-			free(tmpPath);
-			free(dir);
-			errno = saved;
-			return -1;
-		}
-		done += (size_t)wrote;
-	}
-
-	if (btrdriveFsyncFd(fd) != 0) {
-		int saved = errno;
-		close(fd);
-		unlink(tmpPath);
-		free(tmpPath);
-		free(dir);
-		errno = saved;
-		return -1;
-	}
-	if (close(fd) != 0) {
-		int saved = errno;
-		unlink(tmpPath);
-		free(tmpPath);
-		free(dir);
-		errno = saved;
-		return -1;
-	}
-	if (rename(tmpPath, path) != 0) {
-		int saved = errno;
-		unlink(tmpPath);
-		free(tmpPath);
-		free(dir);
-		errno = saved;
-		return -1;
-	}
-	int dirRc = btrdriveSyncDir(dir);
-	int saved = errno;
-	free(tmpPath);
-	free(dir);
-	errno = saved;
-	return dirRc == 0 ? 0 : -1;
-}
-
-static inline int btrdriveRemoveDurable(const char* path) {
-	if (!path || path[0] == '\0') { return -1; }
-	if (unlink(path) != 0) {
-		if (errno == ENOENT) { return 0; }
-		return -1;
-	}
-	(void)btrdriveSyncParentOf(path);
-	return 0;
-}
-
 static inline long long btrdriveStatSize(int descriptor) {
 	struct stat status;
 	return fstat(descriptor, &status) == 0 ? (long long)status.st_size : -1LL;
@@ -300,37 +142,6 @@ static inline long long btrdriveStatAccessedSec(int descriptor) {
 static inline int btrdriveOpen(const char* path, int mode) {
 	int flags = O_CLOEXEC | O_NOFOLLOW | (mode == 0 ? O_RDONLY : O_RDWR) | (mode == 2 ? O_CREAT : 0);
 	return open(path, flags, 0644);
-}
-
-static inline int btrdriveOpenAt(int directory, const char* name, int mode) {
-	int flags = O_CLOEXEC | O_NOFOLLOW | (mode == 0 ? O_RDONLY : O_RDWR) | (mode == 2 ? O_CREAT : 0);
-	return openat(directory, name, flags, 0644);
-}
-
-// Open the file a path descriptor names, for real.
-static inline int btrdriveReopen(int descriptor, int writeFlag) {
-#if defined(__APPLE__)
-	char pathBuf[MAXPATHLEN];
-	if (fcntl(descriptor, F_GETPATH, pathBuf) != 0) { return -1; }
-	return open(pathBuf, (writeFlag ? O_RDWR : O_RDONLY) | O_CLOEXEC);
-#else
-	char name[40];
-	if (snprintf(name, sizeof(name), "/proc/self/fd/%d", descriptor) >= (int)sizeof(name)) { return -1; }
-	return open(name, (writeFlag ? O_RDWR : O_RDONLY) | O_CLOEXEC);
-#endif
-}
-
-// The same, with the flags the caller asked for (append, truncate, write only).
-static inline int btrdriveReopenFlags(int descriptor, int flags) {
-#if defined(__APPLE__)
-	char pathBuf[MAXPATHLEN];
-	if (fcntl(descriptor, F_GETPATH, pathBuf) != 0) { return -1; }
-	return open(pathBuf, (flags & ~(O_NOFOLLOW | O_CREAT | O_EXCL)) | O_CLOEXEC);
-#else
-	char name[40];
-	if (snprintf(name, sizeof(name), "/proc/self/fd/%d", descriptor) >= (int)sizeof(name)) { return -1; }
-	return open(name, (flags & ~(O_NOFOLLOW | O_CREAT | O_EXCL)) | O_CLOEXEC);
-#endif
 }
 
 static inline void btrdriveCloseDescriptor(int descriptor) {
@@ -391,77 +202,7 @@ static inline BtrDriveBufferHandle btrdriveReadAtBytes(int descriptor, int size,
 	return handle;
 }
 
-static inline BtrDriveTextHandle btrdriveAttributeText(int descriptor, const char* name) {
-	if (descriptor < 0 || !name) { return btrdriveTextCopy("", 0u); }
-	char stackBuf[1024];
-#if defined(__APPLE__)
-	ssize_t length = fgetxattr(descriptor, name, stackBuf, sizeof(stackBuf) - 1u, 0, 0);
-	if (length < 0 && errno == ERANGE) {
-		ssize_t needed = fgetxattr(descriptor, name, NULL, 0, 0, 0);
-		if (needed <= 0) { return btrdriveTextCopy("", 0u); }
-		char* big = (char*)malloc((size_t)needed + 1u);
-		if (!big) { return NULL; }
-		length = fgetxattr(descriptor, name, big, (size_t)needed, 0, 0);
-		if (length < 0) {
-			free(big);
-			return btrdriveTextCopy("", 0u);
-		}
-		big[length] = '\0';
-		return btrdriveTextAdopt(big);
-	}
-#else
-	ssize_t length = fgetxattr(descriptor, name, stackBuf, sizeof(stackBuf) - 1u);
-	if (length < 0 && errno == ERANGE) {
-		ssize_t needed = fgetxattr(descriptor, name, NULL, 0);
-		if (needed <= 0) { return btrdriveTextCopy("", 0u); }
-		char* big = (char*)malloc((size_t)needed + 1u);
-		if (!big) { return NULL; }
-		length = fgetxattr(descriptor, name, big, (size_t)needed);
-		if (length < 0) {
-			free(big);
-			return btrdriveTextCopy("", 0u);
-		}
-		big[length] = '\0';
-		return btrdriveTextAdopt(big);
-	}
-#endif
-	if (length > 0) { return btrdriveTextCopy(stackBuf, (size_t)length); }
-	return btrdriveTextCopy("", 0u);
-}
-
-static inline int btrdriveSetAttribute(int descriptor, const char* name, const char* value) {
-#if defined(__APPLE__)
-	return fsetxattr(descriptor, name, value, strlen(value), 0, 0) != 0 ? -errno : 0;
-#else
-	return fsetxattr(descriptor, name, value, strlen(value), 0) != 0 ? -errno : 0;
-#endif
-}
-
-static inline int btrdriveRemoveAttribute(int descriptor, const char* name) {
-#if defined(__APPLE__)
-	return fremovexattr(descriptor, name, 0) != 0 ? -errno : 0;
-#else
-	return fremovexattr(descriptor, name) != 0 ? -errno : 0;
-#endif
-}
-
 static inline int btrdriveResize(int descriptor, long size) { return ftruncate(descriptor, (off_t)size); }
-
-// A moment as this machine's clock shows it, to the minute.
-static inline BtrDriveTextHandle btrdriveFormatLocalTime(long long seconds) {
-	char buf[64];
-	buf[0] = '\0';
-	time_t moment = (time_t)seconds;
-	struct tm parts;
-	if (localtime_r(&moment, &parts) != NULL) {
-		strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", &parts);
-	}
-	return btrdriveTextCopy(buf, strlen(buf));
-}
-
-static inline long long btrdriveNowSeconds(void) {
-	return (long long)time(NULL);
-}
 
 static inline int btrdriveLastErrno(void) {
 	return errno;
@@ -525,6 +266,9 @@ static inline int btrdriveEvict(int descriptor) {
 #elif defined(__APPLE__)
 	if (fstat(descriptor, &status) != 0 || flock(descriptor, LOCK_EX | LOCK_NB) != 0) { return -1; }
 	int result = fsetxattr(descriptor, "user.drive.state", "cloud", 5, 0, 0);
+	// Clear the download map under the same exclusive lease as the truncate.
+	if (result == 0) { result = fsetxattr(descriptor, "user.drive.ranges", "", 0, 0, 0); }
+	if (result == 0) { result = btrdriveFsyncFd(descriptor); }
 	struct timespec times[2] = { status.st_atimespec, status.st_mtimespec };
 	if (result == 0) { result = ftruncate(descriptor, 0) != 0 || ftruncate(descriptor, status.st_size) != 0 || futimens(descriptor, times) != 0 ? -1 : 0; }
 	flock(descriptor, LOCK_UN);
@@ -535,36 +279,6 @@ static inline int btrdriveEvict(int descriptor) {
 	errno = ENOTSUP;
 	return -1;
 #endif
-}
-
-// Make `target` share `source`'s blocks, where the filesystem can: 0, or -1 with errno.
-static inline int btrdriveClone(int target, int source) {
-#if defined(__linux__) && defined(FICLONE)
-	return ioctl(target, FICLONE, source);
-#else
-	(void)target;
-	(void)source;
-	errno = ENOTSUP;
-	return -1;
-#endif
-}
-
-// Let the file's owner write to it. 0, or -1.
-static inline int btrdriveOwnerWritable(const char* path) {
-	struct stat status;
-	if (stat(path, &status) != 0) { return -1; }
-	return (status.st_mode & S_IWUSR) != 0 ? 0 : chmod(path, (status.st_mode & 07777) | S_IWUSR);
-}
-
-// Take a lock that lasts as long as this process: the descriptor, or -1 when another process holds it.
-static inline int btrdriveLock(const char* path) {
-	int descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-	if (descriptor < 0) { return -1; }
-	if (flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
-		close(descriptor);
-		return -1;
-	}
-	return descriptor;
 }
 
 // Write everything the filesystem holding `path` has pending to its disk. 0, or -1.
@@ -585,32 +299,6 @@ static inline long btrdriveFreeBytes(const char* path) {
 	struct statvfs status;
 	if (statvfs(path, &status) != 0) { return -1; }
 	return (long)((unsigned long long)status.f_bavail * (unsigned long long)status.f_frsize);
-}
-
-// Give back the disk blocks of a range; the file keeps its size and reads there find a hole again.
-static inline int btrdriveRelease(int descriptor, long offset, long length) {
-#if defined(__linux__)
-	return fallocate(descriptor, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)offset, (off_t)length);
-#elif defined(__APPLE__) && defined(F_PUNCHHOLE)
-	struct fpunchhole punch;
-	memset(&punch, 0, sizeof(punch));
-	punch.fp_offset = (off_t)offset;
-	punch.fp_length = (off_t)length;
-	return fcntl(descriptor, F_PUNCHHOLE, &punch);
-#else
-	(void)descriptor;
-	(void)offset;
-	(void)length;
-	errno = ENOTSUP;
-	return -1;
-#endif
-}
-
-// Where the next data (`hole` 0) or hole (1) starts at or after `offset`:
-// the offset, or -1 when there is none before the end.
-static inline long btrdriveSeek(int descriptor, long offset, int hole) {
-	off_t found = lseek(descriptor, (off_t)offset, hole ? SEEK_HOLE : SEEK_DATA);
-	return found < 0 ? -1 : (long)found;
 }
 
 // Copy `length` bytes from `sourceOffset` in `source` to `targetOffset` in `target`.
@@ -642,88 +330,12 @@ static inline int btrdriveCopyRange(int target, long targetOffset, int source, l
 	return 0;
 }
 
-// Copy `length` bytes from the start of `source` to `offset` in `target`.
-static inline int btrdriveCopyInto(int target, long offset, int source, long length) {
-	return btrdriveCopyRange(target, offset, source, 0L, length);
-}
-
-// Read a file to full EOF, growing the buffer dynamically (never truncating at 8192 bytes).
-// Returns NULL (preserving errno) on open or read error instead of masking errors as EOF.
-static inline BtrDriveBufferHandle btrdriveReadAllBytes(const char* path) {
-	if (!path) {
-		errno = EINVAL;
-		return NULL;
-	}
-	int descriptor = open(path, O_RDONLY | O_CLOEXEC);
-	if (descriptor < 0) { return NULL; }
-	BtrDriveBufferHandle handle = (BtrDriveBufferHandle)calloc(1, sizeof(*handle));
-	if (!handle) {
-		close(descriptor);
-		return NULL;
-	}
-	size_t capacity = 8192u;
-	const size_t maxBytes = 128u * 1024u * 1024u;
-	handle->bytes = (unsigned char*)malloc(capacity);
-	if (!handle->bytes) {
-		free(handle);
-		close(descriptor);
-		return NULL;
-	}
-	while (1) {
-		if (handle->length == capacity) {
-			if (capacity >= maxBytes) {
-				close(descriptor);
-				free(handle->bytes);
-				free(handle);
-				errno = EFBIG;
-				return NULL;
-			}
-			size_t nextCapacity = capacity * 2u;
-			if (nextCapacity > maxBytes) { nextCapacity = maxBytes; }
-			unsigned char* grown = (unsigned char*)realloc(handle->bytes, nextCapacity);
-			if (!grown) {
-				int saved = errno;
-				close(descriptor);
-				free(handle->bytes);
-				free(handle);
-				errno = saved;
-				return NULL;
-			}
-			handle->bytes = grown;
-			capacity = nextCapacity;
-		}
-		ssize_t got = read(descriptor, handle->bytes + handle->length, capacity - handle->length);
-		if (got < 0) {
-			if (errno == EINTR) { continue; }
-			int saved = errno;
-			close(descriptor);
-			free(handle->bytes);
-			free(handle);
-			errno = saved;
-			return NULL;
-		}
-		if (got == 0) { break; }
-		handle->length += (size_t)got;
-	}
-	close(descriptor);
-	return handle;
-}
-
-// Executable path for a process id: `proc_pidpath()` on macOS, `/proc/<pid>/exe` on Linux.
+// Darwin has no procfs. Linux reads these through the standard filesystem API.
 static inline BtrDriveTextHandle btrdriveProcessPath(int pid) {
 	if (pid <= 0) { return btrdriveTextCopy("", 0u); }
 #if defined(__APPLE__)
 	char pathBuf[PROC_PIDPATHINFO_MAXSIZE];
 	int length = proc_pidpath(pid, pathBuf, (uint32_t)sizeof(pathBuf));
-	if (length <= 0) { return btrdriveTextCopy("", 0u); }
-	return btrdriveTextCopy(pathBuf, (size_t)length);
-#elif defined(__linux__)
-	char linkPath[64];
-	char pathBuf[4096];
-	if (snprintf(linkPath, sizeof(linkPath), "/proc/%d/exe", pid) >= (int)sizeof(linkPath)) {
-		return btrdriveTextCopy("", 0u);
-	}
-	ssize_t length = readlink(linkPath, pathBuf, sizeof(pathBuf) - 1u);
 	if (length <= 0) { return btrdriveTextCopy("", 0u); }
 	return btrdriveTextCopy(pathBuf, (size_t)length);
 #else
@@ -734,11 +346,7 @@ static inline BtrDriveTextHandle btrdriveProcessPath(int pid) {
 // Process argv bytes separated by NUL bytes (matching `/proc/<pid>/cmdline`).
 static inline BtrDriveBufferHandle btrdriveProcessArguments(int pid) {
 	if (pid <= 0) { return NULL; }
-#if defined(__linux__)
-	char path[64];
-	if (snprintf(path, sizeof(path), "/proc/%d/cmdline", pid) >= (int)sizeof(path)) { return NULL; }
-	return btrdriveReadAllBytes(path);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 	int mib[3] = { CTL_KERN, KERN_PROCARGS2, pid };
 	size_t size = 0u;
 	if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size < sizeof(int)) { return NULL; }
@@ -791,49 +399,6 @@ static inline BtrDriveBufferHandle btrdriveProcessArguments(int pid) {
 #endif
 }
 
-static inline BtrDriveTextHandle btrdriveNormalizeNfc(const char* text) {
-	char* normalized = btrdriveUnicodeNormalizeNfc(text);
-	if (!normalized) { return NULL; }
-	return btrdriveTextAdopt(normalized);
-}
-
-// A directory's entries with their kinds, as the directory itself gives them: for each, one character (d
-// a folder, l a link, f anything else), the name and a zero byte.
-static inline BtrDriveBufferHandle btrdriveListKinds(const char* path, int foldersOnly) {
-	DIR* directory = opendir(path);
-	if (!directory) { return NULL; }
-	BtrDriveBufferHandle handle = (BtrDriveBufferHandle)calloc(1, sizeof(*handle));
-	size_t capacity = 0u;
-	struct dirent* entry;
-	while (handle && (entry = readdir(directory)) != NULL) {
-		const char* name = entry->d_name;
-		if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) { continue; }
-		char kind = entry->d_type == DT_DIR ? 'd' : entry->d_type == DT_LNK ? 'l' : 'f';
-		if (entry->d_type == DT_UNKNOWN) {
-			struct stat found;
-			if (fstatat(dirfd(directory), name, &found, AT_SYMLINK_NOFOLLOW) == 0) { kind = S_ISDIR(found.st_mode) ? 'd' : S_ISLNK(found.st_mode) ? 'l' : 'f'; }
-		}
-		if (foldersOnly && kind != 'd') { continue; }
-		size_t need = strlen(name) + 2u;
-		if (handle->length + need > capacity) {
-			capacity = (capacity + need) * 2u;
-			unsigned char* grown = (unsigned char*)realloc(handle->bytes, capacity);
-			if (!grown) {
-				free(handle->bytes);
-				free(handle);
-				handle = NULL;
-				break;
-			}
-			handle->bytes = grown;
-		}
-		handle->bytes[handle->length] = (unsigned char)kind;
-		memcpy(handle->bytes + handle->length + 1u, name, need - 1u);
-		handle->length += need;
-	}
-	closedir(directory);
-	return handle;
-}
-
 // How many entries a directory has; -1 when it cannot be read.
 static inline long long btrdriveCountEntries(const char* path) {
 	DIR* directory = opendir(path);
@@ -850,10 +415,6 @@ static inline long long btrdriveCountEntries(const char* path) {
 }
 
 static inline int btrdriveLink(const char* existing, const char* created) { return link(existing, created); }
-
-static inline int btrdriveRename(const char* from, const char* to) { return rename(from, to); }
-
-static inline int btrdriveRemove(const char* path) { return unlink(path); }
 
 static inline int btrdriveRemoveDirectory(const char* path) { return rmdir(path); }
 

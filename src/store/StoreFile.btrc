@@ -1,123 +1,161 @@
+import Library.Core.Text.Unicode;
+import Library.Core.Time.DateTime;
+import Library.System.FileSystem;
+import Library.System.FileSystem.DirectoryEnumerator;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
+import Library.System.Platform;
+
+import ./DownloadedRanges.btrc;
 
 // One file or folder of the store, open. Everything the client knows about an
 // entry is kept on the entry itself, as attributes and as which ranges hold data.
 class StoreFile {
-	private int descriptor = -1;
+	public StoreHandle held;
 
-	private StoreFile(int descriptor) { self.descriptor = descriptor; }
+	public StoreFile(StoreHandle held) { self.held = held; }
 
 	class StoreFile? open(string path, bool write = false, bool create = false) {
-		int descriptor = btrdriveOpen(path, create ? 2 : write ? 1 : 0);
-		return descriptor < 0 ? null : StoreFile(descriptor);
+		var handle = StoreHandle.open(path, write, create);
+		return handle == null ? null : StoreFile(handle);
 	}
-
-	// The file a path descriptor names, such as one a forwarding filesystem holds.
-	class StoreFile? reopen(int pathDescriptor, bool write = false) {
-		int descriptor = btrdriveReopen(pathDescriptor, write ? 1 : 0);
-		return descriptor < 0 ? null : StoreFile(descriptor);
-	}
-
-	// The same, opened the way a program asked for: to write, to append, emptied.
-	class StoreFile? reopenAs(int pathDescriptor, int flags) {
-		int descriptor = btrdriveReopenFlags(pathDescriptor, flags);
-		return descriptor < 0 ? null : StoreFile(descriptor);
-	}
-
-	public int handle() { return self.descriptor; }
 
 	// The size and time as one value: what a file looked like when both sides last agreed on it.
 	public string shape() { return f"{self.size()}:{self.modified()}"; }
 
-	// Give the descriptor to someone who will close it.
-	public int detach() {
-		int descriptor = self.descriptor;
-		self.descriptor = -1;
-		return descriptor;
-	}
-
-	// Read up to `size` bytes at `offset`. Returns null on I/O error (check StorePaths.lastErrno());
-	// returns empty Bytes() on genuine EOF.
-	public Bytes? tryRead(long long offset, int size) {
-		BtrDriveBufferHandle? buffer = btrdriveReadAtBytes(self.descriptor, size, offset);
-		if (buffer == null) { return null; }
-		Bytes? out = btrdriveBufferBytes(buffer);
-		return out == null ? Bytes() : out;
-	}
+	// An empty read means EOF. Null means the system could not read the file.
+	public Bytes? tryRead(long long offset, int size) { return self.held.tryRead(offset, size); }
 
 	// Read up to `size` bytes at `offset`, throwing on I/O error rather than masking it as EOF.
 	public Bytes read(long long offset, int size) {
 		Bytes? data = self.tryRead(offset, size);
-		if (data == null) { throw f"Read failed at offset {offset} (errno {StorePaths.lastErrno()})"; }
+		if (data == null) { throw f"Read failed at offset {offset}"; }
 		return data;
 	}
 
-	public void close() {
-		if (self.descriptor >= 0) { btrdriveCloseDescriptor(self.descriptor); }
-		self.descriptor = -1;
+	public void close() { self.held.close(); }
+
+	// A missing attribute is empty. A failed read is unknown, which cannot authorize a local open.
+	public string? tryAttribute(string name) {
+		string key = f"user.drive.{name}";
+		var result = self.held.attribute(key);
+		if (result.isFailed() && result.error().kind() == FS_CHANGED) { result = self.held.attribute(key); }
+		if (result.isFailed()) { return result.error().kind() == FS_NOT_FOUND ? "" : null; }
+		return result.isEnd() ? "" : result.bytes().toString();
 	}
 
-	public void __del__() { self.close(); }
-
-	public string attribute(string name) {  // empty when unset
-		BtrDriveTextHandle? text = btrdriveAttributeText(self.descriptor, f"user.drive.{name}");
-		if (text == null) { return ""; }
-		string? out = btrdriveTextValue(text);
-		return out == null ? "" : out;
+	public string attribute(string name) {
+		string? value = self.tryAttribute(name);
+		return value == null ? "" : value;
 	}
 
-	public bool setAttribute(string name, string value) { return btrdriveSetAttribute(self.descriptor, f"user.drive.{name}", value) == 0; }
+	public bool setAttribute(string name, string value) { return self.held.setAttribute(f"user.drive.{name}", Bytes.fromString(value)); }
 
-	public bool removeAttribute(string name) { return btrdriveRemoveAttribute(self.descriptor, f"user.drive.{name}") == 0; }
+	public bool removeAttribute(string name) { return self.held.removeAttribute(f"user.drive.{name}"); }
 
-	public long long size() { return btrdriveStatSize(self.descriptor); }
+	private class Vector<string> copiedAttributes() { return ["id", "parent", "name", "local", "version", "revision", "sha256", "state", "synced", "thumbnail"]; }
 
-	public long long blocks() { return btrdriveStatBlocks(self.descriptor); }  // 512-byte units actually on disk
+	// Crash cleanup needs proof of absence. Even an empty attribute or an
+	// unreadable value can belong to a partially described Drive entry.
+	public bool hasNoDriveAttributes() {
+		var names = StoreFile.copiedAttributes();
+		names.push("trashed");
+		names.push("ranges");
+		names.push("windows");
+		for name in names {
+			var result = self.held.attribute(f"user.drive.{name}");
+			if (!result.isFailed() || result.error().kind() != FS_NOT_FOUND) { return false; }
+		}
+		return true;
+	}
 
-	public int links() { return btrdriveStatLinks(self.descriptor); }  // how many names the file has
+	public bool copyMetadataTo(StoreFile to) {
+		for name in StoreFile.copiedAttributes() {
+			string? value = self.tryAttribute(name);
+			if (value == null || (!value.isEmpty() && !to.setAttribute(name, value))) { return false; }
+		}
+		return true;
+	}
 
-	public long long number() { return btrdriveStatNumber(self.descriptor); }
+	public long long size() { return self.held.size(); }
 
-	public long long modified() { return btrdriveStatModifiedMs(self.descriptor); }  // milliseconds
+	public long long blocks() { return self.held.blocks(); }  // 512-byte units actually on disk
 
-	public long long accessed() { return btrdriveStatAccessedSec(self.descriptor); }  // seconds
+	public int links() { return self.held.links(); }
 
-	public bool setAccessed(long long seconds) { return btrdriveSetAccessed(self.descriptor, (long)seconds) == 0; }
+	public long long number() { return self.held.number(); }
 
-	// Give back the file's blocks and mark it not downloaded. False, and nothing done, while anything has it open.
-	public bool evict() { return btrdriveEvict(self.descriptor) == 0; }
+	public long long modified() { return self.held.modified(); }
 
-	// Take `source`'s contents without copying them, where the filesystem can share blocks.
-	public bool cloneFrom(StoreFile source) { return btrdriveClone(self.descriptor, source.handle()) == 0; }
+	public long long accessed() { return self.held.accessed(); }
 
-	public bool resize(long long size) { return btrdriveResize(self.descriptor, (long)size) == 0; }
+	public bool setAccessed(long long seconds) { return self.held.setAccessed(seconds); }
 
-	public bool setModified(long long milliseconds) { return btrdriveSetModified(self.descriptor, (long)(milliseconds / 1000LL), (long)(milliseconds % 1000LL) * 1000000L) == 0; }
+	public bool evict() { return self.held.evict(); }
+
+	public bool cloneFrom(StoreFile source) { return self.held.cloneFrom(source.held); }
+
+	// A crash between discarding bytes and invalidating their ranges must
+	// never leave a gap marked as present.
+	private bool invalidate() { return Platform.isLinux() || (self.held.setAttribute("user.drive.ranges", Bytes()) && self.synchronize()); }
+
+	public bool resize(long long size) { return (self.size() == 0LL || self.invalidate()) && self.held.resize(size); }
+
+	public bool setModified(long long milliseconds) { return self.held.setModified(milliseconds); }
 
 	// Forget the downloaded bytes of a range. Only whole 4 KiB blocks can go; a punch that is not aligned would write zeros instead.
 	public bool drop(long long offset, long long length) {
 		long long first = (offset + 4095LL) / 4096LL * 4096LL;
 		long long last = (offset + length) / 4096LL * 4096LL;
-		return last <= first || btrdriveRelease(self.descriptor, (long)first, (long)(last - first)) == 0;
+		return last <= first || (self.invalidate() && self.held.punchHole(first, last - first));
 	}
 
 	// Forget everything downloaded and take a new size.
-	public bool empty(long long size) { return btrdriveResize(self.descriptor, 0L) == 0 && btrdriveResize(self.descriptor, (long)size) == 0; }
+	public bool empty(long long size) { return self.resize(0LL) && self.resize(size); }
+
+	private DownloadedRanges ranges(long long size) {
+		var ranges = self.held.attribute("user.drive.ranges");
+		return DownloadedRanges(ranges.isFailed() || ranges.isEnd() ? Bytes() : ranges.bytes(), size);
+	}
+
+	// APFS may materialize a hole during sync. For a cloud file, allocation
+	// therefore cannot prove that a single byte came from Drive.
+	private DownloadedRanges? downloaded(long long size) {
+		if (Platform.isLinux()) { return null; }
+		var state = self.tryAttribute("state");
+		if (state == null) { return DownloadedRanges(Bytes(), size); }
+		if (state == "cloud") { return self.ranges(size); }
+		if (state == "local" && size > 0LL) { return DownloadedRanges(DownloadedRanges(Bytes(), size).adding(0LL, size), size); }
+		return null;
+	}
 
 	// The first byte at or after `offset` that is not downloaded, or -1 when the rest is.
 	public long long firstMissing(long long offset) {
 		long long size = self.size();
+		if (size < 0LL) { return offset; }
 		if (offset >= size) { return -1LL; }
-		long hole = btrdriveSeek(self.descriptor, (long)offset, 1);
-		return hole < 0L || (long long)hole >= size ? -1LL : (long long)hole;
+		var ranges = self.downloaded(size);
+		if (ranges != null) {
+			long long missing = ranges.firstMissing(offset);
+			return missing >= size ? -1LL : missing;
+		}
+		var hole = self.held.seekHole(offset);
+		return hole.ok() ? (hole.offset() >= size ? -1LL : hole.offset()) : (hole.error().kind() == FS_NOT_FOUND ? -1LL : offset);
 	}
 
 	// Where the downloaded bytes at or after `offset` start, or the size when there are none.
 	public long long firstPresent(long long offset) {
-		long data = btrdriveSeek(self.descriptor, (long)offset, 0);
-		return data < 0L ? self.size() : (long long)data;
+		if (!Platform.isLinux()) {
+			var ranges = self.downloaded(self.size());
+			if (ranges != null) { return ranges.firstPresent(offset); }
+		}
+		var data = self.held.seekData(offset);
+		return data.ok() ? data.offset() : self.size();
 	}
 
 	public bool has(long long offset, long long length) {
+		if (offset < 0LL || length < 0LL || length > 9223372036854775807LL - offset) { return false; }
 		long long missing = self.firstMissing(offset);
 		return missing < 0LL || missing >= offset + length;
 	}
@@ -132,36 +170,83 @@ class StoreFile {
 			long long missing = self.firstMissing(at);
 			if (missing < 0LL) { break; }
 			at = self.firstPresent(missing);
+			if (at <= missing) { return lacking + size - missing; }
 			lacking += at - missing;
 		}
 		return lacking;
 	}
 
 	// Put `length` bytes from `sourceOffset` in `source` at `targetOffset`.
-	public bool copyRange(long long targetOffset, StoreFile source, long long sourceOffset, long long length) { return btrdriveCopyRange(self.descriptor, (long)targetOffset, source.handle(), (long)sourceOffset, (long)length) == 0; }
+	public bool copyRange(long long targetOffset, StoreFile source, long long sourceOffset, long long length) {
+		if (targetOffset < 0LL || sourceOffset < 0LL || length < 0LL || length > 9223372036854775807LL - targetOffset || length > 9223372036854775807LL - sourceOffset) { return false; }
+		if (!self.held.copyRange(targetOffset, source.held, sourceOffset, length)) { return false; }
+		if (Platform.isLinux() || length == 0LL) { return true; }
+		var state = self.tryAttribute("state");
+		if (state == null) { return false; }
+		if (state != "cloud") { return true; }
+		if (!self.synchronize()) { return false; }
+		long long size = self.size();
+		if (size < targetOffset + length) { return false; }
+		return self.held.setAttribute("user.drive.ranges", self.ranges(size).adding(targetOffset, targetOffset + length));
+	}
 
 	// Put the first `length` bytes of the file `source` at `offset`.
-	public bool fill(long long offset, StoreFile source, long long length) { return btrdriveCopyInto(self.descriptor, (long)offset, source.handle(), (long)length) == 0; }
+	public bool fill(long long offset, StoreFile source, long long length) { return self.copyRange(offset, source, 0LL, length); }
 
-	public bool synchronize() { return btrdriveSynchronize(self.descriptor) == 0; }
+	// The engine and mount can both change a cloud inode. Readers already
+	// hold a shared eviction lease, so use a separate advisory lock for
+	// mutation. The low inode byte bounds the number of lock files and
+	// gives the same lock through a rename or the store's ID link.
+	public AdvisoryFileLock? lockCloudWrite(string directory) {
+		long long inode = self.number();
+		if (inode == -1LL) { return null; }
+		var lock = AdvisoryFileLock.acquire(PathTools.join(directory, f"cloud-{inode & 255LL}.lock"), true);
+		return lock.ok() ? lock.value() : null;
+	}
+
+	// Another read can finish this revision and admit a writer while the
+	// response is in flight. Return zero if local bytes have taken precedence,
+	// or -1 if the response cannot be committed.
+	public long long commitDownload(string directory, long long offset, StoreFile source, long long length) {
+		var guard = self.lockCloudWrite(directory);
+		if (guard == null) { return -1LL; }
+		var state = self.tryAttribute("state");
+		if (state == "local") { return 0LL; }
+		if (state != "cloud" || offset < 0LL || length <= 0LL || offset > self.size() - length) { return -1LL; }
+		long long modified = self.modified();
+		if (!self.fill(offset, source, length)) { return -1LL; }
+		self.setModified(modified);
+		guard.close();
+		return length;
+	}
+
+	public bool synchronize() { return self.held.synchronize(); }
 }
 
 class StorePaths {  // the calls on paths the store needs
-	class bool append(string path, string line) { return btrdriveAppend(path, line + "\n") == 0; }
+	class bool append(string path, string line) { return StoreHost.append(path, line); }
 
-	// Atomic durable write (temp file with explicit mode, F_FULLFSYNC/fsync, rename, parent-dir fsync).
-	class bool writeAtomic(string path, string content, int mode = 0o600) { return btrdriveWriteAtomicDurable(path, content, mode) == 0; }
+	// A new journal is committed only once both file and parent are durable.
+	class bool writeAtomic(string path, string content, int mode = 0o600) {
+		var staged = FileSystem.stageText(path, content, mode);
+		return staged != null && staged.publish().ok();
+	}
 
-	class bool syncDir(string dirPath) { return btrdriveSyncDir(dirPath) == 0; }
+	class bool syncDir(string dirPath) { return StoreHost.syncDir(dirPath); }
 
-	class bool removeDurable(string path) { return btrdriveRemoveDurable(path) == 0; }
+	class bool removeDurable(string path) {
+		if (path.isEmpty() || !FileSystem.removeIfExists(path)) { return false; }
+		StorePaths.syncDir(PathTools.dirname(path));
+		return true;
+	}
 
 	// Read a file to full EOF; returns null on open/read error instead of masking failure as EOF.
 	class Bytes? tryContents(string path) {
-		BtrDriveBufferHandle? buffer = btrdriveReadAllBytes(path);
-		if (buffer == null) { return null; }
-		Bytes? out = btrdriveBufferBytes(buffer);
-		return out == null ? Bytes() : out;
+		var file = File(path, "rb");
+		if (!file.ok()) { return null; }
+		var data = file.readBytes();
+		if (!file.close() || file.failed()) { return null; }
+		return data;
 	}
 
 	class Bytes contents(string path) {  // a file whose size may not be known ahead of time
@@ -169,82 +254,46 @@ class StorePaths {  // the calls on paths the store needs
 		return data == null ? Bytes() : data;
 	}
 
-	class string processPath(int pid) {
-		BtrDriveTextHandle? text = btrdriveProcessPath(pid);
-		if (text == null) { return ""; }
-		string? out = btrdriveTextValue(text);
-		return out == null ? "" : out;
-	}
+	class StoreReader reader(int pid, string image) { return StoreReader(pid, image); }
 
-	class Bytes processArguments(int pid) {
-		BtrDriveBufferHandle? buffer = btrdriveProcessArguments(pid);
-		if (buffer == null) { return Bytes(); }
-		Bytes? out = btrdriveBufferBytes(buffer);
-		return out == null ? Bytes() : out;
-	}
-
-	class string normalizeNfc(string text) {
-		BtrDriveTextHandle? normalized = btrdriveNormalizeNfc(text);
-		if (normalized == null) { return text; }
-		string? out = btrdriveTextValue(normalized);
-		return out == null ? text : out;
-	}
+	class string normalizeNfc(string text) { return Unicode.nfc(text); }
 
 	// A directory's entries, each with its kind as the first character of its name: d a folder, l a link,
 	// f anything else. The kinds come with the listing, so a tree of hundreds of thousands of files is
 	// walked without a call per file.
 	class Vector<string> kinds(string path, bool foldersOnly = false) {
 		Vector<string> entries = [];
-		BtrDriveBufferHandle? buffer = btrdriveListKinds(path, foldersOnly ? 1 : 0);
-		if (buffer == null) { return entries; }
-		Bytes? listed = btrdriveBufferBytes(buffer);
-		if (listed == null) { return entries; }
-		int start = 0;
-		for (int at = 0; at < listed.length; at++) {
-			if (listed.get(at) != 0) { continue; }
-			entries.push(listed.slice(start, at).toString());
-			start = at + 1;
+		var directory = DirectoryEnumerator.open(path, false);
+		var entry = EnumeratedEntry();
+		while (directory.next(entry)) {
+			if (foldersOnly && !entry.isDirectory()) { continue; }
+			string kind = entry.isDirectory() ? "d" : entry.isSymlink() ? "l" : "f";
+			entries.push(kind + entry.name);
 		}
 		return entries;
 	}
 
-	class long long count(string path) { return btrdriveCountEntries(path); }  // entries of a directory, without a name made for each; -1 unreadable
+	class long long count(string path) { return StoreHost.count(path); }
 
-	class string formatLocalTime(long long seconds) {
-		BtrDriveTextHandle? text = btrdriveFormatLocalTime(seconds);
-		if (text == null) { return ""; }
-		string? out = btrdriveTextValue(text);
-		return out == null ? "" : out;
+	class long long nowSeconds() { return DateTime.nowUtc().toUnix(); }
+
+	// Even read-only files must accept their Drive metadata.
+	class bool ownerWritable(string path) {
+		var status = FileSystem.stat(path);
+		if (!status.exists()) { return false; }
+		int mode = status.permissions();
+		return (mode & 0o200) != 0 || FileSystem.chmod(path, mode | 0o200) == 0;
 	}
 
-	class long long nowSeconds() { return btrdriveNowSeconds(); }
+	class bool syncVolume(string path) { return StoreHost.syncVolume(path); }
 
-	class int lastErrno() { return btrdriveLastErrno(); }
+	class long long freeBytes(string path) { return StoreHost.freeBytes(path); }
 
-	class bool openTruncating(int flags) { return btrdriveOpenTruncating(flags); }
+	class bool link(string existing, string created) { return StoreHost.link(existing, created); }
 
-	class bool openWriting(int flags) { return btrdriveOpenWriting(flags); }
+	class bool rename(string from, string to) { return FileSystem.rename(from, to) == 0; }
 
-	class int errnoRofs() { return btrdriveErrnoRofs(); }
+	class bool remove(string path) { return FileSystem.removeFile(path) == 0; }
 
-	class int errnoBusy() { return btrdriveErrnoBusy(); }
-
-	class int errnoNxio() { return btrdriveErrnoNxio(); }
-
-	// Be the only process of its kind on a store, for as long as this process lives. False when another is.
-	class bool lock(string path) { return btrdriveLock(path) >= 0; }
-
-	class bool ownerWritable(string path) { return btrdriveOwnerWritable(path) == 0; }  // a file the store keeps must take its facts, read-only or not
-
-	class bool syncVolume(string path) { return btrdriveSyncVolume(path) == 0; }
-
-	class long long freeBytes(string path) { return (long long)btrdriveFreeBytes(path); }
-
-	class bool link(string existing, string created) { return btrdriveLink(existing, created) == 0; }
-
-	class bool rename(string from, string to) { return btrdriveRename(from, to) == 0; }
-
-	class bool remove(string path) { return btrdriveRemove(path) == 0; }
-
-	class bool removeDirectory(string path) { return btrdriveRemoveDirectory(path) == 0; }
+	class bool removeDirectory(string path) { return StoreHost.removeDirectory(path); }
 }

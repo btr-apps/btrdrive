@@ -17,7 +17,7 @@
     in {
       packages = each (system:
         let programs = import ./nix/package.nix { pkgs = pkgsFor system; inherit inputs; };
-        in { inherit (programs) btrdrive tray ask status fake; default = programs.btrdrive; });
+        in { inherit (programs) btrdrive tray ask status fake nautilusMenu; default = programs.btrdrive; });
 
       nixosModules.default = import ./nix/module.nix { inherit inputs; };
 
@@ -25,6 +25,7 @@
         unit-planner = test system ./tests/planner;
         unit-remote = test system ./tests/remote;
         unit-security = test system ./tests/security;
+        unit-nautilus = self.packages.${system}.nautilusMenu;
       } // builtins.listToAttrs (map (name: { name = "vm-${name}"; value = test system (./tests + "/${name}"); })
         [ "store" "security-store" "door" "readers" "writes" "convergence" "pinning" "placement" "crashes" "held" "held-placed" "refusals" "dialog" "tray" "module" "mutations" ]));
 

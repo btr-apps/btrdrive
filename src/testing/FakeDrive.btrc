@@ -271,8 +271,12 @@ class FakeDrive {
 		bool partial = range.startsWith("bytes=");
 		if (partial) {
 			Vector<string> ends = Strings.split(range.substring(6, range.length - 6), "-");
-			first = ends.get(0).toLong();
-			if (ends.length > 1 && !ends.get(1).isEmpty() && ends.get(1).toLong() < last) { last = ends.get(1).toLong(); }
+			first = DriveFile.byteCount(ends.get(0));
+			if (ends.length == 2 && !ends.get(1).isEmpty()) {
+				long long requested = DriveFile.byteCount(ends.get(1));
+				if (requested < last) { last = requested; }
+			}
+			if (ends.length != 2 || first < 0LL || last < first) { return self.refuse(416, "requestedRangeNotSatisfiable", "Invalid requested range"); }
 		}
 		if (first >= size && size > 0LL) { return self.refuse(416, "requestedRangeNotSatisfiable", "Requested range not satisfiable"); }
 		if (self.shortBytes >= 0 && (long long)self.shortBytes < last - first + 1LL) {
@@ -349,8 +353,10 @@ class FakeDrive {
 		if (range.startsWith("bytes ")) {
 			int dash = range.indexOf("-");
 			int slash = range.indexOf("/");
-			start = range.substring(6, dash - 6).toLong();
-			total = range.substring(slash + 1, range.length - slash - 1).toLong();
+			if (dash <= 6 || slash <= dash + 1) { return self.refuse(400, "badRequest", "Invalid upload range"); }
+			start = DriveFile.byteCount(range.substring(6, dash - 6));
+			total = DriveFile.byteCount(range.substring(slash + 1, range.length - slash - 1));
+			if (start < 0LL || total < start) { return self.refuse(400, "badRequest", "Invalid upload range"); }
 		} else {
 			upload.received = Bytes();  // a sending without a range is the whole file, from the start
 		}
@@ -415,7 +421,34 @@ class FakeDrive {
 		return total;
 	}
 
-	// What a test asks of the fake itself; a real Drive has none of this.
+	// A matching entry per line, in the same order as dump. The VM polls this
+	// while syncing, so keep the complete listing on the server.
+	private HTTPResponse namedEntries(string name) {
+		Vector<string> rows = [];
+		for id in self.order {
+			FakeEntry entry = self.entries.get(id);
+			if (entry.gone || entry.file.name != name) { continue; }
+			var file = entry.file;
+			string parent = file.parent.isEmpty() ? "-" : file.parent;
+			string bytes = file.isFolder() ? "-" : f"{file.size}";
+			string sha = file.isFolder() ? "-" : file.sha256;
+			string trashed = file.trashed ? "True" : "False";
+			rows.push(f"{file.id} {parent} {bytes} {sha} {trashed}\n");
+		}
+		return HTTPResponse.text(Strings.join(rows, ""));
+	}
+
+	private HTTPResponse trashedNames() {
+		Vector<string> names = [];
+		for id in self.order {
+			FakeEntry entry = self.entries.get(id);
+			if (!entry.gone && entry.file.trashed) { names.push(entry.file.name); }
+		}
+		names.sort();
+		return HTTPResponse.text(Strings.join(names, " "));
+	}
+
+	// What a test asks of the fake itself. A real Drive has none of this.
 	private HTTPResponse control(HTTPRequest request, string action) {
 		Map<string, string> query = request.queryParams();
 		if (action == "fail") {
@@ -434,7 +467,7 @@ class FakeDrive {
 			self.refresh = query.getOrDefault("accept", "");
 			self.tokens.clear();
 		} else if (action == "quota") {
-			self.quota = query.getOrDefault("bytes", "-1").toLong();
+			self.quota = DriveFile.byteCount(query.getOrDefault("bytes", "-1"));
 		} else if (action == "refuse") {
 			self.refuseOn = query.getOrDefault("on", "");
 			self.refuseTarget = query.getOrDefault("target", "");
@@ -512,6 +545,10 @@ class FakeDrive {
 			if (target == null) { return self.missing(); }
 			self.garbled = target.file.id;
 			self.changed(target);
+		} else if (action == "entries") {
+			return self.namedEntries(query.getOrDefault("name", ""));
+		} else if (action == "trashed") {
+			return self.trashedNames();
 		} else if (action == "dump") {
 			JSONValue all = JSONValue.makeArray();
 			for id in self.order {

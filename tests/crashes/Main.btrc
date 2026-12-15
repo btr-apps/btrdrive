@@ -17,7 +17,7 @@ class CrashScenario {
 		self.mount = self.drive.mount;
 	}
 
-	private string count(string name) { return self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py {name} | grep -c ' False$' || true").trim(); }
+	private string count(string name) { return self.machine.succeed(f"{self.drive.entries(name)} | grep -c ' False$' || true").trim(); }
 
 	private void restart() {
 		self.machine.succeed("systemctl reset-failed btrdrive-engine.service 2>/dev/null || true");
@@ -53,7 +53,7 @@ class CrashScenario {
 		print("Killed after the Drive took an upload and before the engine could note it: the file is not sent twice");
 		self.drive.control("stall?on=upload&seconds=8");
 		self.machine.succeed(f"echo 'first save' > {self.mount}/Game/save.dat");
-		self.machine.waitUntil(f"test \"$(curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py save.dat | grep -c ' False$')\" = 1", 60);
+		self.machine.waitUntil(f"test \"$({self.drive.entries("save.dat")} | grep -c ' False$')\" = 1", 60);
 		self.machine.succeed("systemctl kill --signal=KILL btrdrive-engine.service; sleep 8");  // the fake finishes its wait with nobody listening
 		self.restart();
 		self.machine.waitUntil(f"test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.drive.store}/tree/Game/save.dat 2>/dev/null)\" && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
@@ -70,7 +70,7 @@ class CrashScenario {
 		self.restart();
 		self.machine.waitUntil("test -s /tmp/game.status", 60);
 		Check.equal(self.machine.succeed("cat /tmp/game.status").trim(), "0", f"every read and every save worked: {self.machine.succeed("cat /tmp/game.out")}");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py save.dat | grep -q \" $(sha256sum < {self.mount}/Game/save.dat | cut -d' ' -f1) False\"");
+		self.machine.waitUntil(f"{self.drive.entries("save.dat")} | grep -q \" $(sha256sum < {self.mount}/Game/save.dat | cut -d' ' -f1) False\"");
 		Check.equal(self.count("save.dat"), "1", "the last save is on the Drive, still as one file");
 	}
 
@@ -106,7 +106,7 @@ class CrashScenario {
 		self.machine.succeed("systemctl kill --signal=KILL btrdrive-engine.service");
 		self.restart();
 		self.drive.control("fail?count=0");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py long.bin | grep -q ' {sum} False$'", 120);
+		self.machine.waitUntil(f"{self.drive.entries("long.bin")} | grep -q ' {sum} False$'", 120);
 		string log = self.drive.control("log");
 		Check.that(log.contains("from 1000000: 2000000 bytes"), f"after the restart only what the Drive did not have is sent: {log}");
 		Check.equal(self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/log' | grep -c 'POST /upload/drive/v3/files' || true").trim(), "1", "in the session opened before it");

@@ -53,9 +53,8 @@ class Readers {
 		StorePaths.writeAtomic(self.path, stored.document(), 0o600);
 	}
 
-	private Vector<string> arguments(int process) {
+	private Vector<string> arguments(Bytes raw) {
 		Vector<string> arguments = [];
-		Bytes raw = StorePaths.processArguments(process);
 		Bytes word = Bytes();
 		for (int index = 0; index < raw.length; index++) {
 			if (raw.get(index) != 0) {
@@ -78,13 +77,14 @@ class Readers {
 
 	// A program is known by its name; a script by its interpreter and its own path, so allowing one script allows no other.
 	// Uses `proc_pidpath()` + `KERN_PROCARGS2` on macOS and `/proc/<pid>/exe` + `/proc/<pid>/cmdline` on Linux.
-	public Reader identify(int process) {
-		if (process <= 0) { return Reader("unknown", "a program this machine cannot identify"); }
-		string fullPath = StorePaths.processPath(process);
+	public Reader identify(int process, string image = "") {
+		if (process <= 0 && image.isEmpty()) { return Reader("unknown", "a program this machine cannot identify"); }
+		var reader = StorePaths.reader(process, image);
+		string fullPath = reader.path;
 		string program = fullPath.isEmpty() ? "" : PathTools.basename(fullPath);
 		if (program.isEmpty()) { return Reader("unknown", "a program this machine cannot identify"); }
 		if (program.startsWith(".") && program.endsWith("-wrapped")) { program = program.substring(1, program.length - 9); }  // Nix wrappers
-		Vector<string> arguments = self.arguments(process);
+		Vector<string> arguments = self.arguments(reader.arguments);
 		if (["coreutils", "busybox", "toybox"].contains(program) && arguments.length > 0) {  // one binary under many names
 			string shebang = "--coreutils-prog-shebang=";
 			if (arguments.length > 1 && arguments.get(1).startsWith(shebang)) { program = arguments.get(1).substring(shebang.length, arguments.get(1).length - shebang.length); }
@@ -120,7 +120,7 @@ class Readers {
 		ReaderUse use = self.use(who.key);
 		if (use.once) { return "ok"; }
 		if (!use.files.contains(id)) { use.files.push(id); }
-		use.bytes += bytes;
+		use.bytes = bytes > 9223372036854775807LL - use.bytes ? 9223372036854775807LL : use.bytes + bytes;
 		return use.files.length > self.budgetFiles || use.bytes > self.budgetBytes ? "ask" : "ok";
 	}
 

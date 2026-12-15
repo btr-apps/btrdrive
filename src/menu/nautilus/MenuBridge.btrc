@@ -1,0 +1,29 @@
+import Library.System.Platform;
+import Library.System.Process.DetachedProcess;
+
+import ./MenuPolicy.btrc;
+
+// Nautilus calls this once when building the menu and again off the GTK thread
+// on activation. Check every folder before launching any commands.
+@export("btrdrive_menu_selection")
+@noThrow
+bool applyMenuSelection(BtrDriveMenuSelection items, bool activate, bool pin) {
+	try {
+		int count = btrdriveSelectionCount(items);
+		if (count <= 0) { return false; }
+		var policy = DriveMenuPolicy(Environment.get("BTRDRIVE_MOUNT", ""), Environment.get("HOME", ""));
+		Vector<string> paths = [];
+		for (int i = 0; i < count; i++) {
+			string path = Strings.copy(btrdriveSelectionPath(items, i));
+			if (!(activate ? policy.attached(path) : policy.accepts(path))) { return false; }
+			if (activate) { paths.push(path); }
+		}
+		if (!activate) { return true; }
+		string executable = Strings.copy(btrdriveSelectionProgram(items));
+		if (!executable.startsWith("/")) { return false; }
+		for path in paths { DetachedProcess.start(executable, policy.arguments(path, pin)); }
+		return true;
+	} catch (string error) {
+		return false;
+	}
+}

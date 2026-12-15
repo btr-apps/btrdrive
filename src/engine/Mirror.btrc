@@ -8,6 +8,7 @@ import ../store/Store.btrc;
 import ../store/StoreFile.btrc;
 import ../store/Volumes.btrc;
 import ../status/Held.btrc;
+import ../status/TransferHistory.btrc;
 import ./Planner.btrc;
 import ./Uploader.btrc;
 
@@ -15,6 +16,7 @@ import ./Uploader.btrc;
 class Mirror {
 	private DriveApi api;
 	private Store store;
+	public TransferHistory history = TransferHistory();
 	public Uploader? uploader = null;  // told when a change from the Drive meets a change made here
 	public int deleteLimit = 50;  // 0: no brake
 	public int deletePercent = 10;
@@ -144,6 +146,7 @@ class Mirror {
 		for file in page.files {
 			if (file.parent.isEmpty()) {
 				self.store.skipped++;
+				self.history.record("SKIPPED", f"{file.name} (no parent folder)");
 				continue;
 			}
 			if (!self.listChildren.has(file.parent)) { self.listChildren.put(file.parent, []); }
@@ -223,7 +226,10 @@ class Mirror {
 			if (!self.store.canWrite()) { return -4; }
 			throw error;
 		}
-		for orphans in children.values() { self.store.skipped += orphans.length; }
+		for orphans in children.values() {
+			self.store.skipped += orphans.length;
+			for file in orphans { self.history.record("SKIPPED", f"{file.name} (parent folder unavailable)"); }
+		}
 		if (!reconciling) {
 			if (!self.store.setPosition(start)) { return -4; }
 			return 0;
@@ -374,6 +380,10 @@ class Mirror {
 			throw error;
 		}
 		self.store.skipped += waiting.length;
+		for change in waiting {
+			DriveFile? file = change.file;
+			if (file != null) { self.history.record("SKIPPED", f"{file.name} (parent folder unavailable)"); }
+		}
 		if (!self.store.setPosition(page.next.isEmpty() ? page.resume : page.next)) { return -4; }
 		self.braked = false;
 		if (!page.next.isEmpty()) {

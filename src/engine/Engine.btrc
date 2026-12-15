@@ -1,17 +1,22 @@
+import Library.Net.IPC.LocalRecordChannel;
 import Library.System.Terminal.Console;
 import Library.Crypto.Hash;
 import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
 import Library.System.FileSystem.IO;
 import Library.System.Platform;
 import Library.System.Process;
 
-import ../door/Channel.btrc;
+import ../door/DoorProtocol.btrc;
 import ../remote/DriveApi.btrc;
 import ../remote/DriveFile.btrc;
+import ../remote/TransferLimit.btrc;
 import ../store/Store.btrc;
 import ../store/StoreFile.btrc;
 import ../store/Volumes.btrc;
 import ../status/Held.btrc;
+import ../status/TransferHistory.btrc;
 import ./Mirror.btrc;
 import ./Readers.btrc;
 import ./Thumbnails.btrc;
@@ -37,6 +42,7 @@ class EngineFetchFlight {  // one door read or pinned piece currently downloadin
 	public long long last;  // exclusive end of the requested range
 	public long long rangeStart = 0LL;  // start of the currently flying HTTP range
 	public long long rangeEnd = 0LL;  // exclusive end of the currently flying HTTP range
+	public long long pendingAtStart = -1LL;  // pinned bytes missing when this request started
 	public string part;  // unique temp file path for this flight
 	public DriveDownloading? downloading = null;
 	public int attempts = 0;  // attempts on the current range (for short-transfer retries)
@@ -67,16 +73,34 @@ class EngineBatchFlight {  // a run of small pinned files downloading together b
 	}
 }
 
+// Only the bytes missing when a file joins the pin queue count toward progress.
+class EnginePinnedFile {
+	public long long initial;
+	public long long missing;
+	public bool listed = false;  // seen in this pass over the pinned folders
+
+	public EnginePinnedFile(long long missing) {
+		self.initial = missing;
+		self.missing = missing;
+	}
+}
+
 // Everything that talks to the Drive: keeps the tree current and fetches the ranges the door asks for.
 class Engine {
+	private AdvisoryFileLock? storeLock = null;
 	private DriveApi api;
 	private Store store;
 	private Mirror mirror;
 	private string socket;
+	private TransferLimit bandwidth;
+	private TransferHistory history;
+	private bool historyFailed = false;
+	private long long checkBandwidthAt = 0LL;
+	private bool limitedRangeActive = false;
 	public long long chunk = 4194304LL;  // fetch at least this much around a read; a multiple of 4096
 	public int followSeconds = 30;
-	public int speaks = Channel.protocol();  // other than the door's only in the test of what a mismatch does
-	private int doorSpeaks = Channel.silent();
+	public int speaks = DoorProtocol.version();  // other than the door's only in the test of what a mismatch does
+	private int doorSpeaks = DoorProtocol.silent();
 	private bool strangerSaid = false;
 	private bool online = true;  // whether the Drive answered last time
 	private long long due = 0LL;  // when the change feed is read next
@@ -102,7 +126,7 @@ class Engine {
 	public long long freeFloor = 0LL;  // give content back when the disk has less than this free
 	public int trashDays = 30;  // days to keep deleted entries in the store's trash; 0 keeps them indefinitely
 	private long long fetched = 0LL;  // bytes downloaded since content was last given back
-	private long long received = 0LL;  // bytes downloaded since the engine started
+	private Map<string, EnginePinnedFile> pending = {};  // one entry per queued Drive ID
 	private long long queuedBytes = 0LL;  // what the pinned files in `wanted` lacked when they were listed
 	private long long arrivedBytes = 0LL;  // how much of that has come
 	private string told = "";  // what the progress file last said
@@ -131,10 +155,14 @@ class Engine {
 		self.store = store;
 		self.mirror = Mirror(api, store);
 		self.socket = socket;
-		self.readers = Readers(store.temporary("../readers.json"));
+		self.bandwidth = api.bandwidth();
+		self.readers = Readers(store.control("readers.json"));
 		self.uploader = Uploader(api, store);
+		self.history = TransferHistory(PathTools.dirname(socket));
+		self.uploader.history = self.history;
+		self.mirror.history = self.history;
 		self.mirror.uploader = self.uploader;
-		api.sessions = store.temporary("../uploads");  // an upload that is cut off, or outlives this process, goes on from where the Drive has it
+		api.sessions = store.control("uploads");  // an upload that is cut off, or outlives this process, goes on from where the Drive has it
 		if (FileSystem.isDir(api.sessions)) {  // the Drive keeps a session for a week: an older one is of no use
 			for name in FileSystem.listDir(api.sessions) {
 				if (StorePaths.nowSeconds() - FileSystem.stat(f"{api.sessions}/{name}").mtimeSeconds > 6LL * 86400LL) { FileSystem.removeIfExists(f"{api.sessions}/{name}"); }
@@ -196,8 +224,34 @@ class Engine {
 
 	private bool downloading() { return self.fetchFlights.length > 0 || self.pinnedFlight != null || self.batchFlight != null; }
 
+	// A curl reads its rate at launch. Keep each request's place in the queue
+	// while discarding only the unfinished part, never the ranges already stored.
+	private void restartRange(EngineFetchFlight flight) {
+		DriveDownloading? going = flight.downloading;
+		if (going != null) { self.api.abandonDownload(going); }
+		flight.downloading = null;
+	}
+
+	private void refreshBandwidth(string runtime) {
+		long long now = MonotonicClock.milliseconds();
+		if (now < self.checkBandwidthAt) { return; }
+		self.checkBandwidthAt = now + 500LL;
+		if (!self.bandwidth.refresh(runtime)) { return; }
+		for flight in self.fetchFlights { self.restartRange(flight); }
+		EngineFetchFlight? pinned = self.pinnedFlight;
+		if (pinned != null) { self.restartRange(pinned); }
+		self.limitedRangeActive = false;
+		EngineBatchFlight? batch = self.batchFlight;
+		if (batch != null) {
+			self.api.abandonBatch(batch.downloading);
+			self.batchFlight = null;  // the files remain in wanted
+		}
+		self.uploader.refreshBandwidth();
+	}
+
 	// Advance an in-flight range fetch to its next missing sub-range. Empty string means a background curl is flying.
 	private string advanceFetch(EngineFetchFlight flight) {
+		if (self.bandwidth.limited() && (self.limitedRangeActive || (flight.ticket.isEmpty() && self.fetchFlights.length > 0))) { return ""; }
 		StoreFile? opened = self.store.file(flight.id, true);
 		if (opened == null) {
 			StorePaths.remove(flight.part);
@@ -208,13 +262,20 @@ class Engine {
 			StorePaths.remove(flight.part);
 			return self.broken(flight.id, "the file changed while it was being fetched");
 		}
+		var state = file.tryAttribute("state");
+		if (state != "cloud") {
+			StorePaths.remove(flight.part);
+			return state == "local" ? "ok" : self.broken(flight.id, "cannot determine whether the file is local");
+		}
 		long long missing = file.firstMissing(flight.at);
 		if (missing < 0LL || missing >= flight.last) {
 			StorePaths.remove(flight.part);
 			return self.finished(flight.id, file);
 		}
 		long long end = file.firstPresent(missing);
+		if (end <= missing) { return self.broken(flight.id, "cannot inspect the sparse file"); }
 		if (end > flight.last) { end = flight.last; }
+		end = missing + self.bandwidth.rangeBytes(end - missing);
 		if (!self.room(flight.id, end - missing)) {
 			StorePaths.remove(flight.part);
 			return self.full(flight.id);
@@ -226,7 +287,9 @@ class Engine {
 		}
 		flight.rangeStart = missing;
 		flight.rangeEnd = end;
+		flight.pendingAtStart = self.pending.has(flight.id) ? self.pending.get(flight.id).missing : -1LL;
 		flight.downloading = going;
+		self.limitedRangeActive = self.bandwidth.limited();
 		flight.attempts = 1;
 		return "";
 	}
@@ -239,12 +302,14 @@ class Engine {
 		int result = self.api.downloaded(going);
 		if (result == 0) { return ""; }  // access token refreshed and download restarted
 		flight.downloading = null;
+		self.limitedRangeActive = false;
 		if (result < 0) {
 			DriveError? failure = self.api.failure;
 			if (failure != null && failure.message == "the transfer ended early" && flight.attempts < self.api.attempts) {
 				DriveDownloading? retry = self.api.beginDownload(flight.id, flight.rangeStart, flight.rangeEnd - 1LL, flight.part);
 				if (retry != null) {
 					flight.downloading = retry;
+					self.limitedRangeActive = self.bandwidth.limited();
 					flight.attempts++;
 					return "";
 				}
@@ -258,18 +323,21 @@ class Engine {
 			StorePaths.remove(flight.part);
 			return self.broken(flight.id, "what was fetched could not be stored");
 		}
-		long long got = flight.rangeEnd - flight.rangeStart;
-		long long modified = opened.modified();
-		if (!opened.fill(flight.rangeStart, fetched, got)) {
-			StorePaths.remove(flight.part);
-			return self.broken(flight.id, "what was fetched could not be stored");
+		long long got = opened.commitDownload(self.store.temporary(""), flight.rangeStart, fetched, flight.rangeEnd - flight.rangeStart);
+		if (got > 0LL && self.pending.has(flight.id)) {
+			// A second read may have filled some or all of this range while
+			// it was in flight. Only recount the holes when the queue changed.
+			var pin = self.pending.get(flight.id);
+			long long left = pin.missing == flight.pendingAtStart && got <= pin.missing ? pin.missing - got : opened.lacking();
+			self.accountFor(pin, left);
 		}
-		opened.setModified(modified);  // the Drive's time, not the time of the download
 		fetched.close();
 		opened.close();
+		if (got <= 0LL) {
+			StorePaths.remove(flight.part);
+			return got == 0LL ? "ok" : self.broken(flight.id, "what was fetched could not be stored");
+		}
 		self.fetched += got;
-		self.received += got;
-		if (flight.ticket.isEmpty()) { self.arrivedBytes += got; }
 		flight.at = flight.rangeEnd;
 		return self.advanceFetch(flight);
 	}
@@ -278,12 +346,11 @@ class Engine {
 		self.cramped = outcome == "full";  // it stays first in the queue, and the disk is looked at again when the feed is next read
 		if (self.cramped) { self.roomDue = MonotonicClock.milliseconds() + (long long)self.followSeconds * 1000LL; }
 		else { self.crowded = ""; }
-		if (self.whole(id)) { self.takenId(id); }
-		else if (outcome == "error") { self.deferDownload(id); }
+		if (self.pinnedCloud(id) != null && outcome == "error") { self.deferDownload(id); }
 	}
 
 	// Begin downloading what is missing of the chunks around a read (or pinned piece) beside the engine.
-	private void startFetch(Channel? door, string ticket, string id, long long offset, long long length) {
+	private void startFetch(LocalRecordChannel? door, string ticket, string id, long long offset, long long length) {
 		StoreFile? opened = self.store.file(id, true);
 		if (opened == null) {
 			string outcome = self.broken(id, "it is not in the store");
@@ -294,9 +361,16 @@ class Engine {
 		long long size = opened.size();
 		string revision = opened.attribute("revision");
 		opened.close();
-		long long last = (offset + length + self.chunk - 1LL) / self.chunk * self.chunk;
-		if (last > size) { last = size; }
-		long long at = offset / self.chunk * self.chunk;
+		long long block = self.bandwidth.rangeBytes(self.chunk);
+		if (offset < 0LL || length < 0LL || offset > size || block <= 0LL) {
+			if (!ticket.isEmpty() && door != null) { door.send(f"done {ticket} error"); }
+			else if (ticket.isEmpty()) { self.completePinned(id, "error"); }
+			return;
+		}
+		long long last = length >= size - offset ? size : offset + length;
+		long long padding = (block - last % block) % block;
+		last = padding >= size - last ? size : last + padding;
+		long long at = offset / block * block;
 		self.fetchSequence++;
 		string part = self.store.temporary(f"fetch-{self.fetchSequence}");
 		EngineFetchFlight flight = EngineFetchFlight(ticket, id, revision, at, last, part);
@@ -310,16 +384,23 @@ class Engine {
 		else if (ticket.isEmpty()) { self.completePinned(id, outcome); }
 	}
 
-	private void abandonDoorFetches() {
-		for flight in self.fetchFlights {
-			DriveDownloading? going = flight.downloading;
-			if (going != null) { self.api.abandonDownload(going); }
-			StorePaths.remove(flight.part);
+	// Tickets are scoped to one mount connection. A disconnected peer can
+	// never receive a pending reader decision, even if it reuses a ticket.
+	private void abandonDoorFetches(string ticket = "") {
+		for (int index = self.held.length - 1; index >= 0; index--) {
+			if (ticket.isEmpty() || self.held.get(index).message.startsWith(f"fetch {ticket} ")) { self.held.remove(index); }
 		}
-		self.fetchFlights.clear();
+		for (int index = self.fetchFlights.length - 1; index >= 0; index--) {
+			var flight = self.fetchFlights.get(index);
+			if (!ticket.isEmpty() && flight.ticket != ticket) { continue; }
+			if (flight.downloading != null) { self.limitedRangeActive = false; }
+			self.restartRange(flight);
+			StorePaths.remove(flight.part);
+			self.fetchFlights.remove(index);
+		}
 	}
 
-	private void landDownloads(Channel? door) {
+	private void landDownloads(LocalRecordChannel? door) {
 		if (self.fetchFlights.length > 0) {
 			Vector<EngineFetchFlight> still = [];
 			for flight in self.fetchFlights {
@@ -343,16 +424,33 @@ class Engine {
 		if (self.batchFlight != null) { self.landBatch(); }
 	}
 
+	private string displayPath(string id) {
+		string path = self.store.filePath(id);
+		return path.isEmpty() ? id : self.store.logical(path);
+	}
+
 	// A file whose last piece has arrived is checked against the Drive's checksum and then counts as here.
 	private string finished(string id, StoreFile file) {
 		if (file.attribute("state") == "cloud" && file.complete()) {
-			if (!self.verified(file)) {
+			// A local truncate must never wait for a whole-file scan. Recheck
+			// ownership under the write lock before accepting or discarding bytes.
+			bool verified = self.verified(file);
+			var guard = file.lockCloudWrite(self.store.temporary(""));
+			if (guard == null) { return self.broken(id, "could not lock the downloaded file"); }
+			var state = file.tryAttribute("state");
+			if (state == "local") { return "ok"; }
+			if (state != "cloud") { return self.broken(id, "cannot determine whether the file is local"); }
+			if (!verified) {
 				file.empty(file.size());  // not what the Drive holds: start over
+				if (self.pending.has(id)) { self.accountFor(self.pending.get(id), file.lacking(), true); }
 				self.due = 0LL;  // most likely the file changed on the Drive: read the feed now
 				return self.broken(id, "the downloaded file does not match the Drive's checksum");
 			}
-			file.setAttribute("state", "local");
-			file.setAttribute("synced", file.shape());
+			// Publishing local admits ordinary writers immediately.
+			if (!file.setAttribute("synced", file.shape()) || !file.setAttribute("state", "local")) { return self.broken(id, "could not mark the download as local"); }
+			guard.close();
+			self.history.record("DOWNLOADED", self.displayPath(id));
+			self.takenId(id, true);
 			self.thumbnails.onDownloaded(self.store, id);
 		}
 		return "ok";
@@ -417,23 +515,19 @@ class Engine {
 			string id = active.ids.get(index);
 			string part = active.parts.get(index);
 			if (arrived.get(index)) {
-				long long before = self.received;
 				string outcome = "ok";
 				StoreFile? opened = self.store.file(id, true);
 				StoreFile? fetched = StoreFile.open(part);
 				if (opened != null && fetched != null && opened.attribute("revision") == active.revisions.get(index)) {
-					long long modified = opened.modified();
-					if (opened.fill(0LL, fetched, active.sizes.get(index))) {
-						opened.setModified(modified);  // the Drive's time, not the time of the download
-						self.fetched += active.sizes.get(index);
-						self.received += active.sizes.get(index);
+					long long got = opened.commitDownload(self.store.temporary(""), 0LL, fetched, active.sizes.get(index));
+					if (got > 0LL) {
+						self.fetched += got;
 						outcome = self.finished(id, opened);
-					} else { outcome = self.broken(id, "what was fetched could not be stored"); }
+					} else if (got < 0LL) { outcome = self.broken(id, "what was fetched could not be stored"); }
 				}
 				StorePaths.remove(part);
-				self.arrivedBytes += self.received - before;
-				if (self.whole(id)) { self.takenId(id); }
-				else if (outcome == "error") { self.deferDownload(id); }
+				if (self.pinnedCloud(id) == null) { continue; }
+				if (outcome == "error") { self.deferDownload(id); }
 				else if (outcome == "full") {
 					self.cramped = true;
 					self.roomDue = MonotonicClock.milliseconds() + (long long)self.followSeconds * 1000LL;
@@ -444,7 +538,7 @@ class Engine {
 		}
 	}
 
-	private string pinsFile() { return self.store.temporary("../pins"); }
+	private string pinsFile() { return self.store.control("pins"); }
 
 	public void loadPins() {  // the ones added by hand, beside the declared ones
 		for line in Strings.split(FileSystem.readText(self.pinsFile()), "\n") {
@@ -468,13 +562,54 @@ class Engine {
 				continue;
 			}
 			StoreFile? held = StoreFile.open(child);
-			if (held != null && held.attribute("state") == "cloud" && !held.attribute("id").isEmpty()) { self.queue(held.attribute("id"), held); }
+			if (held == null) { continue; }
+			var state = held.tryAttribute("state");
+			if (state == "local") { continue; }
+			string id = held.attribute("id");
+			if (id.isEmpty()) { continue; }
+			if (self.pending.has(id)) {
+				var pin = self.pending.get(id);
+				if (pin.listed) { continue; }  // nested pins
+				if (state == "cloud") { pin.missing = held.lacking(); }
+				else if (!self.stillIndexed(child, id)) { continue; }
+				pin.initial = pin.missing;
+				self.queuedBytes += pin.missing;
+				pin.listed = true;
+			} else if (state == "cloud") {
+				self.queue(id, held, true);
+			}
 		}
 	}
 
-	private void queue(string id, StoreFile file) {  // a pinned file to download, and how much of it is not here
+	// Missing state cannot prove a download finished. Keep the old estimate
+	// only while the pinned name and the attached store's ID still agree.
+	private bool stillIndexed(string path, string id) {
+		if (self.store.unavailable(self.store.logical(path))) { return false; }
+		var named = FileHandle.inspectExact(path);
+		var indexed = FileHandle.inspectExact(self.store.contents(id));
+		return named.ok() && indexed.ok() && named.value().sameObject(indexed.value());
+	}
+
+	private void queue(string id, StoreFile file, bool listed = false) {  // a pinned file to download, and how much of it is not here
+		long long missing = file.lacking();
+		var pin = EnginePinnedFile(missing);
+		pin.listed = listed;
 		self.wanted.push(id);
-		self.queuedBytes += file.lacking();
+		self.pending.put(id, pin);
+		self.queuedBytes += missing;
+	}
+
+	// Reads and background downloads satisfy the same pin. Overlapping
+	// requests only advance the total by the bytes no longer missing.
+	private void accountFor(EnginePinnedFile pin, long long left, bool restart = false) {
+		if (restart || left > pin.initial) {
+			self.queuedBytes += left - pin.initial;
+			self.arrivedBytes -= pin.initial - pin.missing;
+			pin.initial = left;
+		} else {
+			self.arrivedBytes += pin.missing - left;
+		}
+		pin.missing = left;
 	}
 
 	private bool downloadReady(string id) { return !self.downloadDue.has(id) || MonotonicClock.milliseconds() >= self.downloadDue.get(id); }
@@ -493,6 +628,7 @@ class Engine {
 	}
 
 	private void deferDownload(string id) {  // try again after a growing pause, behind the files that have not failed
+		if (!self.pending.has(id)) { return; }  // already satisfied or unpinned
 		int strikes = self.downloadStrikes.getOrDefault(id, 0);
 		int shift = strikes < 7 ? strikes : 7;
 		long long pause = (long long)self.downloadRetrySeconds * 1000LL << shift;
@@ -513,7 +649,10 @@ class Engine {
 		}
 	}
 
-	private void takenId(string id) {  // this wanted file is done with; with the last one the count starts over
+	private void takenId(string id, bool downloaded = false) {  // with the last file the count starts over
+		if (!self.pending.has(id)) { return; }
+		self.accountFor(self.pending.get(id), 0LL, !downloaded);
+		self.pending.remove(id);
 		self.clearDownloadFailure(id);
 		self.wanted.removeAll(id);
 		if (self.wanted.length > 0) { return; }
@@ -521,26 +660,56 @@ class Engine {
 		self.arrivedBytes = 0LL;
 	}
 
-	private bool whole(string id) {
+	// Check before starting a pin and again after a piece or batch lands. A
+	// local writer can win during the transfer. A successful download or an
+	// unpin already removed the pending entry and must not emit another event.
+	private StoreFile? pinnedCloud(string id) {
+		if (!self.pending.has(id)) { return null; }
 		StoreFile? file = self.store.file(id);
-		if (file == null) { return true; }
-		bool here = file.attribute("state") != "cloud";
-		file.close();
-		return here;
+		if (file != null) {
+			var state = file.tryAttribute("state");
+			if (state == "cloud") { return file; }
+			file.close();
+			if (state != "local") {
+				self.broken(id, "cannot determine whether the file is local");
+				self.deferDownload(id);
+				return null;
+			}
+		} else if (self.store.knows(id)) {
+			self.broken(id, "cannot open the pinned file");
+			self.deferDownload(id);
+			return null;
+		}
+		string reason = file == null ? "no longer in the store" : "already on disk";
+		self.history.record("SKIPPED", f"{self.displayPath(id)} ({reason})");
+		self.takenId(id);
+		return null;
 	}
 
 	// Everything in the pinned folders that is not downloaded.
 	private void wantAll() {
-		self.wanted.clear();
-		self.downloadDue.clear();
-		self.downloadStrikes.clear();
-		self.downloadFailed.clear();
 		self.queuedBytes = 0LL;
 		self.arrivedBytes = 0LL;
 		self.store.fresh.clear();
 		for pin in self.pins {
 			if (!self.store.unavailable(pin) && FileSystem.isDir(self.store.real(pin))) { self.want(self.store.real(pin)); }
 		}
+		// Compact in place. Surviving pins retain their retry deadlines without
+		// a second queue or an index of the entire tree.
+		int kept = 0;
+		for (int index = 0; index < self.wanted.length; index++) {
+			string id = self.wanted.get(index);
+			var item = self.pending.get(id);
+			if (!item.listed) {
+				self.clearDownloadFailure(id);
+				self.pending.remove(id);
+				continue;
+			}
+			item.listed = false;
+			if (kept != index) { self.wanted.set(kept, id); }
+			kept++;
+		}
+		while (self.wanted.length > kept) { self.wanted.remove(self.wanted.length - 1); }
 	}
 
 	// Files the Drive just added or changed: the ones in pinned folders are downloaded too.
@@ -552,8 +721,13 @@ class Engine {
 			string path = self.store.filePath(id);
 			string logical = path.isEmpty() ? "" : self.store.logical(path);
 			if (logical.isEmpty() || !self.pinned(logical) || self.store.unavailable(logical)) { continue; }
-			if (self.wanted.contains(id)) {
+			if (self.pending.has(id)) {
 				self.clearDownloadFailure(id);  // changed on the Drive: try again now
+				StoreFile? changed = self.store.file(id);
+				if (changed != null) {
+					self.accountFor(self.pending.get(id), changed.lacking(), true);
+					changed.close();
+				}
 				continue;
 			}
 			StoreFile? file = self.store.file(id);
@@ -569,13 +743,10 @@ class Engine {
 		if (self.pinnedFlight != null || self.batchFlight != null) { return; }
 		while (self.wanted.length > 0 && self.hasReadyDownload()) {
 			self.advanceReady();
-			if (self.several > 1 && self.beginTogether()) { return; }
+			if (!self.bandwidth.limited() && self.several > 1 && self.beginTogether()) { return; }
 			string id = self.wanted.get(0);
-			StoreFile? file = self.store.file(id);
-			if (file == null || file.attribute("state") != "cloud") {
-				self.takenId(id);
-				continue;
-			}
+			StoreFile? file = self.pinnedCloud(id);
+			if (file == null) { continue; }
 			long long missing = file.firstMissing(0LL);
 			file.close();
 			self.startFetch(null, "", id, missing < 0LL ? 0LL : missing, missing < 0LL ? 1LL : self.piece);
@@ -612,7 +783,8 @@ class Engine {
 				string id = parts.get(2);
 				string path = self.store.filePath(id);
 				if (path.isEmpty() || self.pinned(self.store.logical(path))) { continue; }
-				long long size = parts.get(1).toLong();
+				long long size = DriveFile.byteCount(parts.get(1));
+				if (size < 0LL) { continue; }
 				if (freed < need) {
 					StoreFile? file = self.store.file(id, true);
 					if (file != null && file.evict()) {
@@ -633,10 +805,11 @@ class Engine {
 		for candidate in kept {
 			if (extra >= excess) { break; }
 			Vector<string> parts = Strings.split(candidate, "/");
+			long long size = DriveFile.byteCount(parts.get(1));
+			if (size < 0LL) { continue; }
 			StoreFile? file = self.store.file(parts.get(2), true);
 			if (file != null && file.evict()) {
 				given++;
-				long long size = parts.get(1).toLong();
 				bytes += size;
 				extra += size;
 			}
@@ -662,15 +835,21 @@ class Engine {
 	}
 
 	// Carry out a request whose reader is allowed.
-	private void perform(Channel door, Vector<string> words) {
+	private void perform(LocalRecordChannel door, Vector<string> words) {
 		if (words.get(0) == "open") { door.send(f"opened {words.get(1)} {self.admit(words.get(2), words.get(3).toInt())}"); }
-		else { self.startFetch(door, words.get(1), words.get(2), words.get(3).toLong(), words.get(4).toLong()); }
+		else { self.startFetch(door, words.get(1), words.get(2), DriveFile.byteCount(words.get(3)), DriveFile.byteCount(words.get(4))); }
 	}
 
-	private void refuse(Channel door, Vector<string> words) { door.send(f"{words.get(0) == "open" ? "opened" : "done"} {words.get(1)} denied"); }
+	private void refuse(LocalRecordChannel door, Vector<string> words) { door.send(f"{words.get(0) == "open" ? "opened" : "done"} {words.get(1)} denied"); }
 
-	private void answer(Channel door, string message) {
-		if (Channel.greeted(message) > 0) { self.doorSpeaks = Channel.greeted(message); }
+	private void answer(LocalRecordChannel door, string message) {
+		int version = DoorProtocol.greeted(message);
+		if (version > 0) { self.doorSpeaks = version; return; }
+		if (message.startsWith("cancel ") && self.doorSpeaks == self.speaks) {
+			Vector<string> parts = Strings.split(message, " ");
+			if (parts.length == 2 && !parts.get(1).isEmpty()) { self.abandonDoorFetches(parts.get(1)); }
+			return;
+		}
 		if (message.startsWith("note ") && self.doorSpeaks == self.speaks) {
 			self.uploader.note(message.substring(5, message.length - 5));
 			return;
@@ -684,7 +863,10 @@ class Engine {
 			if (parts.length == 3) { self.store.relocated("", parts.get(1), parts.get(2)); }
 			return;
 		}
-		Vector<string> words = Strings.split(message, " ");
+		int imageStart = message.indexOf("\t");
+		string request = imageStart < 0 ? message : message.substring(0, imageStart);
+		string image = imageStart < 0 ? "" : message.substring(imageStart + 1, message.length - imageStart - 1);
+		Vector<string> words = Strings.split(request, " ");
 		bool opening = words.length == 4 && words.get(0) == "open";
 		if (!opening && !(words.length == 6 && words.get(0) == "fetch")) { return; }
 		if (self.doorSpeaks != self.speaks) {  // a mount from another version: its requests may not mean what they say
@@ -697,8 +879,14 @@ class Engine {
 			door.send(f"{opening ? "opened" : "done"} {words.get(1)} error");
 			return;
 		}
-		Reader who = self.readers.identify(words.get(opening ? 3 : 5).toInt());
-		string verdict = self.readers.verdict(who, words.get(2), opening ? 0LL : words.get(4).toLong());
+		long long offset = opening ? 0LL : DriveFile.byteCount(words.get(3));
+		long long length = opening ? 0LL : DriveFile.byteCount(words.get(4));
+		if (offset < 0LL || length < 0LL || length > 9223372036854775807LL - offset) {
+			door.send(f"done {words.get(1)} error");
+			return;
+		}
+		Reader who = self.readers.identify(words.get(opening ? 3 : 5).toInt(), image);
+		string verdict = self.readers.verdict(who, words.get(2), length);
 		if (verdict == "ok") {
 			self.perform(door, words);
 		} else if (verdict == "denied" || self.askCommand.isEmpty()) {
@@ -717,12 +905,12 @@ class Engine {
 				self.refuse(door, words);
 				return;
 			}
-			self.held.push(EngineHeld(who.key, message, MonotonicClock.milliseconds()));
+			self.held.push(EngineHeld(who.key, request, MonotonicClock.milliseconds()));
 		}
 	}
 
 	// Someone answered for a reader, or took too long: its waiting requests go ahead or fail.
-	private void settle(Channel? door, string key, bool timedOut) {
+	private void settle(LocalRecordChannel? door, string key, bool timedOut) {
 		Vector<EngineHeld> still = [];
 		long long now = MonotonicClock.milliseconds();
 		for waiting in self.held {
@@ -762,7 +950,7 @@ class Engine {
 	}
 
 	// One line from the command line: what it asks, and the answer.
-	public string command(Channel? door, string message) {
+	public string command(LocalRecordChannel? door, string message) {
 		Vector<string> fields = Strings.split(message, "\t");
 		if (fields.length == 4 && fields.get(0) == "take") {
 			if (!self.isSafeExternalSource(fields.get(2)) || !Volumes.isValidRelativePath(fields.get(3), false)) { return "invalid path\n"; }
@@ -1022,7 +1210,7 @@ class Engine {
 		return false;
 	}
 
-	private void syncPlacements(Channel? door) {
+	private void syncPlacements(LocalRecordChannel? door) {
 		if (door != null && door.isOpen()) {
 			for (int index = 0; index < self.store.volumes.paths.length; index++) {
 				door.send(f"placed\t{index}\t{self.store.volumes.paths.get(index)}");
@@ -1046,11 +1234,12 @@ class Engine {
 
 	public void run() {
 		// Two engines on one store would each send what the other already sent.
-		if (!StorePaths.lock(self.store.temporary("../engine.lock"))) { throw "Another engine is already working on this store"; }
+		var acquired = AdvisoryFileLock.acquire(self.store.control("engine.lock"));
+		if (!acquired.ok()) { throw "Another engine is already working on this store"; }
+		self.storeLock = acquired.value();
 		string runtimeDir = PathTools.dirname(self.socket);
 		if (!runtimeDir.isEmpty() && runtimeDir != ".") {
-			FileSystem.mkdirp(runtimeDir, 0o700);
-			FileSystem.chmod(runtimeDir, 0o700);
+			DoorProtocol.prepareRuntime(runtimeDir);
 		}
 		StorePaths.writeAtomic(self.socket.replace("door.sock", "progress"), f"engine {Platform.pid()}\nstarting yes\n", 0o600);  // the scan takes a while on a slow disk
 		long long began = MonotonicClock.milliseconds();
@@ -1069,19 +1258,20 @@ class Engine {
 		}
 		self.wantAll();
 		long long listed = MonotonicClock.milliseconds();
-		Channel? control = Channel.listen(self.socket.replace("door.sock", "engine.sock"));
+		LocalRecordChannel? control = LocalRecordChannel.listen(self.socket.replace("door.sock", "engine.sock"));
 		if (control == null) { throw "Cannot listen for commands"; }
 		Console.error(f"btrdrive: ready for commands after {listed - began} ms: {scanned - began} ms reading {self.store.folderCount()} folders and counting the files, {listed - scanned} ms listing what the pinned folders lack ({self.wanted.length} files)");
-		Channel listener = control;
-		Channel? door = null;
+		LocalRecordChannel listener = control;
+		LocalRecordChannel? door = null;
 		while (true) {
+			self.refreshBandwidth(runtimeDir);
 			if (door == null || !door.isOpen()) {
-				if (self.fetchFlights.length > 0) { self.abandonDoorFetches(); }
-				door = Channel.connect(self.socket);
-				self.doorSpeaks = Channel.silent();
+				if (self.fetchFlights.length > 0 || self.held.length > 0) { self.abandonDoorFetches(); }
+				door = LocalRecordChannel.connect(self.socket);
+				self.doorSpeaks = DoorProtocol.silent();
 				self.strangerSaid = false;
 				if (door != null) {
-					door.send(f"hello {self.speaks}");
+					door.send(DoorProtocol.greeting(self.speaks));
 					self.syncPlacements(door);
 				}
 			}
@@ -1106,10 +1296,10 @@ class Engine {
 			}
 			long long wait = self.due - MonotonicClock.milliseconds();
 			bool busy = self.online && !self.paused && !self.mirror.listingWhole() && self.pinnedFlight == null && self.batchFlight == null && self.hasReadyDownload() && MonotonicClock.milliseconds() >= self.roomDue;  // pinned files to fetch: start beside the engine
-			bool thumbBusy = self.online && !self.mirror.listingWhole() && self.thumbnails.hasWork();
+			bool thumbBusy = self.online && !self.mirror.listingWhole() && self.thumbnails.hasWork() && (!self.bandwidth.limited() || !self.downloading());
 			bool active = self.downloading() || self.uploader.sending();
 			// While transfers run beside the engine, poll frequently and answer the mount and commands in between.
-			int ready = Channel.wait(door == null ? -1 : door.handle(), listener.handle(), -1, self.behind || busy || thumbBusy || (self.online && self.uploader.unfinished) ? 0 : active ? 50 : door == null ? 500 : wait < 0LL ? 0 : wait > 1000LL ? 1000 : (int)wait);
+			int ready = LocalRecordChannel.wait(door, listener, -1, self.behind || busy || thumbBusy || (self.online && self.uploader.unfinished) ? 0 : active ? 50 : door == null ? 500 : wait < 0LL ? 0 : wait > 1000LL ? 1000 : (int)wait);
 			if ((ready & 1) != 0 && door != null) {
 				while (door.isOpen()) {
 					string message = door.receive();
@@ -1118,11 +1308,10 @@ class Engine {
 				}
 			}
 			if ((ready & 2) != 0) {
-				Channel? asking = listener.accept();
+				LocalRecordChannel? asking = listener.accept();
 				if (asking != null) {
-					Channel.wait(asking.handle(), -1, -1, 500);
-					string message = asking.receive();
-					if (!message.isEmpty()) { asking.send(self.command(door, message)); }
+					string message = asking.receiveWithin(500);
+					if (!message.isEmpty() && asking.send(self.command(door, message))) { asking.flushWithin(200); }
 					asking.close();
 				}
 			}
@@ -1135,6 +1324,10 @@ class Engine {
 				self.online = false;  // tried again when the feed is next read
 			}
 			self.tell(door != null && door.isOpen());
+			if (!self.history.flush() && !self.historyFailed) {
+				Console.error("btrdrive: could not write transfer history");
+				self.historyFailed = true;
+			}
 			if (busy && ready == 0) { self.startPinned(); }
 			else if (thumbBusy && ready == 0) { self.thumbnails.step(self.api, self.store); }
 			if (MonotonicClock.milliseconds() >= self.evictDue) {

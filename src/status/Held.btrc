@@ -1,3 +1,4 @@
+import Library.Core.Text.Strings;
 import Library.Core.Time.DateTime;
 import Library.System.FileSystem;
 
@@ -21,10 +22,18 @@ class HeldEntry {
 		if (fields.length < 7) { return null; }
 		HeldEntry entry = HeldEntry();
 		entry.source = fields.get(0);
-		entry.wasModified = fields.get(1).toLong();
-		entry.wasSize = fields.get(2).toLong();
-		entry.nowModified = fields.get(3).toLong();
-		entry.nowSize = fields.get(4).toLong();
+		var wasModified = Strings.parseInt64(fields.get(1));
+		if (!wasModified.ok || wasModified.value < -1LL) { return null; }
+		entry.wasModified = wasModified.value;
+		var wasSize = Strings.parseInt64(fields.get(2));
+		if (!wasSize.ok || wasSize.value < -1LL) { return null; }
+		entry.wasSize = wasSize.value;
+		var nowModified = Strings.parseInt64(fields.get(3));
+		if (!nowModified.ok || nowModified.value < -1LL) { return null; }
+		entry.nowModified = nowModified.value;
+		var nowSize = Strings.parseInt64(fields.get(4));
+		if (!nowSize.ok || nowSize.value < -1LL) { return null; }
+		entry.nowSize = nowSize.value;
 		entry.entries = fields.get(5).toInt();
 		entry.path = fields.get(6);
 		return entry;

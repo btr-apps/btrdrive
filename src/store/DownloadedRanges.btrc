@@ -1,0 +1,70 @@
+import Library.Core.Bytes;
+
+// APFS and NTFS can report allocated runs containing unwritten bytes.
+// Only ranges actually committed for this file can authorize a read.
+// Keep a bounded list of sorted, disjoint [start, end) pairs on the inode.
+// Each Drive revision has its own inode. Forgetting a run only causes a refetch.
+class DownloadedRanges {
+	private Bytes runs;
+	private long long size;
+
+	class int limit() { return 2048; }
+
+	public DownloadedRanges(Bytes data, long long size) {
+		self.size = size;
+		self.runs = data;
+		if (!self.valid()) { self.runs = Bytes(); }
+	}
+
+	private long long at(int index) { return (long long)self.runs.readU64LE(index); }
+
+	private bool valid() {
+		if (self.runs.length % 16 != 0 || self.runs.length > DownloadedRanges.limit()) { return false; }
+		long long previous = -1LL;
+		for (int i = 0; i < self.runs.length; i += 16) {
+			long long start = self.at(i);
+			long long end = self.at(i + 8);
+			if (start <= previous || end <= start || end > self.size) { return false; }
+			previous = end;
+		}
+		return true;
+	}
+
+	public long long firstMissing(long long offset) {
+		for (int i = 0; i < self.runs.length; i += 16) {
+			if (self.at(i) > offset) { break; }
+			if (self.at(i + 8) > offset) { return self.at(i + 8); }
+		}
+		return offset;
+	}
+
+	public long long firstPresent(long long offset) {
+		for (int i = 0; i < self.runs.length; i += 16) {
+			if (self.at(i) > offset) { return self.at(i); }
+			if (self.at(i + 8) > offset) { return offset; }
+		}
+		return self.size;
+	}
+
+	public Bytes adding(long long start, long long end) {
+		if (start < 0LL || start >= end || end > self.size) { throw "Invalid downloaded range"; }
+		int left = 0;
+		while (left < self.runs.length && self.at(left + 8) < start) { left += 16; }
+		int right = left;
+		while (right < self.runs.length && self.at(right) <= end) {
+			if (self.at(right) < start) { start = self.at(right); }
+			if (self.at(right + 8) > end) { end = self.at(right + 8); }
+			right += 16;
+		}
+		var updated = Bytes();
+		// Preserve the downloaded prefix as well as the just-written range.
+		if (left == DownloadedRanges.limit()) { left -= 16; }
+		updated.appendSlice(self.runs, 0, left);
+		updated.appendU64LE((unsigned long long)start);
+		updated.appendU64LE((unsigned long long)end);
+		int remaining = self.runs.length - right;
+		if (remaining > DownloadedRanges.limit() - updated.length) { remaining = DownloadedRanges.limit() - updated.length; }
+		updated.appendSlice(self.runs, right, remaining);
+		return updated;
+	}
+}

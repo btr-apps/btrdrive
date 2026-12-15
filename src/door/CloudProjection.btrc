@@ -1,0 +1,140 @@
+import Library.Core.Bytes;
+import Library.System.CloudFiles.CloudFileEvent;
+import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
+
+import ../remote/DriveFile.btrc;
+import ../store/Store.btrc;
+import ../store/StoreFile.btrc;
+import ../store/Volumes.btrc;
+
+// Rules for matching a Windows placeholder to an entry in the Drive store.
+class CloudProjection {
+	class bool separate(string first, string second) {
+		string a = first.replace("\\", "/").toLower() + "/";
+		string b = second.replace("\\", "/").toLower() + "/";
+		return !a.startsWith(b) && !b.startsWith(a);
+	}
+
+	class bool valid(string path) {
+		if (!Volumes.isValidRelativePath(path)) { return false; }
+		Bytes raw = Bytes.fromString(path);
+		for (int i = 0; i < raw.length; i++) {
+			int c = raw.get(i);
+			if (c < 32 || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') { return false; }
+		}
+		for part in Strings.split(path, "/") {
+			if (part.endsWith(".") || part.endsWith(" ")) { return false; }
+			string name = Strings.split(part, ".").get(0).trim().toLower();
+			if (name == "con" || name == "prn" || name == "aux" || name == "nul") { return false; }
+			if (name.length == 4 && (name.startsWith("com") || name.startsWith("lpt")) && name.charAt(3) >= '0' && name.charAt(3) <= '9') { return false; }
+		}
+		return true;
+	}
+
+	class bool validRange(CloudFileEvent event) { return event.offset >= 0LL && event.offset % 4096LL == 0LL && event.length > 0LL && event.offset < event.size && event.length <= event.size - event.offset && (event.length % 4096LL == 0LL || event.length == event.size - event.offset); }
+
+	// One cancellation can retire several fetch tokens. The provider reissues
+	// any surviving parts with new tokens, after sending the cancellation.
+	class bool cancelled(CloudFileEvent fetch, long long next, CloudFileEvent cancel) {
+		if (fetch.transferKey != cancel.transferKey || fetch.requestKey != cancel.requestKey) { return false; }
+		if (cancel.offset < 0LL || cancel.length <= 0LL || next < fetch.offset || next >= fetch.size) { return false; }
+		long long end = fetch.offset + fetch.length;
+		return next < end && cancel.offset < end && next - cancel.offset < cancel.length;
+	}
+
+	class string identity(StoreFile file) {
+		string id = file.attribute("id");
+		string? revision = file.tryAttribute("revision");
+		if (!DriveFile.isValidId(id) || revision == null) { return ""; }
+		return id + "\t" + revision;
+	}
+
+	class bool matches(CloudFileEvent event, StoreFile file) { return !event.identity.isEmpty() && event.identity.isNulFreeUtf8() && event.identity.toString() == CloudProjection.identity(file); }
+}
+
+// Never open a partially hydrated placeholder for a normal read. The
+// provider pins a fully local version while we stage one chunk per turn.
+class CloudLocalEdit {
+	private Store store;
+	private CloudFileEvent event;
+	private StoreFile? prior;
+	private string target;
+	private string staged = "";
+	private FileHandle output;
+	private long long offset = 0LL;
+	private bool identical = false;
+	private string originalShape = "";
+	private string originalRevision = "";
+
+	class string origin(CloudFileEvent event) { return f"{event.fileId}\t{event.identity.toString()}"; }
+
+	public CloudLocalEdit(Store store, CloudFileEvent event, StoreFile? prior) {
+		self.store = store;
+		self.event = event;
+		self.target = store.real(event.path);
+		self.prior = prior;
+		if (prior == null) {
+			var status = FileSystem.inspectExact(self.target);
+			if (!event.identity.isEmpty() || status.ok() || status.error().kind() != FS_NOT_FOUND) {
+				throw f"Cannot match the Windows copy of {event.path} to the store";
+			}
+		} else {
+			self.originalShape = prior.shape();
+			self.originalRevision = prior.attribute("revision");
+			self.identical = prior.size() == event.size && prior.attribute("state") == "local";
+		}
+		string path = store.temporary(f"windows-{event.fileId}");
+		// A previous interrupted copy is disposable. Never truncate a hard
+		// link or follow a substituted name to an unrelated file.
+		if (!StorePaths.writeAtomic(path, "")) { throw f"Cannot stage {event.path}"; }
+		self.staged = path;
+		var opened = FileHandle.openExact(path, true);
+		if (!opened.ok()) { throw f"Cannot open the staged copy of {event.path}"; }
+		self.output = opened.value();
+	}
+
+	public void __del__() {
+		if (!self.staged.isEmpty()) { StorePaths.remove(self.staged); }
+	}
+
+	private bool publish() {
+		if (self.output.sync() != null || !self.output.close().ok()) { return false; }
+		var replacement = StoreFile.open(self.staged, true);
+		if (replacement == null) { return false; }
+		var prior = self.prior;
+		string id = "";
+		if (prior != null) {
+			var current = StoreFile.open(self.target);
+			if (current == null || current.number() != prior.number() || current.shape() != self.originalShape || current.attribute("revision") != self.originalRevision || !prior.copyMetadataTo(replacement)) { return false; }
+			id = prior.attribute("id");
+			if (!id.isEmpty() && !DriveFile.isValidId(id)) { return false; }
+		}
+		if (!replacement.setAttribute("state", "local") || !replacement.setAttribute("windows", CloudLocalEdit.origin(self.event))) { return false; }
+		if (replacement.attribute("synced") == replacement.shape() && !replacement.setModified(replacement.modified() + 1LL)) { return false; }
+		if (!replacement.synchronize() || !StorePaths.append(self.store.journal("journal"), "changed " + self.event.path)) { return false; }
+		replacement.close();
+		if (prior == null) {
+			if (FileSystem.renameNoReplace(self.staged, self.target) != RENAME_NO_REPLACE_RENAMED) { return false; }
+		} else if (!StorePaths.rename(self.staged, self.target)) { return false; }
+		self.staged = "";
+		if (id.isEmpty()) { return true; }
+		string index = Volumes.idLink(self.store.volumes.root, id);
+		string link = self.store.temporary(f"index-{self.event.fileId}");
+		return StorePaths.link(self.target, link) && StorePaths.rename(link, index);
+	}
+
+	public bool append(Bytes block) {
+		if (block.isEmpty()) {
+			if (self.offset != self.event.size || (!self.identical && !self.publish())) { throw f"Cannot commit the local edit to {self.event.path}"; }
+			return false;
+		}
+		if (block.length > self.event.size - self.offset || self.output.writeAt(self.offset, block) != null) { throw f"Cannot stage the local edit to {self.event.path}"; }
+		var prior = self.prior;
+		if (self.identical && prior != null && !block.equals(prior.tryRead(self.offset, block.length))) { self.identical = false; }
+		self.offset += block.length;
+		return true;
+	}
+}

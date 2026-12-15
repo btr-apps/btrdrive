@@ -1,6 +1,7 @@
 //! BTRDrive status window coordinator (< 450 LOC), composing focused
 //! dark-studio controllers well under `warn_class_loc = 500`.
 
+import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.Core.Commands.Command;
 import Library.Core.Commands;
@@ -446,7 +447,14 @@ class StatusWindow implements IApplicationWork, IStatusUiHost, IStatusWorkerHost
 
 	public void onAuthStateUpdated(bool inProgress, string url, string message) { self.setAuthBannerState(inProgress, url, message, true); }
 
-	public void onRefreshCompleted(DriveProgress progress, string heldText, Vector<HeldEntry> entries) { self.applyState(progress, heldText, entries, true); }
+	public void onRefreshCompleted(DriveProgress progress, string heldText, Vector<HeldEntry> entries, int bandwidth) {
+		self._bridge.restoreBandwidth(bandwidth);
+		self.applyState(progress, heldText, entries, true);
+	}
+
+	public void onStatusWriteFailed(string message) { self._activityLog.appendEvent("ERROR", message); }
+
+	public void onTransferActivity(Bytes lines) { self._activityLog.controller().appendBytes(lines); }
 
 	public void onActivityWindowClosed() { self.syncMenuBar(); }
 
@@ -713,7 +721,7 @@ class StatusWindow implements IApplicationWork, IStatusUiHost, IStatusWorkerHost
 	public void run() {
 		if (!self._window.isOpen()) { GUI.requestQuit(); return; }
 		self._contextScope.pollCompletion();
-		self._worker.drain(self, self._held.model().visible);
+		self._worker.drain(self, self._held.model().visible, self._bridge.isSandboxMode());
 		if (!self._bridge.isSandboxMode()) { self._worker.schedulePeriodicRefresh(self._held.model().visible || self._current.held); }
 		self._timer = GUI.postAfter(1.0, self);
 	}

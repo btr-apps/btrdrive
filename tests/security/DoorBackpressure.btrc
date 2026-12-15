@@ -1,0 +1,39 @@
+import Library.Core.Time.Timer;
+import Library.Net.IPC.LocalRecordChannel;
+
+import testkit.Check;
+import ../../src/door/DoorProtocol.btrc;
+
+class DoorBackpressure {
+	// Hold the reader still until a full command is declined, then resume
+	// it while the mount has both a cancellation and a new fetch to send.
+	class void run(LocalRecordChannel door, LocalRecordChannel engine) {
+		int accepted = 0;
+		long long deadline = MonotonicClock.deadlineAfter(2000LL);
+		while (door.send("cancel 11")) {
+			accepted++;
+			if (MonotonicClock.remaining(deadline) <= 0LL) { throw "the paused socket never filled"; }
+		}
+		Check.that(accepted > 0 && door.isOpen(), "the reader is busy and still connected");
+		var requests = DoorRequests();
+		string adjacent = "fetch 123 song 4096 4096 -1";
+		Check.that(requests.fetch(door, adjacent) && requests.fetch(door, "fetch 1 song 0 4096 -1"), "hold declined fetches");
+		requests.cancel(door, "1");
+		requests.cancel(door, "12");
+		requests.flush(door);
+		Check.that(requests.pending() && requests.cancelled() == 1, "only a previously sent fetch needs a cancellation");
+		int received = 0;
+		deadline = MonotonicClock.deadlineAfter(2000LL);
+		while (received < accepted + 2) {
+			if (MonotonicClock.remaining(deadline) <= 0LL) { throw "queued door requests did not drain"; }
+			requests.flush(door);
+			door.flush();
+			string message = engine.receive();
+			if (message.isEmpty()) { continue; }
+			string expected = received < accepted ? "cancel 11" : received == accepted ? "cancel 12" : adjacent;
+			Check.equal(message, expected, "deliver the cancellation first and preserve the neighboring ticket");
+			received++;
+		}
+		Check.that(!requests.pending() && door.flush() && engine.receive().isEmpty(), "retry each declined command exactly once");
+	}
+}
