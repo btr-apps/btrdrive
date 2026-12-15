@@ -197,12 +197,15 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		if (emptied && guard == null) { reply.fail(UserspaceError.io()); return; }
 		StoreFile? opened = writing ? self.reopen(node, flags) : probe;
 		if (opened == null) {
-			reply.fail(UserspaceError.fromNative(StoreHost.lastErrno()));
+			var error = UserspaceError.fromNative(StoreHost.lastErrno());
+			if (guard != null) { guard.close(); }
+			reply.fail(error);
 			return;
 		}
 		if (guard != null) {
-			if (!opened.setAttribute("state", "local")) { reply.fail(UserspaceError.io()); return; }
+			bool published = opened.setAttribute("state", "local");
 			guard.close();
+			if (!published) { reply.fail(UserspaceError.io()); return; }
 		}
 		long handle = (long)opened.held.handle();
 		DoorOpen open = DoorOpen(opened, opened.attribute("id"), false);
@@ -332,10 +335,17 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 					return;
 				}
 				var guard = probe.lockCloudWrite(self.store + "/tmp");
-				if (guard == null || !probe.setAttribute("state", "local")) { reply.fail(UserspaceError.io()); return; }
+				if (guard == null) { reply.fail(UserspaceError.io()); return; }
 				self.changed(node);
-				self.inner.change(reply, node, handle, changes);
+				// A failed truncate leaves holes. A failed timestamp change
+				// after a successful truncate still leaves a local empty file.
+				var result = self.inner.applyChanges(node, handle, changes);
+				bool published = result.resized && probe.setAttribute("state", "local");
 				guard.close();
+				var error = result.error;
+				if (error != null) { reply.fail(error); }
+				else if (!published) { reply.fail(UserspaceError.io()); }
+				else { self.inner.attributes(reply, node, handle); }
 				return;
 			}
 		}

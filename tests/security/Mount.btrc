@@ -9,6 +9,7 @@ import Library.System.Platform;
 import testkit.Check;
 import ../../src/door/Door.btrc;
 import ../../src/door/DoorProtocol.btrc;
+import ../../src/store/Store.btrc;
 import ../../src/store/StoreFile.btrc;
 
 // Record replies from the production Door. FSKit supplies no caller PID.
@@ -130,8 +131,23 @@ class MountContract implements IUserspaceChannel {
 		door.poll(-1, 1000);
 		self.ok("hydrated cloud read");
 		Check.equal(self.content, "hello", "read downloaded bytes instead of zeros");
+		var truncate = UserspaceChanges();
+		truncate.hasSize = true;
+		truncate.size = 0L;
+		door.change(UserspaceAttributesReply(self.request()), node, self.handle, truncate);
+		Check.that(self.status > 0 && sparse.size() == 8192LL && sparse.attribute("state") == "cloud", "a read-only truncate cannot publish missing bytes as local");
+		if (Platform.isMacOS()) { Check.that(!sparse.has(5LL, 1LL), "a failed truncate keeps missing ranges missing"); }
 		door.close(self.change(), node, self.handle);
 		self.ok("close cloud reader");
+		door.create(UserspaceCreateReply(self.request()), 1L, "other", 0o600, 2);
+		self.ok("create an unrelated file");
+		door.write(UserspaceWriteReply(self.request()), self.node, self.handle, 0L, Bytes.fromString("keep"));
+		self.ok("write the unrelated file");
+		door.change(UserspaceAttributesReply(self.request()), node, self.handle, truncate);
+		Check.that(self.status == UserspaceError.stale().native() && sparse.attribute("state") == "cloud" && FileSystem.readText(root + "/tree/other") == "keep", "a mismatched handle cannot truncate another file");
+		door.close(self.change(), self.node, self.handle);
+		self.ok("close the unrelated file");
+		door.forget(self.node, 1L);
 		if (Platform.isMacOS()) {
 			Check.that(sparse.evict(), "closing the last cloud reader releases its shared lease");
 			Check.that(!sparse.has(0LL, 5LL), "eviction forgets previously downloaded bytes");
@@ -142,20 +158,27 @@ class MountContract implements IUserspaceChannel {
 		string work = root + "/tmp";
 		var guard = sparse.lockCloudWrite(work);
 		if (guard == null) { throw "Cannot lock the cloud placeholder"; }
+		var restarted = Store(root);
+		Check.that(guard.validate().ok(), "reopening the store keeps a held mutation lock in place");
 		string lockPath = guard.path();
 		guard.close();
 		Check.that(StorePaths.remove(lockPath) && FileSystem.mkdirp(lockPath) == 0, "refuse the mutation lock");
-		Check.that(sparse.commitDownload(work, 0LL, bytes, 5LL) < 0LL, "a download needs its mutation lock");
-		var truncate = UserspaceChanges();
-		truncate.hasSize = true;
-		truncate.size = 0L;
+		Check.that(sparse.commitDownload(restarted.temporary(""), 0LL, bytes, 5LL) < 0LL, "a download needs its mutation lock");
 		door.change(UserspaceAttributesReply(self.request()), node, 0L, truncate);
 		Check.that(self.status > 0 && sparse.size() == 8192LL && sparse.attribute("state") == "cloud", "a refused truncate leaves the placeholder unchanged");
 		Check.that(StorePaths.removeDirectory(lockPath), "allow cloud writes again");
+		Check.that(StorePaths.rename(path, path + "-moved") && FileSystem.writeText(path, "replacement"), "reuse the placeholder's old name");
 		door.change(UserspaceAttributesReply(self.request()), node, 0L, truncate);
-		self.ok("truncate a cloud file");
+		self.ok("truncate a renamed cloud file");
+		Check.equal(FileSystem.readText(path), "replacement", "the truncate follows the held file");
 		Check.that(sparse.size() == 0LL && sparse.attribute("state") == "local", "the empty file belongs to the writer");
 		Check.that(sparse.commitDownload(work, 0LL, bytes, 5LL) == 0LL && sparse.size() == 0LL, "a late response cannot extend the truncated file");
+		Check.that(sparse.resize(8192LL) && sparse.setAttribute("state", "cloud"), "reset the placeholder for a partial change");
+		truncate.hasModified = true;
+		truncate.modifiedNanoseconds = 1000000000L;
+		door.change(UserspaceAttributesReply(self.request()), node, 0L, truncate);
+		Check.that(self.status == UserspaceError.invalid().native() && sparse.size() == 0LL && sparse.attribute("state") == "local", "a bad timestamp does not undo a completed truncate");
+		Check.that(sparse.commitDownload(work, 0LL, bytes, 5LL) == 0LL, "a partial change releases the lock and rejects a late download");
 		sparse.close();
 		door.forget(node, 1L);
 		engine.close();
