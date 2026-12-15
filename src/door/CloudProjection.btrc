@@ -36,6 +36,15 @@ class CloudProjection {
 
 	class bool validRange(CloudFileEvent event) { return event.offset >= 0LL && event.offset % 4096LL == 0LL && event.length > 0LL && event.offset < event.size && event.length <= event.size - event.offset && (event.length % 4096LL == 0LL || event.length == event.size - event.offset); }
 
+	// One cancellation can retire several fetch tokens. The provider reissues
+	// any surviving parts with new tokens, after sending the cancellation.
+	class bool cancelled(CloudFileEvent fetch, long long next, CloudFileEvent cancel) {
+		if (fetch.transferKey != cancel.transferKey || fetch.requestKey != cancel.requestKey) { return false; }
+		if (cancel.offset < 0LL || cancel.length <= 0LL || next < fetch.offset || next >= fetch.size) { return false; }
+		long long end = fetch.offset + fetch.length;
+		return next < end && cancel.offset < end && next - cancel.offset < cancel.length;
+	}
+
 	class string identity(StoreFile file) {
 		string id = file.attribute("id");
 		string? revision = file.tryAttribute("revision");

@@ -362,13 +362,20 @@ class Engine {
 		else if (ticket.isEmpty()) { self.completePinned(id, outcome); }
 	}
 
-	private void abandonDoorFetches() {
-		for flight in self.fetchFlights {
-			DriveDownloading? going = flight.downloading;
-			if (going != null) { self.api.abandonDownload(going); self.limitedRangeActive = false; }
-			StorePaths.remove(flight.part);
+	// Tickets are scoped to one mount connection. A disconnected peer can
+	// never receive a pending reader decision, even if it reuses a ticket.
+	private void abandonDoorFetches(string ticket = "") {
+		for (int index = self.held.length - 1; index >= 0; index--) {
+			if (ticket.isEmpty() || self.held.get(index).message.startsWith(f"fetch {ticket} ")) { self.held.remove(index); }
 		}
-		self.fetchFlights.clear();
+		for (int index = self.fetchFlights.length - 1; index >= 0; index--) {
+			var flight = self.fetchFlights.get(index);
+			if (!ticket.isEmpty() && flight.ticket != ticket) { continue; }
+			if (flight.downloading != null) { self.limitedRangeActive = false; }
+			self.restartRange(flight);
+			StorePaths.remove(flight.part);
+			self.fetchFlights.remove(index);
+		}
 	}
 
 	private void landDownloads(LocalRecordChannel? door) {
@@ -734,6 +741,11 @@ class Engine {
 	private void answer(LocalRecordChannel door, string message) {
 		int version = DoorProtocol.greeted(message);
 		if (version > 0) { self.doorSpeaks = version; return; }
+		if (message.startsWith("cancel ") && self.doorSpeaks == self.speaks) {
+			Vector<string> parts = Strings.split(message, " ");
+			if (parts.length == 2 && !parts.get(1).isEmpty()) { self.abandonDoorFetches(parts.get(1)); }
+			return;
+		}
 		if (message.startsWith("note ") && self.doorSpeaks == self.speaks) {
 			self.uploader.note(message.substring(5, message.length - 5));
 			return;
@@ -1150,7 +1162,7 @@ class Engine {
 		while (true) {
 			self.refreshBandwidth(runtimeDir);
 			if (door == null || !door.isOpen()) {
-				if (self.fetchFlights.length > 0) { self.abandonDoorFetches(); }
+				if (self.fetchFlights.length > 0 || self.held.length > 0) { self.abandonDoorFetches(); }
 				door = LocalRecordChannel.connect(self.socket);
 				self.doorSpeaks = DoorProtocol.silent();
 				self.strangerSaid = false;

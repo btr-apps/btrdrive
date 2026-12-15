@@ -113,14 +113,25 @@ class MountHost {
 		if (index < self.ready.length) { self.ready.set(index, last); }
 	}
 
+	private void cancel(CloudFileEvent event) {
+		var engine = self.engine;
+		for ticket in self.waiting.keys() {
+			var read = self.waiting.get(ticket);
+			if (!CloudProjection.cancelled(read.event, read.offset, event)) { continue; }
+			self.waiting.remove(ticket);
+			if (engine != null) { engine.send(f"cancel {ticket}"); }
+		}
+		for (int index = self.ready.length - 1; index >= 0; index--) {
+			var read = self.ready.get(index);
+			if (CloudProjection.cancelled(read.event, read.offset, event)) { self.drop(index); }
+		}
+	}
+
 	private void handle(CloudFileEvent event) {
 		if (event.kind == CLOUD_FETCH) {
 			if (!self.fetch(event)) { self.session.complete(event, 1); }
 		} else if (event.kind == CLOUD_CANCEL) {
-			self.waiting.remove(f"{event.token}");
-			for (int index = 0; index < self.ready.length; index++) {
-				if (self.ready.get(index).event.token == event.token) { self.drop(index); break; }
-			}
+			self.cancel(event);
 		} else {
 			self.view.changed(event);
 		}
