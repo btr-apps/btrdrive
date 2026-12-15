@@ -177,6 +177,19 @@ class StoreFile {
 	// Put the first `length` bytes of the file `source` at `offset`.
 	public bool fill(long long offset, StoreFile source, long long length) { return self.copyRange(offset, source, 0LL, length); }
 
+	// Another read can finish this revision and admit a writer while the
+	// response is in flight. Return zero if local bytes have taken precedence,
+	// or -1 if the response cannot be committed.
+	public long long commitDownload(long long offset, StoreFile source, long long length) {
+		var state = self.tryAttribute("state");
+		if (state == "local") { return 0LL; }
+		if (state != "cloud" || offset < 0LL || length <= 0LL || offset > self.size() - length) { return -1LL; }
+		long long modified = self.modified();
+		if (!self.fill(offset, source, length)) { return -1LL; }
+		self.setModified(modified);
+		return length;
+	}
+
 	public bool synchronize() { return self.held.synchronize(); }
 }
 

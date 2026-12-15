@@ -406,6 +406,25 @@ class SecurityAndDurabilityContract {
 		Check.that(held.tryAttribute("state") == null, "a closed file reports a failed metadata read");
 	}
 
+	// A pinned batch and an on-demand read can both finish the same revision.
+	// A local edit between their replies still carries that revision.
+	private void lateDownload() {
+		string path = self.scratch + "/hydrated";
+		string part = self.scratch + "/response";
+		Check.that(StorePaths.writeAtomic(path, "edited") && StorePaths.writeAtomic(part, "remote"), "stage a local edit and a delayed download");
+		var target = StoreFile.open(path, true);
+		var source = StoreFile.open(part);
+		if (target == null || source == null) { throw "cannot open the download fixture"; }
+		Check.that(target.setAttribute("revision", "r1") && target.setAttribute("state", "local"), "the first download already made the file local");
+		string shape = target.shape();
+		Check.that(target.commitDownload(0LL, source, 6LL) == 0LL, "a late response contributes no downloaded bytes");
+		Check.that(target.shape() == shape && target.read(0LL, 6).toString() == "edited", "a delayed download preserves local content and time");
+		Check.that(target.removeAttribute("state") && target.commitDownload(0LL, source, 6LL) < 0LL, "missing state cannot authorize a download");
+		Check.equal(target.read(0LL, 6).toString(), "edited", "a failed state check leaves bytes untouched");
+		Check.that(target.setAttribute("state", "cloud") && target.commitDownload(0LL, source, 6LL) == 6LL, "a cloud file accepts its download");
+		Check.equal(target.read(0LL, 6).toString(), "remote", "the committed response is readable");
+	}
+
 	// Distinct Drive IDs can have canonically equivalent names. Keep the bytes of
 	// the local directory entry even when Drive wants a normalized spelling.
 	private void unicodeFilenameSync() {
@@ -727,6 +746,7 @@ class SecurityAndDurabilityContract {
 		if (mode == "all" || mode == "store") {
 			MountContract.run(self.scratch);
 			self.heldMetadata();
+			self.lateDownload();
 			self.unicodeFilenameSync();
 			self.storeUnicodeAndCrashRecovery();
 			self.rolling24hDeletionBrake();

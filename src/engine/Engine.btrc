@@ -248,6 +248,11 @@ class Engine {
 			StorePaths.remove(flight.part);
 			return self.broken(flight.id, "the file changed while it was being fetched");
 		}
+		var state = file.tryAttribute("state");
+		if (state != "cloud") {
+			StorePaths.remove(flight.part);
+			return state == "local" ? "ok" : self.broken(flight.id, "cannot determine whether the file is local");
+		}
 		long long missing = file.firstMissing(flight.at);
 		if (missing < 0LL || missing >= flight.last) {
 			StorePaths.remove(flight.part);
@@ -303,15 +308,13 @@ class Engine {
 			StorePaths.remove(flight.part);
 			return self.broken(flight.id, "what was fetched could not be stored");
 		}
-		long long got = flight.rangeEnd - flight.rangeStart;
-		long long modified = opened.modified();
-		if (!opened.fill(flight.rangeStart, fetched, got)) {
-			StorePaths.remove(flight.part);
-			return self.broken(flight.id, "what was fetched could not be stored");
-		}
-		opened.setModified(modified);  // the Drive's time, not the time of the download
+		long long got = opened.commitDownload(flight.rangeStart, fetched, flight.rangeEnd - flight.rangeStart);
 		fetched.close();
 		opened.close();
+		if (got <= 0LL) {
+			StorePaths.remove(flight.part);
+			return got == 0LL ? "ok" : self.broken(flight.id, "what was fetched could not be stored");
+		}
 		self.fetched += got;
 		self.received += got;
 		if (flight.ticket.isEmpty()) { self.arrivedBytes += got; }
@@ -487,13 +490,12 @@ class Engine {
 				StoreFile? opened = self.store.file(id, true);
 				StoreFile? fetched = StoreFile.open(part);
 				if (opened != null && fetched != null && opened.attribute("revision") == active.revisions.get(index)) {
-					long long modified = opened.modified();
-					if (opened.fill(0LL, fetched, active.sizes.get(index))) {
-						opened.setModified(modified);  // the Drive's time, not the time of the download
-						self.fetched += active.sizes.get(index);
-						self.received += active.sizes.get(index);
+					long long got = opened.commitDownload(0LL, fetched, active.sizes.get(index));
+					if (got > 0LL) {
+						self.fetched += got;
+						self.received += got;
 						outcome = self.finished(id, opened);
-					} else { outcome = self.broken(id, "what was fetched could not be stored"); }
+					} else if (got < 0LL) { outcome = self.broken(id, "what was fetched could not be stored"); }
 				}
 				StorePaths.remove(part);
 				self.arrivedBytes += self.received - before;
