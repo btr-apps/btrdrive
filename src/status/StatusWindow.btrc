@@ -1,6 +1,7 @@
 //! BTRDrive status window coordinator (< 450 LOC), composing focused
 //! dark-studio controllers well under `warn_class_loc = 500`.
 
+import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.Core.Commands.Command;
 import Library.Core.Commands;
@@ -451,7 +452,9 @@ class StatusWindow implements IApplicationWork, IStatusUiHost, IStatusWorkerHost
 		self.applyState(progress, heldText, entries, true);
 	}
 
-	public void onBandwidthWriteFailed() { self._activityLog.appendEvent("ERROR", "Could not save the transfer limit."); }
+	public void onStatusWriteFailed(string message) { self._activityLog.appendEvent("ERROR", message); }
+
+	public void onTransferActivity(Bytes lines) { self._activityLog.controller().appendBytes(lines); }
 
 	public void onActivityWindowClosed() { self.syncMenuBar(); }
 

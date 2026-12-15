@@ -30,6 +30,7 @@ exports = [
 	"status.StatusWidgets",
 	"status.StatusWindow",
 	"status.StatusWorker",
+	"status.TransferHistory",
 	"store.Store",
 	"store.StoreFile",
 	"store.Volumes"

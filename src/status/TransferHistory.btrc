@@ -1,0 +1,138 @@
+import Library.Core.Bytes;
+import Library.Core.Time.DateTime;
+import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
+
+// One worker refresh. Retain only the position after applying it, so a cancelled
+// or superseded refresh cannot consume an event the window never received.
+class TransferPage {
+	public Bytes lines = Bytes();
+	private string identity = "";
+	private long long offset = 0LL;
+
+	public TransferPage(string cursor) {
+		Vector<string> parts = Strings.split(cursor, " ");
+		if (parts.length == 2) {
+			self.identity = parts.get(0);
+			self.offset = parts.get(1).toLong();
+		}
+	}
+
+	public string cursor() { return self.identity.isEmpty() ? "" : f"{self.identity} {self.offset}"; }
+
+	private class string key(FileSnapshot snapshot) { return f"{snapshot.device()}/{snapshot.inode()}"; }
+
+	public bool matches(FileHandle file) { return self.identity == TransferPage.key(file.openedSnapshot()); }
+
+	public void take(FileHandle file, bool clear) {
+		var snapshot = file.openedSnapshot();
+		if (!self.matches(file) || self.offset < 0LL || self.offset > snapshot.size()) { self.offset = 0LL; }
+		self.identity = TransferPage.key(snapshot);
+		if (clear) { self.offset = snapshot.size(); return; }
+		long long count = snapshot.size() - self.offset;
+		if (count <= 0LL || count > TransferHistory.segmentBytes()) { return; }
+		var result = file.readAt(self.offset, (int)count);
+		if (result.isEnd() || result.isFailed()) { return; }
+		Bytes data = result.bytes();
+		// The engine may still be writing the final line. Read that line again next time.
+		int complete = data.length;
+		while (complete > 0 && data.get(complete - 1) != 10) { complete--; }
+		self.lines.appendSlice(data, 0, complete);
+		self.offset += (long long)complete;
+	}
+}
+
+// A single engine writes a private pair of bounded segments. The Status worker
+// tails them by file identity so rotation and engine restarts preserve order.
+class TransferHistory {
+	private string runtime;
+	private Vector<string> pending = [];
+	private int pendingBytes = 0;
+
+	public TransferHistory(string runtime = "") { self.runtime = runtime; }
+
+	class long long segmentBytes() { return 262144LL; }
+
+	private class string path(string runtime) { return PathTools.join(runtime, "activity.log"); }
+
+	private class string previous(string runtime) { return PathTools.join(runtime, "activity.previous"); }
+
+	private class string cleared(string runtime) { return PathTools.join(runtime, "activity.cleared"); }
+
+	// A remote filename must never supply log lines or terminal escapes.
+	private class string singleLine(string value) {
+		Bytes text = Bytes.fromString(value);
+		for (int i = 0; i < text.length; i++) {
+			int b = text.get(i);
+			if (b < 32 || b == 127) { text.set(i, 63); }
+		}
+		return text.toString();
+	}
+
+	public void record(string tag, string detail) {
+		if (self.runtime.isEmpty() || detail.isEmpty()) { return; }
+		string line = f"{DateTime.nowUtc().format()} UTC [{tag}] {TransferHistory.singleLine(detail)}\n";
+		if ((long long)line.length > TransferHistory.segmentBytes()) { return; }
+		if (self.pendingBytes + line.length > 32768) { self.flush(); }
+		self.pending.push(line);
+		self.pendingBytes += line.length;
+	}
+
+	private bool append(string chunk) {
+		string current = TransferHistory.path(self.runtime);
+		var snapshot = FileHandle.inspectExact(current);
+		if (snapshot.ok()) {
+			var file = snapshot.value();
+			if (file.kind() != FILE_REGULAR) { return false; }
+			if (file.size() + (long long)chunk.length <= TransferHistory.segmentBytes()) { return FileSystem.appendText(current, chunk); }
+			if (FileSystem.rename(current, TransferHistory.previous(self.runtime)) != 0) { return false; }
+		} else if (snapshot.error().kind() != FS_NOT_FOUND) { return false; }
+		return FileSystem.writeAtomicPrivate(current, chunk);
+	}
+
+	// One write per engine turn. A full disk must not prevent syncing or grow a queue.
+	public bool flush() {
+		if (self.pendingBytes == 0) { return true; }
+		string chunk = Strings.join(self.pending, "");
+		self.pending.clear();
+		self.pendingBytes = 0;
+		return self.append(chunk);
+	}
+
+	private class string mark(string runtime) {
+		var opened = FileHandle.openExact(TransferHistory.cleared(runtime));
+		if (!opened.ok()) { return ""; }
+		var file = opened.value();
+		var result = file.readAt(0LL, 96);
+		file.close();
+		return result.isFailed() || result.isEnd() ? "" : result.bytes().toString().trim();
+	}
+
+	class TransferPage read(string runtime, string cursor = "", bool clear = false) {
+		var page = TransferPage(cursor.isEmpty() ? TransferHistory.mark(runtime) : cursor);
+		var current = FileHandle.openExact(TransferHistory.path(runtime));
+		if (!current.ok() || !page.matches(current.value())) {
+			var previous = FileHandle.openExact(TransferHistory.previous(runtime));
+			if (previous.ok()) {
+				var older = previous.value();
+				if (current.ok() || page.cursor().isEmpty() || page.matches(older)) { page.take(older, clear); }
+				older.close();
+			}
+		}
+		if (current.ok()) {
+			var file = current.value();
+			page.take(file, clear);
+			file.close();
+		}
+		return page;
+	}
+
+	// Clearing advances a reader watermark. The window never unlinks a file the
+	// engine might be appending to, or deletes events written after this point.
+	class bool clear(string runtime) {
+		string cursor = TransferHistory.read(runtime, "", true).cursor();
+		return cursor.isEmpty() || FileSystem.writeAtomicPrivate(TransferHistory.cleared(runtime), cursor);
+	}
+}

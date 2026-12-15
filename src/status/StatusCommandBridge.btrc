@@ -494,7 +494,10 @@ class StatusCommandBridge implements IDriveCommandTarget, IDriveSandboxHost {
 
 	public void cmdCloseActivityLog() { self._host.activityLog().closeWindow(); self._host.syncMenuBar(); }
 
-	public void cmdClearActivityLog() { self._host.activityLog().clear(); }
+	public void cmdClearActivityLog() {
+		self._host.activityLog().clear();
+		if (!self._sandbox.active && !self._host.worker().clearHistory()) { self._host.activityLog().appendEvent("ERROR", "Could not clear transfer history."); }
+	}
 
 	public int cmdSearchActivityLog(string query) { return self._host.activityLog().search(query); }
 

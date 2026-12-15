@@ -15,6 +15,7 @@ import ../store/Store.btrc;
 import ../store/StoreFile.btrc;
 import ../store/Volumes.btrc;
 import ../status/Held.btrc;
+import ../status/TransferHistory.btrc;
 import ./Mirror.btrc;
 import ./Readers.btrc;
 import ./Thumbnails.btrc;
@@ -78,6 +79,8 @@ class Engine {
 	private Mirror mirror;
 	private string socket;
 	private TransferLimit bandwidth;
+	private TransferHistory history;
+	private bool historyFailed = false;
 	private long long checkBandwidthAt = 0LL;
 	private bool limitedRangeActive = false;
 	public long long chunk = 4194304LL;  // fetch at least this much around a read; a multiple of 4096
@@ -141,6 +144,9 @@ class Engine {
 		self.bandwidth = api.bandwidth();
 		self.readers = Readers(store.temporary("../readers.json"));
 		self.uploader = Uploader(api, store);
+		self.history = TransferHistory(PathTools.dirname(socket));
+		self.uploader.history = self.history;
+		self.mirror.history = self.history;
 		self.mirror.uploader = self.uploader;
 		api.sessions = store.temporary("../uploads");  // an upload that is cut off, or outlives this process, goes on from where the Drive has it
 		if (FileSystem.isDir(api.sessions)) {  // the Drive keeps a session for a week: an older one is of no use
@@ -382,6 +388,11 @@ class Engine {
 		if (self.batchFlight != null) { self.landBatch(); }
 	}
 
+	private string displayPath(string id) {
+		string path = self.store.filePath(id);
+		return path.isEmpty() ? id : self.store.logical(path);
+	}
+
 	// A file whose last piece has arrived is checked against the Drive's checksum and then counts as here.
 	private string finished(string id, StoreFile file) {
 		if (file.attribute("state") == "cloud" && file.complete()) {
@@ -390,8 +401,9 @@ class Engine {
 				self.due = 0LL;  // most likely the file changed on the Drive: read the feed now
 				return self.broken(id, "the downloaded file does not match the Drive's checksum");
 			}
-			file.setAttribute("state", "local");
+			if (!file.setAttribute("state", "local")) { return self.broken(id, "could not mark the download as local"); }
 			file.setAttribute("synced", file.shape());
+			self.history.record("DOWNLOADED", self.displayPath(id));
 			self.thumbnails.onDownloaded(self.store, id);
 		}
 		return "ok";
@@ -612,6 +624,8 @@ class Engine {
 			string id = self.wanted.get(0);
 			StoreFile? file = self.store.file(id);
 			if (file == null || file.attribute("state") != "cloud") {
+				string reason = file == null ? "no longer in the store" : "already on disk";
+				self.history.record("SKIPPED", f"{self.displayPath(id)} ({reason})");
 				self.takenId(id);
 				continue;
 			}
@@ -1177,6 +1191,10 @@ class Engine {
 				self.online = false;  // tried again when the feed is next read
 			}
 			self.tell(door != null && door.isOpen());
+			if (!self.history.flush() && !self.historyFailed) {
+				Console.error("btrdrive: could not write transfer history");
+				self.historyFailed = true;
+			}
 			if (busy && ready == 0) { self.startPinned(); }
 			else if (thumbBusy && ready == 0) { self.thumbnails.step(self.api, self.store); }
 			if (MonotonicClock.milliseconds() >= self.evictDue) {

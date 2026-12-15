@@ -1,6 +1,7 @@
 import Library.Core.Text.Strings;
 import Library.Core.Text.Unicode;
 import Library.Core.Time.DateTime;
+import Library.Core.Time.Timer;
 import Library.Net.HTTP;
 import Library.Net.Sockets;
 import Library.Net.IPC.LocalRecordChannel;
@@ -22,6 +23,7 @@ import ../../src/remote/DriveFile.btrc;
 import ../../src/remote/Transport.btrc;
 import ../../src/status/Held.btrc;
 import ../../src/status/Progress.btrc;
+import ../../src/status/TransferHistory.btrc;
 import ../../src/store/Store.btrc;
 import ../../src/store/StoreFile.btrc;
 import ../../src/store/Volumes.btrc;
@@ -212,6 +214,75 @@ class SecurityAndDurabilityContract {
 	}
 
 	// 3. Path traversal rejection, DriveFile ID validation, Windows quoting hardening.
+	private void transferHistory() {
+		string runtime = self.scratch + "/history";
+		FileSystem.mkdirp(runtime, 0o700);
+		var history = TransferHistory(runtime);
+		history.record("DOWNLOADED", "one\n[FALSE]\x1b[31m");
+		Check.that(history.flush(), "create private history");
+		Check.that(FileSystem.stat(runtime + "/activity.log").permissions() == 0o600, "transfer filenames stay private");
+		var first = TransferHistory.read(runtime);
+		Check.that(first.lines.toString().contains("[DOWNLOADED] one?[FALSE]?[31m\n"), "filenames cannot inject events or terminal escapes");
+		Check.that(TransferHistory.read(runtime, first.cursor()).lines.length == 0, "no duplicate activity on refresh");
+		FileSystem.appendText(runtime + "/activity.log", "[UPLOADED] caf");
+		Check.that(TransferHistory.read(runtime, first.cursor()).lines.length == 0, "hold an incomplete line");
+		FileSystem.appendText(runtime + "/activity.log", "é\n");
+		Check.equal(TransferHistory.read(runtime, first.cursor()).lines.toString(), "[UPLOADED] café\n", "deliver a completed line once");
+
+		string pad = "x";
+		while ((long long)pad.length < TransferHistory.segmentBytes() / 2LL) { pad += pad; }
+		history.record("UPLOADED", pad);
+		history.record("SKIPPED", pad);
+		Check.that(history.flush(), "rotate history");
+		var rotated = TransferHistory.read(runtime, first.cursor());
+		string lines = rotated.lines.toString();
+		Check.that(lines.startsWith("[UPLOADED] café\n") && lines.contains("[SKIPPED]") && !lines.contains("[DOWNLOADED]"), "drain old and then new segment without replay");
+		Check.that(TransferHistory.read(runtime).lines.toString().contains("[DOWNLOADED]"), "restart restores retained activity");
+		Check.that(TransferHistory.clear(runtime) && TransferHistory.read(runtime).lines.length == 0, "clear survives a restart");
+		history.record("CONFLICT", "next.txt");
+		Check.that(history.flush(), "append after clear");
+		string next = TransferHistory.read(runtime).lines.toString();
+		Check.that(next.contains("[CONFLICT] next.txt") && !next.contains("[SKIPPED]"), "clear preserves later events");
+	}
+
+	private void transferEvents() {
+		string runtime = self.scratch + "/events";
+		FileSystem.mkdirp(runtime, 0o700);
+		self.remoteFolder("root", "Activity");
+		var store = Store(self.scratch + "/events-store");
+		var engine = Engine(self.api, store, runtime + "/door.sock");
+		engine.following().build();
+		var uploader = engine.uploader;
+		uploader.ignored.push("*.part");
+		uploader.quietSeconds = 0;
+		string path = "Activity/report.txt";
+		Check.that(FileSystem.writeAtomicPrivate(store.real(path), "first"), "create test upload");
+		uploader.queue(path);
+		uploader.queue("Activity/work.part");
+		long long deadline = MonotonicClock.milliseconds() + 10000LL;
+		while (uploader.waiting() > 0 && MonotonicClock.milliseconds() < deadline) {
+			uploader.work();
+			if (uploader.waiting() > 0) { Timer.sleepMillis(10); }
+		}
+		Check.that(uploader.uploaded == 1 && uploader.waiting() == 0 && uploader.history.flush(), "finish one fake upload");
+		var batch = TransferHistory.read(runtime);
+		string lines = batch.lines.toString();
+		Check.that(lines.contains("[SKIPPED] Activity/work.part") && lines.contains("[UPLOADED] Activity/report.txt"), "engine reports skipped and completed uploads");
+		Check.that(Strings.split(lines, "[UPLOADED]").length == 2, "one event per upload, including final sync check");
+		StoreFile? local = StoreFile.open(store.real(path));
+		if (local == null) { throw "cannot open uploaded file"; }
+		string id = local.attribute("id");
+		local.close();
+		Check.that(!id.isEmpty() && FileSystem.appendText(store.real(path), "local edit"), "edit uploaded file");
+		self.control(f"put?id={id}", "remote edit");
+		DriveFile? remote = self.api.file(id);
+		if (remote == null) { throw "missing remote edit"; }
+		uploader.collide(id, remote);
+		Check.that(uploader.conflicts == 1 && uploader.history.flush(), "keep local edit under its own name");
+		string conflict = TransferHistory.read(runtime, batch.cursor()).lines.toString();
+		Check.that(conflict.contains("[CONFLICT] Activity/report.txt (local copy saved as Activity/") && !conflict.contains("[UPLOADED]"), "conflict names the retained copy without replay");
+	}
+
 	private void pathAndQuotingValidation() {
 		Check.that(Volumes.isValidRelativePath("Documents/report.pdf", false), "normal relative path is valid");
 		Check.that(Volumes.isValidRelativePath("", true), "empty path allowed when allowEmpty=true");
@@ -559,6 +630,7 @@ class SecurityAndDurabilityContract {
 		if (mode == "all" || mode == "sandbox") {
 			self.socketSecurity();
 			self.nativeFileIOAndDurability();
+			self.transferHistory();
 			self.pathAndQuotingValidation();
 			self.unicodeNormalization();
 			self.interactiveLoginSession();
@@ -569,6 +641,7 @@ class SecurityAndDurabilityContract {
 			self.storeUnicodeAndCrashRecovery();
 			self.rolling24hDeletionBrake();
 			self.perItemHeldDeletionIpc();
+			self.transferEvents();
 		}
 	}
 }
