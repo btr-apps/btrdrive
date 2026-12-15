@@ -406,6 +406,65 @@ class SecurityAndDurabilityContract {
 		Check.that(held.tryAttribute("state") == null, "a closed file reports a failed metadata read");
 	}
 
+	// Distinct Drive IDs can have canonically equivalent names. Keep the bytes of
+	// the local directory entry even when Drive wants a normalized spelling.
+	private void unicodeFilenameSync() {
+		string root = self.scratch + "/names";
+		string folder = self.remoteFolder("root", "Names");
+		string first = self.remoteFile(folder, "caf\u00e9.txt", "one");
+		string second = self.remoteFile(folder, "cafe\u0301.txt", "two");
+		string plain = Strings.lessThan(first, second) ? first : second;
+		string numbered = plain == first ? second : first;
+		Store store = Store(root);
+		Mirror mirror = Mirror(self.api, store);
+		mirror.build();
+		string original = "Names/caf\u00e9.txt";
+		string duplicate = "Names/caf\u00e9 (2).txt";
+		Check.equal(store.filePath(plain), store.real(original), "the first Drive ID owns the NFC name");
+		Check.equal(store.filePath(numbered), store.real(duplicate), "the second ID gets a distinct local name");
+
+		string renamed = "Names/re\u0301sume\u0301.txt";
+		Check.that(StorePaths.rename(store.real(duplicate), store.real(renamed)), "rename the numbered file using decomposed accents");
+		Uploader uploader = Uploader(self.api, store);
+		uploader.quietSeconds = 0;
+		self.control("log?clear=1");
+		uploader.queue(renamed);
+		uploader.work();
+		Check.equal(self.control("log?clear=1"), f"PATCH /drive/v3/files/{numbered}\n", "rename only the selected Drive ID");
+		DriveFile? remote = self.api.file(numbered);
+		Check.that(remote != null && remote.name == "r\u00e9sum\u00e9.txt", "Drive receives the NFC spelling");
+		mirror.follow();
+
+		Store restarted = Store(root);
+		restarted.scan();
+		Check.equal(restarted.filePath(numbered), restarted.real(renamed), "an ID lookup keeps the actual local filename after restart");
+		Check.equal(restarted.filePath(plain), restarted.real(original), "the other ID stays in place");
+		Uploader again = Uploader(self.api, restarted);
+		again.quietSeconds = 0;
+		again.queue(original);
+		again.queue(renamed);
+		self.control("log?clear=1");
+		again.work();
+		Check.that(again.waiting() == 0, "both filenames reconcile");
+		Check.equal(self.control("log"), "\n", "rescanning the names sends no extra changes");
+
+		string created = "Names/nin\u0303o.txt";
+		Check.that(FileSystem.writeAtomicPrivate(restarted.real(created), "three"), "write a decomposed local filename");
+		again.queue(created);
+		long long deadline = MonotonicClock.milliseconds() + 10000LL;
+		while (again.waiting() > 0 && MonotonicClock.milliseconds() < deadline) {
+			again.work();
+			if (again.waiting() > 0) { Timer.sleepMillis(10); }
+		}
+		Check.that(again.uploaded == 1 && again.waiting() == 0, "one new filename uploads once");
+		StoreFile? uploaded = StoreFile.open(restarted.real(created));
+		if (uploaded == null) { throw "cannot open the uploaded filename"; }
+		string id = uploaded.attribute("id");
+		Check.equal(restarted.filePath(id), restarted.real(created), "upload preserves the local entry spelling");
+		DriveFile? sent = self.api.file(id);
+		Check.that(sent != null && sent.name == "ni\u00f1o.txt", "new Drive entry uses NFC");
+	}
+
 	// 4b. Store-backed NFC mirroring (zero rename churn between NFD/NFC) and startup .settling-* crash recovery.
 	//     Writes user.drive.* extended attributes, so Linux CI runs this inside the vm-security-store guest.
 	private void storeUnicodeAndCrashRecovery() {
@@ -434,6 +493,7 @@ class SecurityAndDurabilityContract {
 		self.control("log?clear=1");
 		uniUploader.work();
 		Check.that(!self.control("log").contains("PATCH /drive/v3/files/"), "macOS NFD vs Drive NFC produces zero rename PATCH churn");
+		Check.equal(uniStore.filePath(nfcId), uniStore.real("Unicode/" + nfcCafe), "a local spelling change updates the ID lookup");
 
 		// Startup .settling-* crash recovery: tracked .settling-* reconciled, untracked garbage deleted.
 		Check.that(uniUploader.local(".settling-temp-123"), "Uploader.local ignores .settling-* temporary files");
@@ -667,6 +727,7 @@ class SecurityAndDurabilityContract {
 		if (mode == "all" || mode == "store") {
 			MountContract.run(self.scratch);
 			self.heldMetadata();
+			self.unicodeFilenameSync();
 			self.storeUnicodeAndCrashRecovery();
 			self.rolling24hDeletionBrake();
 			self.perItemHeldDeletionIpc();

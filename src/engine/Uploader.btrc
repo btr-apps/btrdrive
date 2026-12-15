@@ -665,7 +665,7 @@ class Uploader {
 		StoreFile held = opened;
 		if (self.feedTrashed.has(sent.id)) {
 			if (held.shape() == flight.before) {
-				self.store.adopt(full, sent, StorePaths.normalizeNfc(PathTools.basename(path)));
+				self.store.adopt(full, sent);
 				self.store.discard(sent.id);
 				self.uploaded++;
 			}
@@ -687,7 +687,7 @@ class Uploader {
 				return;
 			}
 		}
-		self.store.adopt(full, sent, StorePaths.normalizeNfc(PathTools.basename(path)));
+		self.store.adopt(full, sent);
 		held.setAttribute("synced", flight.before);
 		self.uploadedFile(path);
 	}
@@ -778,8 +778,9 @@ class Uploader {
 			parent = self.folderId(parentFull);
 			if (parent.isEmpty()) { return false; }
 		}
-		string local = StorePaths.normalizeNfc(PathTools.basename(path));
-		string name = local.replace("∕", "/");
+		string local = PathTools.basename(path);
+		string localNfc = StorePaths.normalizeNfc(local);
+		string name = localNfc.replace("∕", "/");
 		string id = held.attribute("id");
 		if (self.sendingId(id)) { return false; }  // renamed while its content is on its way
 		if (id.isEmpty() && folder) {
@@ -791,7 +792,7 @@ class Uploader {
 			}
 			self.doubted.remove(path);
 			self.refused.remove(path);
-			self.store.adopt(full, made, local);
+			self.store.adopt(full, made);
 			return true;
 		}
 		if (!folder && StorePaths.nowSeconds() * 1000LL - held.modified() < (long long)self.quietSeconds * 1000LL) { return false; }  // still being written
@@ -802,12 +803,13 @@ class Uploader {
 			if (sent == null) { return self.begin(path, "", parent, name, full, held); }
 			self.doubted.remove(path);
 			self.refused.remove(path);
-			self.store.adopt(full, sent, local);
+			self.store.adopt(full, sent);
 			held.setAttribute("synced", before);
 			self.uploadedFile(path);
 			return before == held.shape();
 		}
-		if (held.attribute("parent") != parent || StorePaths.normalizeNfc(held.attribute("local")) != local) {
+		string previous = held.attribute("local");
+		if (held.attribute("parent") != parent || StorePaths.normalizeNfc(previous) != localNfc) {
 			DrivePatch patch = DrivePatch();
 			patch.name = name;
 			if (!folder) { patch.modified = held.modified(); }
@@ -832,6 +834,10 @@ class Uploader {
 				self.store.update(moved);
 				return true;
 			}
+		} else if (previous != local) {
+			// A normalization-only rename changes the local path without moving the Drive entry.
+			held.setAttribute("local", local);
+			if (folder) { self.store.relocated(id, self.store.folderPath(id), full); }
 		}
 		if (folder || held.attribute("state") != "local" || held.attribute("synced") == held.shape()) {
 			self.refused.remove(path);

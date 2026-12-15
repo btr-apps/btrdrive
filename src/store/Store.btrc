@@ -202,10 +202,10 @@ class Store {
 	public int entryCount() { return self.folders.length + self.files; }
 
 	// Take an entry that was made here as the Drive's `file`: it now carries the Drive's facts.
-	public void adopt(string path, DriveFile file, string local) {
+	public void adopt(string path, DriveFile file) {
 		StoreFile? opened = StoreFile.open(path);
 		if (opened == null) { throw f"Cannot open {path}"; }
-		self.describe(opened, file, local);
+		self.describe(opened, file, PathTools.basename(path));
 		if (file.isFolder()) {
 			self.folders.put(file.id, path);
 			self.settle(PathTools.dirname(path));
@@ -454,7 +454,7 @@ class Store {
 			Vector<string> parts = Strings.split(move, "/");
 			if (!self.rename(f"{folder}/.settling-{parts.get(0)}", f"{folder}/{parts.get(2)}")) { throw f"Cannot name {parts.get(2)} in {folder}"; }
 			StoreFile? held = StoreFile.open(f"{folder}/{parts.get(2)}");
-			if (held != null) { held.setAttribute("local", StorePaths.normalizeNfc(parts.get(2))); }
+			if (held != null) { held.setAttribute("local", parts.get(2)); }
 		}
 		StorePaths.syncDir(folder);
 	}
@@ -504,7 +504,7 @@ class Store {
 			if (StorePaths.rename(child, targetPath)) {
 				StoreFile? recovered = StoreFile.open(targetPath);
 				if (recovered != null) {
-					recovered.setAttribute("local", StorePaths.normalizeNfc(target));
+					recovered.setAttribute("local", target);
 					recovered.close();
 				}
 				if (isDir) {
@@ -538,7 +538,8 @@ class Store {
 		held.setAttribute("id", file.id);
 		held.setAttribute("parent", file.parent);
 		held.setAttribute("name", StorePaths.normalizeNfc(file.name));
-		held.setAttribute("local", StorePaths.normalizeNfc(local));
+		// filePath reconstructs this directory entry on filesystems that distinguish NFC and NFD.
+		held.setAttribute("local", local);
 		held.setAttribute("version", f"{file.version}");
 		if (!file.isFolder()) { held.setAttribute("revision", file.isDocument() ? f"v{file.version}" : file.revision); }
 		if (!file.sha256.isEmpty()) { held.setAttribute("sha256", file.sha256); }
@@ -704,13 +705,13 @@ class Store {
 			if (there != null && there.attribute("id") == file.id) {  // otherwise it was moved here too, and that move is still to be sent
 				string local = self.availableName(target, Store.localName(file.name) + (file.isDocument() ? ".gdoc" : ""));
 				if (!self.rename(path, f"{target}/{local}")) { throw f"Cannot move {path}"; }
-				held.setAttribute("local", StorePaths.normalizeNfc(local));
+				held.setAttribute("local", local);
 				if (folder && currentPath != path) {  // keep the placed volume's own root attributes in sync with its stand-in
 					StoreFile? shown = StoreFile.open(currentPath);
 					if (shown != null) {
 						shown.setAttribute("parent", file.parent);
 						shown.setAttribute("name", targetNameNfc);
-						shown.setAttribute("local", StorePaths.normalizeNfc(local));
+						shown.setAttribute("local", local);
 						shown.setAttribute("version", f"{file.version}");
 					}
 				}
