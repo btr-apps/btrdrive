@@ -1,3 +1,9 @@
+import Library.Core.Text.Unicode;
+import Library.Core.Time.DateTime;
+import Library.System.FileSystem;
+import Library.System.FileSystem.DirectoryEnumerator;
+import Library.System.FileSystem.IO;
+import Library.System.Platform;
 
 // One file or folder of the store, open. Everything the client knows about an
 // entry is kept on the entry itself, as attributes and as which ranges hold data.
@@ -149,19 +155,27 @@ class StoreFile {
 class StorePaths {  // the calls on paths the store needs
 	class bool append(string path, string line) { return btrdriveAppend(path, line + "\n") == 0; }
 
-	// Atomic durable write (temp file with explicit mode, F_FULLFSYNC/fsync, rename, parent-dir fsync).
-	class bool writeAtomic(string path, string content, int mode = 0o600) { return btrdriveWriteAtomicDurable(path, content, mode) == 0; }
+	// A new journal is committed only once both file and parent are durable.
+	class bool writeAtomic(string path, string content, int mode = 0o600) {
+		var staged = FileSystem.stageText(path, content, mode);
+		return staged != null && staged.publish().ok();
+	}
 
 	class bool syncDir(string dirPath) { return btrdriveSyncDir(dirPath) == 0; }
 
-	class bool removeDurable(string path) { return btrdriveRemoveDurable(path) == 0; }
+	class bool removeDurable(string path) {
+		if (path.isEmpty() || !FileSystem.removeIfExists(path)) { return false; }
+		StorePaths.syncDir(PathTools.dirname(path));
+		return true;
+	}
 
 	// Read a file to full EOF; returns null on open/read error instead of masking failure as EOF.
 	class Bytes? tryContents(string path) {
-		BtrDriveBufferHandle? buffer = btrdriveReadAllBytes(path);
-		if (buffer == null) { return null; }
-		Bytes? out = btrdriveBufferBytes(buffer);
-		return out == null ? Bytes() : out;
+		var file = File(path, "rb");
+		if (!file.ok()) { return null; }
+		var data = file.readBytes();
+		if (!file.close() || file.failed()) { return null; }
+		return data;
 	}
 
 	class Bytes contents(string path) {  // a file whose size may not be known ahead of time
@@ -170,6 +184,8 @@ class StorePaths {  // the calls on paths the store needs
 	}
 
 	class string processPath(int pid) {
+		if (pid <= 0) { return ""; }
+		if (Platform.isLinux()) { return FileSystem.readLink(f"/proc/{pid}/exe"); }
 		BtrDriveTextHandle? text = btrdriveProcessPath(pid);
 		if (text == null) { return ""; }
 		string? out = btrdriveTextValue(text);
@@ -177,33 +193,27 @@ class StorePaths {  // the calls on paths the store needs
 	}
 
 	class Bytes processArguments(int pid) {
+		if (pid <= 0) { return Bytes(); }
+		if (Platform.isLinux()) { return StorePaths.contents(f"/proc/{pid}/cmdline"); }
 		BtrDriveBufferHandle? buffer = btrdriveProcessArguments(pid);
 		if (buffer == null) { return Bytes(); }
 		Bytes? out = btrdriveBufferBytes(buffer);
 		return out == null ? Bytes() : out;
 	}
 
-	class string normalizeNfc(string text) {
-		BtrDriveTextHandle? normalized = btrdriveNormalizeNfc(text);
-		if (normalized == null) { return text; }
-		string? out = btrdriveTextValue(normalized);
-		return out == null ? text : out;
-	}
+	class string normalizeNfc(string text) { return Unicode.nfc(text); }
 
 	// A directory's entries, each with its kind as the first character of its name: d a folder, l a link,
 	// f anything else. The kinds come with the listing, so a tree of hundreds of thousands of files is
 	// walked without a call per file.
 	class Vector<string> kinds(string path, bool foldersOnly = false) {
 		Vector<string> entries = [];
-		BtrDriveBufferHandle? buffer = btrdriveListKinds(path, foldersOnly ? 1 : 0);
-		if (buffer == null) { return entries; }
-		Bytes? listed = btrdriveBufferBytes(buffer);
-		if (listed == null) { return entries; }
-		int start = 0;
-		for (int at = 0; at < listed.length; at++) {
-			if (listed.get(at) != 0) { continue; }
-			entries.push(listed.slice(start, at).toString());
-			start = at + 1;
+		var directory = DirectoryEnumerator.open(path, false);
+		var entry = EnumeratedEntry();
+		while (directory.next(entry)) {
+			if (foldersOnly && !entry.isDirectory()) { continue; }
+			string kind = entry.isDirectory() ? "d" : entry.isSymlink() ? "l" : "f";
+			entries.push(kind + entry.name);
 		}
 		return entries;
 	}
@@ -217,7 +227,7 @@ class StorePaths {  // the calls on paths the store needs
 		return out == null ? "" : out;
 	}
 
-	class long long nowSeconds() { return btrdriveNowSeconds(); }
+	class long long nowSeconds() { return DateTime.nowUtc().toUnix(); }
 
 	class int lastErrno() { return btrdriveLastErrno(); }
 
@@ -231,10 +241,13 @@ class StorePaths {  // the calls on paths the store needs
 
 	class int errnoNxio() { return btrdriveErrnoNxio(); }
 
-	// Be the only process of its kind on a store, for as long as this process lives. False when another is.
-	class bool lock(string path) { return btrdriveLock(path) >= 0; }
-
-	class bool ownerWritable(string path) { return btrdriveOwnerWritable(path) == 0; }  // a file the store keeps must take its facts, read-only or not
+	// Even read-only files must accept their Drive metadata.
+	class bool ownerWritable(string path) {
+		var status = FileSystem.stat(path);
+		if (!status.exists()) { return false; }
+		int mode = status.permissions();
+		return (mode & 0o200) != 0 || FileSystem.chmod(path, mode | 0o200) == 0;
+	}
 
 	class bool syncVolume(string path) { return btrdriveSyncVolume(path) == 0; }
 
@@ -242,9 +255,9 @@ class StorePaths {  // the calls on paths the store needs
 
 	class bool link(string existing, string created) { return btrdriveLink(existing, created) == 0; }
 
-	class bool rename(string from, string to) { return btrdriveRename(from, to) == 0; }
+	class bool rename(string from, string to) { return FileSystem.rename(from, to) == 0; }
 
-	class bool remove(string path) { return btrdriveRemove(path) == 0; }
+	class bool remove(string path) { return FileSystem.removeFile(path) == 0; }
 
 	class bool removeDirectory(string path) { return btrdriveRemoveDirectory(path) == 0; }
 }

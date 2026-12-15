@@ -1,4 +1,5 @@
 import Library.Core.Text.Strings;
+import Library.Core.Text.Unicode;
 import Library.Core.Time.DateTime;
 import Library.Net.HTTP;
 import Library.Net.Sockets;
@@ -145,7 +146,7 @@ class SecurityAndDurabilityContract {
 		listener.close();
 	}
 
-	// 2. Native.h > 8192-byte btrdriveReadAllBytes (no truncation), pread error handling (no silent EOF),
+	// 2. Whole-file reads above 8192 bytes, pread error handling (no silent EOF),
 	//    and durable atomic writes.
 	private void nativeFileIOAndDurability() {
 		string bigPath = self.scratch + "/over-8k.bin";
@@ -156,7 +157,7 @@ class SecurityAndDurabilityContract {
 		Bytes? readBack = StorePaths.tryContents(bigPath);
 		Check.that(readBack != null, "StorePaths.tryContents succeeds on 32 KiB file");
 		if (readBack != null) {
-			Check.that(readBack.length == 32768, f"btrdriveReadAllBytes reads full 32768 bytes without 8192 truncation (got {readBack.length})");
+			Check.that(readBack.length == 32768, f"StorePaths.tryContents reads all 32768 bytes (got {readBack.length})");
 			Check.that(readBack == payload, "32 KiB content matches byte for byte");
 		}
 
@@ -185,6 +186,18 @@ class SecurityAndDurabilityContract {
 		Check.that(StorePaths.writeAtomic(atomicPath, "v2-updated\n", 0o600), "StorePaths.writeAtomic replaces file");
 		Check.equal(FileSystem.readText(atomicPath), "v2-updated\n", "atomic v2 content matches");
 		Check.that(StorePaths.removeDurable(atomicPath) && !FileSystem.exists(atomicPath), "StorePaths.removeDurable removes file cleanly");
+		Check.that(StorePaths.removeDurable(atomicPath), "removing the same journal twice succeeds");
+		Check.that(!StorePaths.writeAtomic(self.scratch + "/missing/position", "v3"), "publishing to a missing directory fails");
+
+		string listing = self.scratch + "/listing";
+		Check.that(FileSystem.mkdirp(listing + "/folder") == 0, "created a directory entry");
+		Check.that(StorePaths.writeAtomic(listing + "/.hidden", "content"), "created a hidden file");
+		Check.that(FileSystem.symlink("folder", listing + "/alias") == 0, "created a directory symlink");
+		var entries = StorePaths.kinds(listing);
+		Check.that(entries.length == 3 && entries.contains("dfolder") && entries.contains("lalias") && entries.contains("f.hidden"), "directory entries retain kinds and hidden names");
+		var folders = StorePaths.kinds(listing, true);
+		Check.that(folders.length == 1 && folders.get(0) == "dfolder", "folder scan skips symlinks and files");
+		Check.that(StorePaths.tryContents(listing) == null, "a directory read reports an I/O error");
 	}
 
 	// 3. Path traversal rejection, DriveFile ID validation, Windows quoting hardening.
@@ -256,6 +269,8 @@ class SecurityAndDurabilityContract {
 		// Unicode NFC normalization: macOS NFD vs Google Drive NFC.
 		string nfdCafe = "cafe\u0301.txt";
 		string nfcCafe = "caf\u00e9.txt";
+		Check.equal(Unicode.nfd(nfcCafe), nfdCafe, "decomposed macOS spelling keeps the filename extension");
+		Check.equal(Store.localName("A\u0315\u0300.txt"), "\u00c0\u0315.txt", "combining marks reorder before filename composition");
 		Check.equal(StorePaths.normalizeNfc(nfdCafe), nfcCafe, "NFD Latin accented filename normalizes to NFC");
 		Check.equal(Store.localName(nfdCafe), nfcCafe, "Store.localName normalizes NFD to NFC");
 		Check.equal(StorePaths.normalizeNfc("\u304b\u3099.txt"), "\u304c.txt", "NFD Kana voiced mark normalizes to NFC");

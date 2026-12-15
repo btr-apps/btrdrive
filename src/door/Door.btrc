@@ -1,5 +1,6 @@
 import Library.System.Terminal.Console;
 import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
 import Library.System.FUSE.IUserspaceFileSystem;
 import Library.System.FUSE.Userspace;
 import Library.System.FUSE.UserspaceForwarding;
@@ -57,6 +58,7 @@ class DoorWait {  // a read waiting for the engine to fetch its range
 // kernel; a read of a range that is not downloaded waits while the engine fetches it. Every change is written
 // to the store's journal before it happens, so the engine never has to discover one afterwards.
 class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, IUserspaceSeeker {
+	private AdvisoryFileLock? storeLock = null;
 	private UserspaceForwarding inner;
 	private Channel listener;
 	private Channel? engine = null;
@@ -87,7 +89,9 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			if (FileSystem.mkdirp(f"{store}/{name}") != 0 && !FileSystem.isDir(f"{store}/{name}")) { throw f"Cannot prepare the store at {store}"; }
 		}
 		StoreFormat.mark(store);
-		if (!StorePaths.lock(store + "/door.lock")) { throw "Another door is already serving this store"; }
+		var acquired = AdvisoryFileLock.acquire(store + "/door.lock");
+		if (!acquired.ok()) { throw "Another door is already serving this store"; }
+		self.storeLock = acquired.value();
 		self.volumes = Volumes(store);
 		self.inner = UserspaceForwarding(self.tree);
 		self.inner.attributeStore = false;  // Drive keeps none, and the store's own stay out of sight

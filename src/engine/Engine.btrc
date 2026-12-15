@@ -1,6 +1,7 @@
 import Library.System.Terminal.Console;
 import Library.Crypto.Hash;
 import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
 import Library.System.FileSystem.IO;
 import Library.System.Platform;
 import Library.System.Process;
@@ -69,6 +70,7 @@ class EngineBatchFlight {  // a run of small pinned files downloading together b
 
 // Everything that talks to the Drive: keeps the tree current and fetches the ranges the door asks for.
 class Engine {
+	private AdvisoryFileLock? storeLock = null;
 	private DriveApi api;
 	private Store store;
 	private Mirror mirror;
@@ -1046,7 +1048,9 @@ class Engine {
 
 	public void run() {
 		// Two engines on one store would each send what the other already sent.
-		if (!StorePaths.lock(self.store.temporary("../engine.lock"))) { throw "Another engine is already working on this store"; }
+		var acquired = AdvisoryFileLock.acquire(self.store.temporary("../engine.lock"));
+		if (!acquired.ok()) { throw "Another engine is already working on this store"; }
+		self.storeLock = acquired.value();
 		string runtimeDir = PathTools.dirname(self.socket);
 		if (!runtimeDir.isEmpty() && runtimeDir != ".") {
 			FileSystem.mkdirp(runtimeDir, 0o700);
