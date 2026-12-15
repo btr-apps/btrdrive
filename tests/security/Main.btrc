@@ -393,6 +393,8 @@ class SecurityAndDurabilityContract {
 		Check.that(held != null, "open the original for a metadata update");
 		if (held == null) { return; }
 		Check.that(held.tryAttribute("state") == "", "absent metadata is distinguishable from a failed read");
+		Check.that(held.hasNoDriveAttributes(), "a fresh file has no Drive attributes");
+		Check.that(held.setAttribute("windows", "") && !held.hasNoDriveAttributes(), "even empty provider metadata protects a stranded file");
 		Check.that(held.setAttribute("name", "caf\u00e9"), "set a Unicode Drive attribute");
 		Check.that(StorePaths.writeAtomic(path, "replacement"), "replace the path behind an open file");
 		var replacement = StoreFile.open(path);
@@ -404,6 +406,7 @@ class SecurityAndDurabilityContract {
 		Check.that(held.firstPresent(0LL) == 0LL && held.complete(), "the held file has data at the start and no missing range");
 		held.close();
 		Check.that(held.tryAttribute("state") == null, "a closed file reports a failed metadata read");
+		Check.that(!held.hasNoDriveAttributes(), "failed reads cannot authorize cleanup");
 	}
 
 	// A pinned batch and an on-demand read can both finish the same revision.
@@ -519,6 +522,7 @@ class SecurityAndDurabilityContract {
 		string garbagePath = uniStore.tree() + "/Unicode/.settling-orphan-garbage";
 		Check.that(Path.writeAll(garbagePath, "half-written crash trash"), "planted untracked .settling- garbage");
 		string recoveredId = self.remoteFile(uniFolder, "recovered.txt", "important");
+		string folderId = self.remoteFolder(uniFolder, "R\u00e9sum\u00e9");
 		uniMirror.follow();
 		string canonicalPath = uniStore.filePath(recoveredId);
 		Check.that(!canonicalPath.isEmpty(), "recovered.txt is mirrored before simulated crash");
@@ -532,6 +536,40 @@ class SecurityAndDurabilityContract {
 		Check.that(!FileSystem.exists(garbagePath), "untracked .settling-* garbage was deleted on startup");
 		Check.that(!FileSystem.exists(strandedPath) && FileSystem.exists(canonicalPath), "tracked .settling-* file was reconciled back to canonical filename");
 		Check.equal(restarted.filePath(recoveredId), canonicalPath, "reconciled file is indexed at canonical path");
+		self.retryFolderRecovery(restarted, folderId);
+	}
+
+	private void retryFolderRecovery(Store store, string id) {
+		string original = store.folderPath(id);
+		string stranded = store.tree() + "/Unicode/.settling-" + id;
+		Check.that(!original.isEmpty() && StorePaths.rename(original, stranded), "strand a mirrored folder mid-rename");
+		Check.that(Path.writeAll(stranded + "/draft", "unsynced"), "write a local edit inside the stranded folder");
+		StoreFile? folder = StoreFile.open(stranded);
+		if (folder == null) { throw "cannot open the stranded folder"; }
+		Check.that(folder.removeAttribute("name"), "simulate incomplete Drive metadata");
+		folder.close();
+
+		bool failed = false;
+		try { store.scan(); } catch (string error) { failed = true; }
+		Check.that(FileSystem.exists(stranded + "/draft"), "incomplete metadata never discards local edits");
+		Check.that(failed && store.recoveredSettling == 0, "incomplete metadata stops recovery without claiming success");
+		StoreFile? repair = StoreFile.open(stranded);
+		if (repair == null) { throw "cannot reopen the stranded folder"; }
+		Check.that(repair.setAttribute("name", "Re\u0301sume\u0301"), "restore the Drive name in decomposed form");
+		repair.close();
+
+		store.scan();
+		Check.equal(store.folderPath(id), original, "retry restores the NFC folder at its original Drive ID");
+		Check.equal(FileSystem.readText(original + "/draft"), "unsynced", "the draft survives recovery");
+
+		FileSystem.mkdirp(stranded);
+		Check.that(Path.writeAll(stranded + "/draft", "pending"), "strand a folder with no remaining metadata");
+		failed = false;
+		try { store.scan(); } catch (string error) { failed = true; }
+		Check.that(failed && FileSystem.exists(stranded + "/draft"), "cleanup cannot remove a nonempty untracked folder");
+		Check.that(StorePaths.remove(stranded + "/draft"), "remove the fixture draft");
+		store.scan();
+		Check.that(!FileSystem.exists(stranded), "retry can remove the empty untracked folder");
 	}
 
 	// 5. Rolling 24-hour remote deletion brake: persists across polls AND restarts, never resets per poll,

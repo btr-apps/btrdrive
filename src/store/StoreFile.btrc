@@ -54,8 +54,24 @@ class StoreFile {
 
 	public bool removeAttribute(string name) { return self.held.removeAttribute(f"user.drive.{name}"); }
 
+	private class Vector<string> copiedAttributes() { return ["id", "parent", "name", "local", "version", "revision", "sha256", "state", "synced", "thumbnail"]; }
+
+	// Crash cleanup needs proof of absence. Even an empty attribute or an
+	// unreadable value can belong to a partially described Drive entry.
+	public bool hasNoDriveAttributes() {
+		var names = StoreFile.copiedAttributes();
+		names.push("trashed");
+		names.push("ranges");
+		names.push("windows");
+		for name in names {
+			var result = self.held.attribute(f"user.drive.{name}");
+			if (!result.isFailed() || result.error().kind() != FS_NOT_FOUND) { return false; }
+		}
+		return true;
+	}
+
 	public bool copyMetadataTo(StoreFile to) {
-		for name in ["id", "parent", "name", "local", "version", "revision", "sha256", "state", "synced", "thumbnail"] {
+		for name in StoreFile.copiedAttributes() {
 			string? value = self.tryAttribute(name);
 			if (value == null || (!value.isEmpty() && !to.setAttribute(name, value))) { return false; }
 		}

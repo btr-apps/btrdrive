@@ -461,7 +461,7 @@ class Store {
 
 	// Reconcile or remove `.settling-*` temp entries left behind by a crash mid-settle().
 	// Tracked Drive entries (carrying `user.drive.id` and `user.drive.name`) are moved back to a clean name
-	// and re-settled; untracked garbage `.settling-*` files are deleted so they are never uploaded.
+	// and re-settled. Only remove confirmed untracked files or empty directories.
 	public int recoverSettlingIn(string folder) {
 		int fixed = 0;
 		Vector<string> stranded = [];
@@ -474,28 +474,27 @@ class Store {
 		for name in stranded {
 			string child = f"{folder}/{name}";
 			if (FileSystem.isSymlink(child)) {
-				StorePaths.remove(child);
+				if (!StorePaths.remove(child)) { throw f"Cannot remove the temporary link {child}"; }
 				fixed++;
 				continue;
 			}
 			StoreFile? held = StoreFile.open(child);
-			if (held == null) {
-				if (FileSystem.isDir(child)) { FileSystem.removeRecursive(child); }
-				else { StorePaths.remove(child); }
+			if (held == null) { throw f"Cannot open {child} for recovery"; }
+			bool isDir = FileSystem.isDir(child);
+			var id = held.tryAttribute("id");
+			if (id != null && id.isEmpty() && held.hasNoDriveAttributes()) {
+				held.close();
+				bool removed = isDir ? StorePaths.removeDirectory(child) : StorePaths.remove(child);
+				if (!removed) { throw f"Cannot remove {child} during recovery"; }
 				fixed++;
 				continue;
 			}
-			string id = held.attribute("id");
-			string driveName = held.attribute("name");
-			string prevLocal = held.attribute("local");
-			string rev = held.attribute("revision");
-			bool isDir = FileSystem.isDir(child);
-			if (!DriveFile.isValidId(id) || driveName.isEmpty()) {
+			var driveName = held.tryAttribute("name");
+			var prevLocal = held.tryAttribute("local");
+			var rev = held.tryAttribute("revision");
+			if (id == null || !DriveFile.isValidId(id) || driveName == null || driveName.isEmpty() || prevLocal == null || rev == null) {
 				held.close();
-				if (isDir) { FileSystem.removeRecursive(child); }
-				else { StorePaths.remove(child); }
-				fixed++;
-				continue;
+				throw f"Cannot recover {child} without its Drive metadata";
 			}
 			string wanted = Store.localName(driveName) + (rev.startsWith("v") && prevLocal.endsWith(".gdoc") ? ".gdoc" : "");
 			string target = self.availableName(folder, wanted);
