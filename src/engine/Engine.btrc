@@ -41,6 +41,7 @@ class EngineFetchFlight {  // one door read or pinned piece currently downloadin
 	public long long last;  // exclusive end of the requested range
 	public long long rangeStart = 0LL;  // start of the currently flying HTTP range
 	public long long rangeEnd = 0LL;  // exclusive end of the currently flying HTTP range
+	public long long pendingAtStart = -1LL;  // pinned bytes missing when this request started
 	public string part;  // unique temp file path for this flight
 	public DriveDownloading? downloading = null;
 	public int attempts = 0;  // attempts on the current range (for short-transfer retries)
@@ -68,6 +69,17 @@ class EngineBatchFlight {  // a run of small pinned files downloading together b
 		self.parts = parts;
 		self.sizes = sizes;
 		self.revisions = revisions;
+	}
+}
+
+// Only the bytes missing when a file joins the pin queue count toward progress.
+class EnginePinnedFile {
+	public long long initial;
+	public long long missing;
+
+	public EnginePinnedFile(long long missing) {
+		self.initial = missing;
+		self.missing = missing;
 	}
 }
 
@@ -112,7 +124,7 @@ class Engine {
 	public long long freeFloor = 0LL;  // give content back when the disk has less than this free
 	public int trashDays = 30;  // days to keep deleted entries in the store's trash; 0 keeps them indefinitely
 	private long long fetched = 0LL;  // bytes downloaded since content was last given back
-	private long long received = 0LL;  // bytes downloaded since the engine started
+	private Map<string, EnginePinnedFile> pending = {};  // one entry per queued Drive ID
 	private long long queuedBytes = 0LL;  // what the pinned files in `wanted` lacked when they were listed
 	private long long arrivedBytes = 0LL;  // how much of that has come
 	private string told = "";  // what the progress file last said
@@ -273,6 +285,7 @@ class Engine {
 		}
 		flight.rangeStart = missing;
 		flight.rangeEnd = end;
+		flight.pendingAtStart = self.pending.has(flight.id) ? self.pending.get(flight.id).missing : -1LL;
 		flight.downloading = going;
 		self.limitedRangeActive = self.bandwidth.limited();
 		flight.attempts = 1;
@@ -309,6 +322,13 @@ class Engine {
 			return self.broken(flight.id, "what was fetched could not be stored");
 		}
 		long long got = opened.commitDownload(flight.rangeStart, fetched, flight.rangeEnd - flight.rangeStart);
+		if (got > 0LL && self.pending.has(flight.id)) {
+			// A second read may have filled some or all of this range while
+			// it was in flight. Only recount the holes when the queue changed.
+			var pin = self.pending.get(flight.id);
+			long long left = pin.missing == flight.pendingAtStart && got <= pin.missing ? pin.missing - got : opened.lacking();
+			self.accountFor(pin, left);
+		}
 		fetched.close();
 		opened.close();
 		if (got <= 0LL) {
@@ -316,8 +336,6 @@ class Engine {
 			return got == 0LL ? "ok" : self.broken(flight.id, "what was fetched could not be stored");
 		}
 		self.fetched += got;
-		self.received += got;
-		if (flight.ticket.isEmpty()) { self.arrivedBytes += got; }
 		flight.at = flight.rangeEnd;
 		return self.advanceFetch(flight);
 	}
@@ -415,12 +433,14 @@ class Engine {
 		if (file.attribute("state") == "cloud" && file.complete()) {
 			if (!self.verified(file)) {
 				file.empty(file.size());  // not what the Drive holds: start over
+				if (self.pending.has(id)) { self.accountFor(self.pending.get(id), file.lacking(), true); }
 				self.due = 0LL;  // most likely the file changed on the Drive: read the feed now
 				return self.broken(id, "the downloaded file does not match the Drive's checksum");
 			}
 			if (!file.setAttribute("state", "local")) { return self.broken(id, "could not mark the download as local"); }
 			file.setAttribute("synced", file.shape());
 			self.history.record("DOWNLOADED", self.displayPath(id));
+			self.takenId(id, true);
 			self.thumbnails.onDownloaded(self.store, id);
 		}
 		return "ok";
@@ -485,7 +505,6 @@ class Engine {
 			string id = active.ids.get(index);
 			string part = active.parts.get(index);
 			if (arrived.get(index)) {
-				long long before = self.received;
 				string outcome = "ok";
 				StoreFile? opened = self.store.file(id, true);
 				StoreFile? fetched = StoreFile.open(part);
@@ -493,12 +512,10 @@ class Engine {
 					long long got = opened.commitDownload(0LL, fetched, active.sizes.get(index));
 					if (got > 0LL) {
 						self.fetched += got;
-						self.received += got;
 						outcome = self.finished(id, opened);
 					} else if (got < 0LL) { outcome = self.broken(id, "what was fetched could not be stored"); }
 				}
 				StorePaths.remove(part);
-				self.arrivedBytes += self.received - before;
 				if (self.whole(id)) { self.takenId(id); }
 				else if (outcome == "error") { self.deferDownload(id); }
 				else if (outcome == "full") {
@@ -540,8 +557,24 @@ class Engine {
 	}
 
 	private void queue(string id, StoreFile file) {  // a pinned file to download, and how much of it is not here
+		if (self.pending.has(id)) { return; }  // a nested folder may also be pinned
+		long long missing = file.lacking();
 		self.wanted.push(id);
-		self.queuedBytes += file.lacking();
+		self.pending.put(id, EnginePinnedFile(missing));
+		self.queuedBytes += missing;
+	}
+
+	// Reads and background downloads satisfy the same pin. Overlapping
+	// requests only advance the total by the bytes no longer missing.
+	private void accountFor(EnginePinnedFile pin, long long left, bool restart = false) {
+		if (restart || left > pin.initial) {
+			self.queuedBytes += left - pin.initial;
+			self.arrivedBytes -= pin.initial - pin.missing;
+			pin.initial = left;
+		} else {
+			self.arrivedBytes += pin.missing - left;
+		}
+		pin.missing = left;
 	}
 
 	private bool downloadReady(string id) { return !self.downloadDue.has(id) || MonotonicClock.milliseconds() >= self.downloadDue.get(id); }
@@ -560,6 +593,7 @@ class Engine {
 	}
 
 	private void deferDownload(string id) {  // try again after a growing pause, behind the files that have not failed
+		if (!self.pending.has(id)) { return; }  // already satisfied or unpinned
 		int strikes = self.downloadStrikes.getOrDefault(id, 0);
 		int shift = strikes < 7 ? strikes : 7;
 		long long pause = (long long)self.downloadRetrySeconds * 1000LL << shift;
@@ -580,7 +614,10 @@ class Engine {
 		}
 	}
 
-	private void takenId(string id) {  // this wanted file is done with; with the last one the count starts over
+	private void takenId(string id, bool downloaded = false) {  // with the last file the count starts over
+		if (!self.pending.has(id)) { return; }
+		self.accountFor(self.pending.get(id), 0LL, !downloaded);
+		self.pending.remove(id);
 		self.clearDownloadFailure(id);
 		self.wanted.removeAll(id);
 		if (self.wanted.length > 0) { return; }
@@ -599,6 +636,7 @@ class Engine {
 	// Everything in the pinned folders that is not downloaded.
 	private void wantAll() {
 		self.wanted.clear();
+		self.pending.clear();
 		self.downloadDue.clear();
 		self.downloadStrikes.clear();
 		self.downloadFailed.clear();
@@ -619,8 +657,13 @@ class Engine {
 			string path = self.store.filePath(id);
 			string logical = path.isEmpty() ? "" : self.store.logical(path);
 			if (logical.isEmpty() || !self.pinned(logical) || self.store.unavailable(logical)) { continue; }
-			if (self.wanted.contains(id)) {
+			if (self.pending.has(id)) {
 				self.clearDownloadFailure(id);  // changed on the Drive: try again now
+				StoreFile? changed = self.store.file(id);
+				if (changed != null) {
+					self.accountFor(self.pending.get(id), changed.lacking(), true);
+					changed.close();
+				}
 				continue;
 			}
 			StoreFile? file = self.store.file(id);

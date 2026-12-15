@@ -200,6 +200,33 @@ class PinningScenario {
 		Check.that(self.machine.fail(f"btrdrive verify Adopt --mount {self.mount} --runtime {self.drive.runtime} 2>&1").contains("differs from the Drive: " + self.mount + "/Adopt/z.bin"), "and the check by contents names the file whose contents are not the Drive's");
 	}
 
+	private void pausedReads() {
+		self.drive.drive("pause");
+		string folder = self.drive.folder(self.drive.id("Pinned"), "Paused");
+		Vector<string> names = ["p1", "p2"];
+		int total = 0;
+		for name in names {
+			self.drive.put(folder, name, name);
+			total += self.machine.succeed(f"stat -c %s {self.drive.source}/{name}").trim().toInt();
+			self.machine.waitUntil(f"test -e {self.mount}/Pinned/Paused/{name}");
+		}
+		self.drive.drive("pin Pinned/Paused");
+		string progress = self.drive.drive("progress");
+		Check.that(progress.contains(f"download {names.length} 0 {total}\n"), f"overlapping pins count each file once: {progress}");
+		int arrived = 0;
+		int pending = names.length;
+		for name in names {
+			self.machine.succeed(f"cmp {self.mount}/Pinned/Paused/{name} {self.drive.source}/{name}");
+			arrived += self.machine.succeed(f"stat -c %s {self.drive.source}/{name}").trim().toInt();
+			pending--;
+			string expected = pending == 0 ? "download 0 0 0" : f"download {pending} {arrived} {total}";
+			progress = self.drive.drive("progress");
+			Check.that(progress.contains(expected + "\n"), f"reads satisfy a paused pin: {progress}");
+		}
+		self.drive.drive("unpin Pinned/Paused");
+		self.drive.drive("unpause");
+	}
+
 	// Downloads (a pinned piece, a small-file batch, and a read's range) run beside the engine,
 	// so commands and reads of other files never wait behind a slow transfer.
 	private void whileDownloading() {
@@ -307,6 +334,7 @@ class PinningScenario {
 		self.givenBack();
 		self.adopted();
 		self.verified();
+		self.pausedReads();
 		self.whileDownloading();
 		self.whileListing();
 		self.startsWithoutLookingAtEachFile();
