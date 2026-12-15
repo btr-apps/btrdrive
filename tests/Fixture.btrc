@@ -1,3 +1,5 @@
+import Library.Net.HTTP;
+
 import testkit.Lab;
 
 // A guest running the fake Drive, the engine and the door, for the scenarios to act on.
@@ -26,12 +28,14 @@ class DriveFixture {
 	public string state(string path) { return self.machine.succeed(f"getfattr --absolute-names -n user.drive.state --only-values {self.store}/tree/{path}"); }
 
 	// What the fake Drive holds under a name: one line per entry, "id parent size sha256 trashed".
-	public string remote(string name) { return self.machine.succeed(f"curl -sS -X POST '{self.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py '{name}'"); }
+	public string entries(string name) { return f"curl -fsS -X POST '{self.fake}/__control/entries?name={HTTPUrl.encode(name)}'"; }
+
+	public string remote(string name) { return self.machine.succeed(self.entries(name)); }
 
 	public bool onDrive(string name, string sha) { return self.remote(name).contains(f" {sha} False"); }
 
 	// The names of everything in the Drive's trash, sorted, on one line.
-	public string trashed() { return self.machine.succeed(f"curl -sS -X POST '{self.fake}/__control/dump' | python3 -c 'import json, sys; print(\" \".join(sorted(e[\"name\"] for e in json.load(sys.stdin) if e[\"trashed\"])))'").trim(); }
+	public string trashed() { return self.control("trashed").trim(); }
 
 	// Hold the engine still, or let it go on: what happens meanwhile reaches it as one batch.
 	public void freeze(bool still) { self.machine.succeed(f"systemctl kill --signal={still ? "STOP" : "CONT"} {self.unit}-engine.service"); }
@@ -43,7 +47,6 @@ class DriveFixture {
 	public void prepare() {
 		self.machine.waitForUnit("multi-user.target");
 		self.machine.succeed(f"mkdir -p {self.source} {self.mount} {self.runtime}");
-		self.machine.succeed("printf 'import json, sys\nfor e in json.load(sys.stdin):\n    if e[\"name\"] == sys.argv[1]:\n        print(e[\"id\"], (e.get(\"parents\") or [\"-\"])[0], e.get(\"size\", \"-\"), e.get(\"sha256Checksum\", \"-\"), e[\"trashed\"])\n' > /var/lib/btrdrive-test/entries.py");
 		self.machine.succeed("echo '{\"client_id\":\"c\",\"client_secret\":\"s\",\"refresh_token\":\"refresh-ok\"}' > /var/lib/btrdrive-test/credentials.json");
 	}
 

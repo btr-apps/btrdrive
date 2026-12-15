@@ -61,11 +61,11 @@ class WritesScenario {
 		string id = self.drive.id("new.txt");
 
 		self.machine.succeed(f"echo more >> {self.mount}/new.txt");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py new.txt | grep -q \" $(sha256sum < {self.mount}/new.txt | cut -d' ' -f1) False\"");
+		self.machine.waitUntil(f"{self.drive.entries("new.txt")} | grep -q \" $(sha256sum < {self.mount}/new.txt | cut -d' ' -f1) False\"");
 		Check.that(self.drive.remote("new.txt").startsWith(id + " "), "a change goes up as the same file's next version");
 
 		self.machine.succeed(f"mv {self.mount}/new.txt {self.mount}/Work/renamed.txt");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py renamed.txt | grep -q '^{id} {work} '");
+		self.machine.waitUntil(f"{self.drive.entries("renamed.txt")} | grep -q '^{id} {work} '");
 		Check.equal(self.drive.remote("new.txt"), "", "a rename and move is a rename and move on the Drive, not a second file");
 
 		print("A sending whose answer is lost is not sent a second time");
@@ -73,24 +73,24 @@ class WritesScenario {
 		self.machine.succeed(f"echo once > {self.mount}/Work/once.txt");
 		self.machine.waitUntil(f"test -n \"$(getfattr --absolute-names -n user.drive.id --only-values {self.drive.store}/tree/Work/once.txt 2>/dev/null)\" && btrdrive status --runtime /run/btrdrive-test | grep -q ' 0 changes to send'");
 		self.machine.succeed("sleep 3");
-		Check.equal(self.machine.succeed(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py once.txt | grep -c ' False$' || true").trim(), "1", "the Drive holds the file once");
+		Check.equal(self.machine.succeed(f"{self.drive.entries("once.txt")} | grep -c ' False$' || true").trim(), "1", "the Drive holds the file once");
 		Check.equal(self.machine.succeed(f"ls {self.mount}/Work | grep -c once").trim(), "1", "and so does the folder here");
 
 		print("An unfinished file stays here until it gets its real name");
 		self.machine.succeed(f"echo half > {self.mount}/Work/video.mkv.part && mkdir {self.mount}/Work/.~lock.cache && echo scratch > {self.mount}/Work/.~lock.cache/x && echo real > {self.mount}/Work/real.txt");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py real.txt | grep -q ' False$'");
+		self.machine.waitUntil(f"{self.drive.entries("real.txt")} | grep -q ' False$'");
 		Check.equal(self.drive.remote("video.mkv.part") + self.drive.remote(".~lock.cache") + self.drive.remote("x"), "", "a later file is on the Drive and the unfinished one and the scratch folder are not");
 		self.machine.succeed(f"echo whole >> {self.mount}/Work/video.mkv.part && mv {self.mount}/Work/video.mkv.part {self.mount}/Work/video.mkv");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py video.mkv | grep -q \" $(sha256sum < {self.mount}/Work/video.mkv | cut -d' ' -f1) False\"");
+		self.machine.waitUntil(f"{self.drive.entries("video.mkv")} | grep -q \" $(sha256sum < {self.mount}/Work/video.mkv | cut -d' ' -f1) False\"");
 
 		print("Writing into a file that is not downloaded fetches it first; replacing it does not");
 		self.drive.asked();
 		self.machine.succeed(f"printf X | dd of={self.mount}/cloud.bin bs=1 seek=10 conv=notrunc status=none && cp {self.drive.source}/cloud.bin /tmp/expected.bin && printf X | dd of=/tmp/expected.bin bs=1 seek=10 conv=notrunc status=none");
 		self.machine.succeed(f"cmp {self.mount}/cloud.bin /tmp/expected.bin");
 		Check.that(self.drive.asked().contains("bytes=0-"), "the file was fetched before the byte went in");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py cloud.bin | grep -q \" $(sha256sum < /tmp/expected.bin | cut -d' ' -f1) False\"");
+		self.machine.waitUntil(f"{self.drive.entries("cloud.bin")} | grep -q \" $(sha256sum < /tmp/expected.bin | cut -d' ' -f1) False\"");
 		self.machine.succeed(f"echo replaced > {self.mount}/replaced.bin");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py replaced.bin | grep -q \" $(echo replaced | sha256sum | cut -d' ' -f1) False\"");
+		self.machine.waitUntil(f"{self.drive.entries("replaced.bin")} | grep -q \" $(echo replaced | sha256sum | cut -d' ' -f1) False\"");
 		Check.equal(self.drive.asked(), "", "a file that is replaced outright is never downloaded");
 	}
 
@@ -98,7 +98,7 @@ class WritesScenario {
 		print("A delete here trashes on the Drive, and a delete there trashes here");
 		string id = self.drive.id("Work/Deep/a.txt");
 		self.machine.succeed(f"rm {self.mount}/Work/Deep/a.txt && rmdir {self.mount}/Work/Deep");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py Deep | grep -q ' True$'");
+		self.machine.waitUntil(f"{self.drive.entries("Deep")} | grep -q ' True$'");
 		Check.that(self.drive.remote("a.txt").contains(" True"), "the file is in the Drive's trash, not gone");
 		self.machine.succeed(f"test -e {self.drive.store}/trash/{id}");
 		string gone = self.drive.id("gone.txt");
@@ -155,7 +155,7 @@ class WritesScenario {
 		Check.that(here.contains("Bulk/b1.txt") && here.contains("Bulk/b5.txt") && here.contains("5 waiting") && here.contains("  here\n") && !here.contains("on the Drive"), "`btrdrive held` lists the five, each with where it was deleted");
 		Check.that(self.row(here, "Bulk/b3.txt").contains("15 bytes") && self.row(here, "Bulk/b3.txt").contains("deleted"), "and what each one was");
 		self.drive.drive("resume");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py b5.txt | grep -c ' True$' | grep -q '^1$'");
+		self.machine.waitUntil(f"{self.drive.entries("b5.txt")} | grep -c ' True$' | grep -q '^1$'");
 		Check.that(self.trashedOnDrive("Bulk") == 5, "after the yes they all go");
 
 		print("A no brings back what was deleted here, folder and all, and nothing goes on the Drive");
@@ -170,7 +170,7 @@ class WritesScenario {
 		Check.that(self.drive.drive("held").contains("No deletions are waiting") && !self.drive.drive("status").contains("deletions held"), "and nothing is held any more");
 		Check.that(self.drive.drive("keep").contains("Nothing deleted here is waiting"), "a second no has nothing to do");
 		self.machine.succeed(f"echo more > {self.mount}/Back/new.txt");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py new.txt | grep -c ' False$' | grep -q '^1$'", 60);
+		self.machine.waitUntil(f"{self.drive.entries("new.txt")} | grep -c ' False$' | grep -q '^1$'", 60);
 		Check.that(true, "and the folder that came back takes new files like any other");
 
 		print("And on the Drive, however few changes it reports at a time");
@@ -208,8 +208,8 @@ class WritesScenario {
 		self.drive.stop("btrdrive-engine");
 		self.machine.succeed(f"echo later > {self.mount}/later.txt && mkdir {self.mount}/Later && echo inside > {self.mount}/Later/inside.txt");
 		self.drive.startEngine(self.engine);
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py inside.txt | grep -q ' False$'");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py later.txt | grep -q ' False$'");  // files go up one at a time, by name: this one after the other
+		self.machine.waitUntil(f"{self.drive.entries("inside.txt")} | grep -q ' False$'");
+		self.machine.waitUntil(f"{self.drive.entries("later.txt")} | grep -q ' False$'");  // files go up one at a time, by name: this one after the other
 		Check.that(self.drive.onDrive("later.txt", self.drive.sha(self.mount + "/later.txt")), "nothing written meanwhile is lost");
 	}
 
@@ -235,7 +235,7 @@ class WritesScenario {
 		print("A long batch on its way up keeps the engine from nothing else");
 		self.drive.control("slow?milliseconds=1500");  // sixteen files, a second and a half each
 		self.machine.succeed(f"mkdir {self.mount}/Batch && for n in $(seq 1 16); do echo $n > {self.mount}/Batch/s$n.txt; done");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py s1.txt | grep -q .");
+		self.machine.waitUntil(f"{self.drive.entries("s1.txt")} | grep -q .");
 		self.machine.succeed(f"timeout 8 cat {self.mount}/during.bin > /dev/null");  // not downloaded: the engine fetches it between two uploads
 		string said = self.drive.drive("status");
 		Check.that(said.startsWith("online") && said.contains("changes to send") && !said.contains(" 0 changes to send"), f"and it says itself how much is still to send: {said.trim()}");
@@ -246,7 +246,7 @@ class WritesScenario {
 		print("A long batch of renames keeps the engine from nothing either");
 		self.drive.control("slow?milliseconds=1500&on=update");  // sixteen renames, each a request of a second and a half that the engine itself waits for
 		self.machine.succeed(f"for n in $(seq 1 16); do mv {self.mount}/Batch/s$n.txt {self.mount}/Batch/t$n.txt; done");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py t1.txt | grep -q .", 60);
+		self.machine.waitUntil(f"{self.drive.entries("t1.txt")} | grep -q .", 60);
 		self.machine.succeed(f"timeout 8 cat {self.mount}/after.bin > /dev/null");  // not downloaded: the engine fetches it between two renames
 		self.drive.control("slow?milliseconds=0");
 		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'", 90);
@@ -261,13 +261,13 @@ class WritesScenario {
 		self.machine.succeed(f"echo second > {self.mount}/leaving.txt");
 		self.machine.waitUntil(self.sending(), 60);
 		self.machine.succeed(f"rm {self.mount}/leaving.txt");
-		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send' && ! test -e {self.mount}/leaving.txt && curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py leaving.txt | grep -q ' True$'", 60);
+		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send' && ! test -e {self.mount}/leaving.txt && {self.drive.entries("leaving.txt")} | grep -q ' True$'", 60);
 		Check.that(true, "the deleted file stays deleted here and goes to the Drive's trash");
 		self.machine.succeed(f"echo second > {self.mount}/moving.txt");
 		self.machine.waitUntil(self.sending(), 60);
 		self.machine.succeed(f"mv {self.mount}/moving.txt {self.mount}/moved.txt");
 		self.drive.control("slow?milliseconds=0");
-		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send' && curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py moved.txt | grep -q ' False$'", 60);
+		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send' && {self.drive.entries("moved.txt")} | grep -q ' False$'", 60);
 		Check.equal(self.machine.succeed(f"sleep 3; ls {self.mount} | grep -c '^mov' || true").trim(), "1", "the renamed file is one file here, with no conflict copy beside it");
 		Check.that(self.drive.onDrive("moved.txt", self.drive.sha(self.mount + "/moved.txt")) && self.drive.remote("moving.txt").isEmpty(), "and one file on the Drive, under its new name and with its new content");
 	}
@@ -278,7 +278,7 @@ class WritesScenario {
 		self.drive.control("slow?milliseconds=8000");
 		self.machine.succeed(f"echo brandnew > {self.mount}/own-flight.txt && echo updated > {self.mount}/own-edit.txt");
 		string ownEditSha = self.drive.sha(self.mount + "/own-edit.txt");
-		self.machine.waitUntil(f"{self.sending()} && curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py own-flight.txt | grep -q ' False$' && curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py own-edit.txt | grep -q ' {ownEditSha} False$'", 60);
+		self.machine.waitUntil(f"{self.sending()} && {self.drive.entries("own-flight.txt")} | grep -q ' False$' && {self.drive.entries("own-edit.txt")} | grep -q ' {ownEditSha} False$'", 60);
 		// Another machine adds a file while our uploads are still waiting for their answers.
 		self.drive.put("root", "during-upload.txt", "text");
 		self.machine.waitUntil(f"test -e {self.mount}/during-upload.txt", 6);

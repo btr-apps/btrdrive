@@ -75,7 +75,7 @@ class PlacementScenario {
 		string cIdBefore = self.drive.id("Other/c.bin");
 		self.drive.control("log?clear=1");
 		self.machine.succeed(f"echo made > {self.mount}/Games/Library/Sub/new.txt && rm {self.mount}/Games/Library/a.bin && mv {self.mount}/Other/c.bin {self.mount}/Games/Library/c.bin");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py new.txt | grep -q ' False$' && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
+		self.machine.waitUntil(f"{self.drive.entries("new.txt")} | grep -q ' False$' && btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 changes to send'");
 		string sub = self.machine.succeed("getfattr --absolute-names -n user.drive.id --only-values /sd/drive/tree/Sub").trim();
 		Check.that(self.drive.remote("new.txt").contains(f" {sub} "), "a new file is uploaded into the right folder");
 		Check.that(self.trashedOnDrive("a.bin"), "a delete is a trash on the Drive");
@@ -270,7 +270,7 @@ class PlacementScenario {
 		// Rest of Drive and the moved placed folder both continue syncing.
 		self.drive.put(otherId, "meanwhile.bin", "a");
 		self.machine.succeed(f"echo retro > {self.mount}/Games/Retro/retro.txt");
-		self.machine.waitUntil(f"test -e {self.mount}/Other/meanwhile.bin && curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py retro.txt | grep -q ' {libraryId} '");
+		self.machine.waitUntil(f"test -e {self.mount}/Other/meanwhile.bin && {self.drive.entries("retro.txt")} | grep -q ' {libraryId} '");
 
 		// Another machine renames ancestor Games -> Emulation.
 		self.drive.control(f"move?id={gamesId}&name=Emulation");

@@ -173,10 +173,10 @@ class PinningScenario {
 		Check.that(report.contains(f"differs from the Drive: {local}/z.bin"), "a file that differs is named");
 		self.machine.succeed(f"cmp {local}/z.bin {self.drive.source}/z-local");
 		Check.equal(self.drive.state("Adopt/z.bin"), "cloud", "and is left where it was, with the Drive's version untouched");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py new.txt | grep -q ' False$'");
+		self.machine.waitUntil(f"{self.drive.entries("new.txt")} | grep -q ' False$'");
 		Check.that(self.drive.onDrive("new.txt", self.drive.sha(f"{self.mount}/Adopt/Fresh/new.txt")), "a file the Drive did not have is uploaded in its folder");
 		self.machine.succeed(f"echo edit >> {self.mount}/Adopt/x.bin");
-		self.machine.waitUntil(f"curl -sS -X POST '{self.drive.fake}/__control/dump' | python3 /var/lib/btrdrive-test/entries.py x.bin | grep -q \" $(sha256sum < {self.mount}/Adopt/x.bin | cut -d' ' -f1) False\"");
+		self.machine.waitUntil(f"{self.drive.entries("x.bin")} | grep -q \" $(sha256sum < {self.mount}/Adopt/x.bin | cut -d' ' -f1) False\"");
 		Check.that(true, "an adopted file syncs like any other");
 	}
 

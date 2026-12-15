@@ -415,7 +415,34 @@ class FakeDrive {
 		return total;
 	}
 
-	// What a test asks of the fake itself; a real Drive has none of this.
+	// A matching entry per line, in the same order as dump. The VM polls this
+	// while syncing, so keep the complete listing on the server.
+	private HTTPResponse namedEntries(string name) {
+		Vector<string> rows = [];
+		for id in self.order {
+			FakeEntry entry = self.entries.get(id);
+			if (entry.gone || entry.file.name != name) { continue; }
+			var file = entry.file;
+			string parent = file.parent.isEmpty() ? "-" : file.parent;
+			string bytes = file.isFolder() ? "-" : f"{file.size}";
+			string sha = file.isFolder() ? "-" : file.sha256;
+			string trashed = file.trashed ? "True" : "False";
+			rows.push(f"{file.id} {parent} {bytes} {sha} {trashed}\n");
+		}
+		return HTTPResponse.text(Strings.join(rows, ""));
+	}
+
+	private HTTPResponse trashedNames() {
+		Vector<string> names = [];
+		for id in self.order {
+			FakeEntry entry = self.entries.get(id);
+			if (!entry.gone && entry.file.trashed) { names.push(entry.file.name); }
+		}
+		names.sort();
+		return HTTPResponse.text(Strings.join(names, " "));
+	}
+
+	// What a test asks of the fake itself. A real Drive has none of this.
 	private HTTPResponse control(HTTPRequest request, string action) {
 		Map<string, string> query = request.queryParams();
 		if (action == "fail") {
@@ -512,6 +539,10 @@ class FakeDrive {
 			if (target == null) { return self.missing(); }
 			self.garbled = target.file.id;
 			self.changed(target);
+		} else if (action == "entries") {
+			return self.namedEntries(query.getOrDefault("name", ""));
+		} else if (action == "trashed") {
+			return self.trashedNames();
 		} else if (action == "dump") {
 			JSONValue all = JSONValue.makeArray();
 			for id in self.order {

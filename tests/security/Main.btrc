@@ -245,6 +245,28 @@ class SecurityAndDurabilityContract {
 		Check.that(next.contains("[CONFLICT] next.txt") && !next.contains("[SKIPPED]"), "clear preserves later events");
 	}
 
+	private void namedEntries() {
+		string name = "café & tea's";
+		string action = "entries?name=" + HTTPUrl.encode(name);
+		Check.equal(self.control(action), "", "unmatched entries are empty");
+		string folder = self.remoteFolder("root", name);
+		string file = self.remoteFile(folder, name, "abc");
+		string sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+		string first = f"{folder} root - - False\n";
+		string second = f"{file} {folder} 3 {sha}";
+		Check.equal(self.control(action), first + second + " False\n", "fixture rows preserve order and exact filenames");
+		self.control(f"trash?id={file}");
+		Check.equal(self.control(action), first + second + " True\n", "fixture rows report trashed entries");
+		string other = self.remoteFile("root", "Apple", "abc");
+		self.control(f"trash?id={other}");
+		Check.equal(self.control("trashed"), "Apple " + name, "fixture lists only trashed names in order");
+		self.control(f"delete?id={other}");
+		self.control(f"delete?id={file}");
+		Check.equal(self.control(action), first, "fixture excludes permanently deleted entries");
+		Check.equal(self.control("trashed"), "", "permanently deleted files leave the trash");
+		self.control(f"delete?id={folder}");
+	}
+
 	private void transferEvents() {
 		string runtime = self.scratch + "/events";
 		FileSystem.mkdirp(runtime, 0o700);
@@ -631,6 +653,7 @@ class SecurityAndDurabilityContract {
 			self.socketSecurity();
 			self.nativeFileIOAndDurability();
 			self.transferHistory();
+			self.namedEntries();
 			self.pathAndQuotingValidation();
 			self.unicodeNormalization();
 			self.interactiveLoginSession();
