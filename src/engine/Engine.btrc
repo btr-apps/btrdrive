@@ -3,6 +3,7 @@ import Library.System.Terminal.Console;
 import Library.Crypto.Hash;
 import Library.System.FileSystem;
 import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
 import Library.System.FileSystem.IO;
 import Library.System.Platform;
 import Library.System.Process;
@@ -76,6 +77,7 @@ class EngineBatchFlight {  // a run of small pinned files downloading together b
 class EnginePinnedFile {
 	public long long initial;
 	public long long missing;
+	public bool listed = false;  // seen in this pass over the pinned folders
 
 	public EnginePinnedFile(long long missing) {
 		self.initial = missing;
@@ -560,15 +562,40 @@ class Engine {
 				continue;
 			}
 			StoreFile? held = StoreFile.open(child);
-			if (held != null && held.attribute("state") == "cloud" && !held.attribute("id").isEmpty()) { self.queue(held.attribute("id"), held); }
+			if (held == null) { continue; }
+			var state = held.tryAttribute("state");
+			if (state == "local") { continue; }
+			string id = held.attribute("id");
+			if (id.isEmpty()) { continue; }
+			if (self.pending.has(id)) {
+				var pin = self.pending.get(id);
+				if (pin.listed) { continue; }  // nested pins
+				if (state == "cloud") { pin.missing = held.lacking(); }
+				else if (!self.stillIndexed(child, id)) { continue; }
+				pin.initial = pin.missing;
+				self.queuedBytes += pin.missing;
+				pin.listed = true;
+			} else if (state == "cloud") {
+				self.queue(id, held, true);
+			}
 		}
 	}
 
-	private void queue(string id, StoreFile file) {  // a pinned file to download, and how much of it is not here
-		if (self.pending.has(id)) { return; }  // a nested folder may also be pinned
+	// Missing state cannot prove a download finished. Keep the old estimate
+	// only while the pinned name and the attached store's ID still agree.
+	private bool stillIndexed(string path, string id) {
+		if (self.store.unavailable(self.store.logical(path))) { return false; }
+		var named = FileHandle.inspectExact(path);
+		var indexed = FileHandle.inspectExact(self.store.contents(id));
+		return named.ok() && indexed.ok() && named.value().sameObject(indexed.value());
+	}
+
+	private void queue(string id, StoreFile file, bool listed = false) {  // a pinned file to download, and how much of it is not here
 		long long missing = file.lacking();
+		var pin = EnginePinnedFile(missing);
+		pin.listed = listed;
 		self.wanted.push(id);
-		self.pending.put(id, EnginePinnedFile(missing));
+		self.pending.put(id, pin);
 		self.queuedBytes += missing;
 	}
 
@@ -661,17 +688,28 @@ class Engine {
 
 	// Everything in the pinned folders that is not downloaded.
 	private void wantAll() {
-		self.wanted.clear();
-		self.pending.clear();
-		self.downloadDue.clear();
-		self.downloadStrikes.clear();
-		self.downloadFailed.clear();
 		self.queuedBytes = 0LL;
 		self.arrivedBytes = 0LL;
 		self.store.fresh.clear();
 		for pin in self.pins {
 			if (!self.store.unavailable(pin) && FileSystem.isDir(self.store.real(pin))) { self.want(self.store.real(pin)); }
 		}
+		// Compact in place. Surviving pins retain their retry deadlines without
+		// a second queue or an index of the entire tree.
+		int kept = 0;
+		for (int index = 0; index < self.wanted.length; index++) {
+			string id = self.wanted.get(index);
+			var item = self.pending.get(id);
+			if (!item.listed) {
+				self.clearDownloadFailure(id);
+				self.pending.remove(id);
+				continue;
+			}
+			item.listed = false;
+			if (kept != index) { self.wanted.set(kept, id); }
+			kept++;
+		}
+		while (self.wanted.length > kept) { self.wanted.remove(self.wanted.length - 1); }
 	}
 
 	// Files the Drive just added or changed: the ones in pinned folders are downloaded too.
