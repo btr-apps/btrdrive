@@ -1,3 +1,4 @@
+import Library.Net.IPC.LocalRecordChannel;
 import Library.System.Terminal.Console;
 import Library.System.FileSystem;
 import Library.System.FileSystem.FileSystemHandles;
@@ -9,7 +10,7 @@ import Library.System.FUSE.UserspaceRequest;
 import ../store/Format.btrc;
 import ../store/StoreFile.btrc;
 import ../store/Volumes.btrc;
-import ./Channel.btrc;
+import ./DoorProtocol.btrc;
 
 class DoorOpen {  // one open file
 	public StoreFile file;
@@ -60,8 +61,8 @@ class DoorWait {  // a read waiting for the engine to fetch its range
 class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, IUserspaceSeeker {
 	private AdvisoryFileLock? storeLock = null;
 	private UserspaceForwarding inner;
-	private Channel listener;
-	private Channel? engine = null;
+	private LocalRecordChannel listener;
+	private LocalRecordChannel? engine = null;
 	private Map<long, DoorOpen> opens = {};
 	private Map<long, DoorWait> waits = {};
 	private Map<long, DoorKnock> knocks = {};
@@ -69,8 +70,8 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 	private string store;
 	private string tree;
 	public bool readOnly = false;
-	public int speaks = Channel.protocol();  // other than the engine's only in the test of what a mismatch does
-	private int engineSpeaks = Channel.silent();
+	public int speaks = DoorProtocol.version();  // other than the engine's only in the test of what a mismatch does
+	private int engineSpeaks = DoorProtocol.silent();
 	private bool strangerSaid = false;
 	public bool unguarded = false;  // hand a not-downloaded file to the kernel as if it were whole. Only for the test that shows what that does: zeros.
 	public Volumes volumes;  // the folders kept on other volumes
@@ -95,7 +96,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		self.volumes = Volumes(store);
 		self.inner = UserspaceForwarding(self.tree);
 		self.inner.attributeStore = false;  // Drive keeps none, and the store's own stay out of sight
-		Channel? listener = Channel.listen(socket);
+		LocalRecordChannel? listener = LocalRecordChannel.listen(socket);
 		if (listener == null) { throw f"Cannot listen for the engine at {socket}"; }
 		self.listener = listener;
 	}
@@ -120,7 +121,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 	// When the store's disk has no room for the journal, tell the running engine directly so uploads and deletions go on.
 	private void note(string kind, string subject) {
 		if (StorePaths.append(self.store + "/dirty/journal", f"{kind} {subject}")) { return; }
-		Channel? engine = self.asked();
+		LocalRecordChannel? engine = self.asked();
 		if (engine != null && engine.send(f"note {kind} {subject}")) { return; }
 		Console.error(f"btrdrive: cannot record that {subject} {kind}");
 	}
@@ -148,7 +149,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		}
 		// An open can refuse with the exact reason; a read that fails later can only say "I/O error". So ask first.
 		// An open for writing needs the whole file here before a byte of it changes.
-		Channel? engine = self.asked();
+		LocalRecordChannel? engine = self.asked();
 		self.ticket++;
 		string request = writing ? f"fetch {self.ticket} {probe.attribute("id")} 0 {probe.size()} {reply.caller().process}" : f"open {self.ticket} {probe.attribute("id")} {reply.caller().process}";
 		if (engine == null || !engine.send(request)) {
@@ -216,7 +217,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			reply.data(chunk);
 			return;
 		}
-		Channel? engine = self.asked();
+		LocalRecordChannel? engine = self.asked();
 		self.ticket++;
 		if (engine == null || !engine.send(f"fetch {self.ticket} {open.id} {offset} {length} {reply.caller().process}")) {
 			reply.fail(UserspaceError.unavailable());  // nobody to fetch it
@@ -238,7 +239,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 
 	public void openDirectory(UserspaceOpenReply reply, long node) {
 		self.inner.openDirectory(reply, node);
-		Channel? engine = self.asked();
+		LocalRecordChannel? engine = self.asked();
 		if (engine == null) { return; }
 		string folder = self.pathOf(node);
 		long long now = MonotonicClock.milliseconds();
@@ -490,7 +491,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		StorePaths.syncVolume(targetHome);
 		if (sourceDir) { FileSystem.removeRecursive(sourceReal); }
 		else { StorePaths.remove(sourceReal); }
-		Channel? engine = self.asked();
+		LocalRecordChannel? engine = self.asked();
 		if (sourceDir && engine != null) { engine.send(f"relocated\t{sourceReal}\t{targetReal}"); }
 		self.forgetParents.push(newParent);
 		self.forgetNames.push(newName);
@@ -567,7 +568,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 
 	// The engine to ask, or none: also when it is of a version this door does not speak, which after an update
 	// is the engine that was started behind a door that stayed up.
-	private Channel? asked() {
+	private LocalRecordChannel? asked() {
 		if (self.engine == null || self.engineSpeaks == self.speaks) { return self.engine; }
 		if (!self.strangerSaid) { Console.error(f"btrdrive: the engine speaks version {self.engineSpeaks} and this mount version {self.speaks}; files that are not downloaded cannot be opened until btrdrive-door is restarted"); }
 		self.strangerSaid = true;
@@ -583,11 +584,12 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 	}
 
 	private void hear() {
-		Channel? engine = self.engine;
+		LocalRecordChannel? engine = self.engine;
 		while (engine != null && engine.isOpen()) {
 			string message = engine.receive();
 			if (message.isEmpty()) { break; }
-			if (Channel.greeted(message) > 0) { self.engineSpeaks = Channel.greeted(message); }
+			int version = DoorProtocol.greeted(message);
+			if (version > 0) { self.engineSpeaks = version; continue; }
 			if (message.startsWith("placed\t")) {
 				Vector<string> parts = Strings.split(message, "\t");
 				if (parts.length == 3) {
@@ -631,25 +633,24 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 				self.tend();
 				self.looked = MonotonicClock.milliseconds();
 			}
-			Channel? engine = self.engine;
-			int ready = Channel.wait(mount.handle(), self.listener.handle(), engine == null ? -1 : engine.handle(), 1000);
-			if ((ready & 1) != 0 && !mount.step()) { break; }
+			int ready = LocalRecordChannel.wait(self.engine, self.listener, mount.handle(), 1000);
+			if ((ready & 4) != 0 && !mount.step()) { break; }
 			if (self.forgetParents.length > 0) {
 				for (int i = 0; i < self.forgetParents.length; i++) { mount.forgetName(self.forgetParents.get(i), self.forgetNames.get(i)); }
 				self.forgetParents.clear();
 				self.forgetNames.clear();
 			}
 			if ((ready & 2) != 0) {
-				Channel? arrived = self.listener.accept();
+				LocalRecordChannel? arrived = self.listener.accept();
 				if (arrived != null) {
 					self.abandon();  // a new engine replaces one that went quiet
 					self.engine = arrived;
-					self.engineSpeaks = Channel.silent();
+					self.engineSpeaks = DoorProtocol.silent();
 					self.strangerSaid = false;
-					arrived.send(f"hello {self.speaks}");  // before anything is asked of it
+					arrived.send(DoorProtocol.greeting(self.speaks));  // before anything is asked of it
 				}
 			}
-			if ((ready & 4) != 0) { self.hear(); }
+			if ((ready & 1) != 0) { self.hear(); }
 		}
 		self.abandon();
 	}

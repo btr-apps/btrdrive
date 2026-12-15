@@ -5,7 +5,7 @@ name = "btrdrive"
 exports = [
 	"ask.AskDialog",
 	"auth.Login",
-	"door.Channel",
+	"door.DoorProtocol",
 	"engine.Engine",
 	"engine.Mirror",
 	"engine.Planner",
@@ -140,44 +140,5 @@ owner = "handle"
 [[native.defines]]
 name = "_GNU_SOURCE"
 value = "1"
-modules = ["store.StoreFile", "door.Channel"]
+modules = ["store.StoreFile"]
 os = ["linux"]
-
-[[native.bindings]]
-module = "door.Channel"
-header = "door/Channel.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"BtrDriveMessageHandle",
-	"btrdriveMessageRelease",
-	"btrdriveMessageStatus",
-	"btrdriveMessageText",
-	"btrdriveChannelPeerUid",
-	"btrdriveChannelListen",
-	"btrdriveChannelAccept",
-	"btrdriveChannelConnect",
-	"btrdriveChannelClose",
-	"btrdriveChannelSend",
-	"btrdriveChannelReceiveMessage",
-	"btrdriveChannelWait"
-]
-owned-results = ["btrdriveChannelReceiveMessage"]
-read-only-borrows = [
-	"btrdriveChannelListen.path",
-	"btrdriveChannelConnect.path",
-	"btrdriveChannelSend.message"
-]
-borrowed-parameters = [
-	"btrdriveMessageStatus.handle",
-	"btrdriveMessageText.handle"
-]
-os = ["linux", "macos"]
-
-[native.bindings.resources.BtrDriveMessageHandle]
-ownership = "unique"
-release = "btrdriveMessageRelease"
-
-[native.bindings.copied-results.btrdriveMessageText]
-kind = "string"
-owner = "handle"

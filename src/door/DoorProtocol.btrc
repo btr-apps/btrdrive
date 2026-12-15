@@ -1,0 +1,16 @@
+// An upgraded engine may reconnect to a mount that still speaks an earlier version.
+class DoorProtocol {
+	class int version() { return 1; }  // raised when a message changes its meaning
+
+	class int silent() { return 1; }  // peers that predate the greeting speak version 1
+
+	class string greeting(int version) { return f"hello {version}"; }
+
+	class int greeted(string message) {
+		if (!message.startsWith("hello ")) { return 0; }
+		Vector<string> words = Strings.split(message, " ");
+		if (words.length != 2) { return 0; }
+		int version = words.get(1).toInt();
+		return version > 0 ? version : 0;
+	}
+}

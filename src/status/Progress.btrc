@@ -12,6 +12,14 @@ class DrivePlatform {
 		return out;
 	}
 
+	// The socket provider verifies the last directory itself. Only resolve its parent.
+	class string runtimePath(string path) {
+		string dir = DrivePlatform.trimTrailingSlash(path);
+		if (dir.isEmpty() || PathTools.isAbsolute(dir)) { return dir; }
+		string parent = PathTools.absolute(PathTools.dirname(dir));
+		return PathTools.join(parent, PathTools.basename(dir));
+	}
+
 	// User-owned runtime directory (0700): BTRDRIVE_RUNTIME -> XDG_RUNTIME_DIR/btrdrive -> ApplicationDirectories -> TMPDIR -> /tmp/btrdrive-<euid>.
 	// Never falls back to root-owned `/run/btrdrive`.
 	class string defaultRuntimeDir() {

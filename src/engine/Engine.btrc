@@ -1,3 +1,4 @@
+import Library.Net.IPC.LocalRecordChannel;
 import Library.System.Terminal.Console;
 import Library.Crypto.Hash;
 import Library.System.FileSystem;
@@ -6,7 +7,7 @@ import Library.System.FileSystem.IO;
 import Library.System.Platform;
 import Library.System.Process;
 
-import ../door/Channel.btrc;
+import ../door/DoorProtocol.btrc;
 import ../remote/DriveApi.btrc;
 import ../remote/DriveFile.btrc;
 import ../store/Store.btrc;
@@ -77,8 +78,8 @@ class Engine {
 	private string socket;
 	public long long chunk = 4194304LL;  // fetch at least this much around a read; a multiple of 4096
 	public int followSeconds = 30;
-	public int speaks = Channel.protocol();  // other than the door's only in the test of what a mismatch does
-	private int doorSpeaks = Channel.silent();
+	public int speaks = DoorProtocol.version();  // other than the door's only in the test of what a mismatch does
+	private int doorSpeaks = DoorProtocol.silent();
 	private bool strangerSaid = false;
 	private bool online = true;  // whether the Drive answered last time
 	private long long due = 0LL;  // when the change feed is read next
@@ -285,7 +286,7 @@ class Engine {
 	}
 
 	// Begin downloading what is missing of the chunks around a read (or pinned piece) beside the engine.
-	private void startFetch(Channel? door, string ticket, string id, long long offset, long long length) {
+	private void startFetch(LocalRecordChannel? door, string ticket, string id, long long offset, long long length) {
 		StoreFile? opened = self.store.file(id, true);
 		if (opened == null) {
 			string outcome = self.broken(id, "it is not in the store");
@@ -321,7 +322,7 @@ class Engine {
 		self.fetchFlights.clear();
 	}
 
-	private void landDownloads(Channel? door) {
+	private void landDownloads(LocalRecordChannel? door) {
 		if (self.fetchFlights.length > 0) {
 			Vector<EngineFetchFlight> still = [];
 			for flight in self.fetchFlights {
@@ -664,15 +665,16 @@ class Engine {
 	}
 
 	// Carry out a request whose reader is allowed.
-	private void perform(Channel door, Vector<string> words) {
+	private void perform(LocalRecordChannel door, Vector<string> words) {
 		if (words.get(0) == "open") { door.send(f"opened {words.get(1)} {self.admit(words.get(2), words.get(3).toInt())}"); }
 		else { self.startFetch(door, words.get(1), words.get(2), words.get(3).toLong(), words.get(4).toLong()); }
 	}
 
-	private void refuse(Channel door, Vector<string> words) { door.send(f"{words.get(0) == "open" ? "opened" : "done"} {words.get(1)} denied"); }
+	private void refuse(LocalRecordChannel door, Vector<string> words) { door.send(f"{words.get(0) == "open" ? "opened" : "done"} {words.get(1)} denied"); }
 
-	private void answer(Channel door, string message) {
-		if (Channel.greeted(message) > 0) { self.doorSpeaks = Channel.greeted(message); }
+	private void answer(LocalRecordChannel door, string message) {
+		int version = DoorProtocol.greeted(message);
+		if (version > 0) { self.doorSpeaks = version; return; }
 		if (message.startsWith("note ") && self.doorSpeaks == self.speaks) {
 			self.uploader.note(message.substring(5, message.length - 5));
 			return;
@@ -724,7 +726,7 @@ class Engine {
 	}
 
 	// Someone answered for a reader, or took too long: its waiting requests go ahead or fail.
-	private void settle(Channel? door, string key, bool timedOut) {
+	private void settle(LocalRecordChannel? door, string key, bool timedOut) {
 		Vector<EngineHeld> still = [];
 		long long now = MonotonicClock.milliseconds();
 		for waiting in self.held {
@@ -764,7 +766,7 @@ class Engine {
 	}
 
 	// One line from the command line: what it asks, and the answer.
-	public string command(Channel? door, string message) {
+	public string command(LocalRecordChannel? door, string message) {
 		Vector<string> fields = Strings.split(message, "\t");
 		if (fields.length == 4 && fields.get(0) == "take") {
 			if (!self.isSafeExternalSource(fields.get(2)) || !Volumes.isValidRelativePath(fields.get(3), false)) { return "invalid path\n"; }
@@ -1024,7 +1026,7 @@ class Engine {
 		return false;
 	}
 
-	private void syncPlacements(Channel? door) {
+	private void syncPlacements(LocalRecordChannel? door) {
 		if (door != null && door.isOpen()) {
 			for (int index = 0; index < self.store.volumes.paths.length; index++) {
 				door.send(f"placed\t{index}\t{self.store.volumes.paths.get(index)}");
@@ -1054,7 +1056,7 @@ class Engine {
 		string runtimeDir = PathTools.dirname(self.socket);
 		if (!runtimeDir.isEmpty() && runtimeDir != ".") {
 			FileSystem.mkdirp(runtimeDir, 0o700);
-			FileSystem.chmod(runtimeDir, 0o700);
+			if (!LocalRecordChannel.prepareDirectory(runtimeDir)) { throw "Cannot secure the runtime directory"; }
 		}
 		StorePaths.writeAtomic(self.socket.replace("door.sock", "progress"), f"engine {Platform.pid()}\nstarting yes\n", 0o600);  // the scan takes a while on a slow disk
 		long long began = MonotonicClock.milliseconds();
@@ -1073,19 +1075,19 @@ class Engine {
 		}
 		self.wantAll();
 		long long listed = MonotonicClock.milliseconds();
-		Channel? control = Channel.listen(self.socket.replace("door.sock", "engine.sock"));
+		LocalRecordChannel? control = LocalRecordChannel.listen(self.socket.replace("door.sock", "engine.sock"));
 		if (control == null) { throw "Cannot listen for commands"; }
 		Console.error(f"btrdrive: ready for commands after {listed - began} ms: {scanned - began} ms reading {self.store.folderCount()} folders and counting the files, {listed - scanned} ms listing what the pinned folders lack ({self.wanted.length} files)");
-		Channel listener = control;
-		Channel? door = null;
+		LocalRecordChannel listener = control;
+		LocalRecordChannel? door = null;
 		while (true) {
 			if (door == null || !door.isOpen()) {
 				if (self.fetchFlights.length > 0) { self.abandonDoorFetches(); }
-				door = Channel.connect(self.socket);
-				self.doorSpeaks = Channel.silent();
+				door = LocalRecordChannel.connect(self.socket);
+				self.doorSpeaks = DoorProtocol.silent();
 				self.strangerSaid = false;
 				if (door != null) {
-					door.send(f"hello {self.speaks}");
+					door.send(DoorProtocol.greeting(self.speaks));
 					self.syncPlacements(door);
 				}
 			}
@@ -1113,7 +1115,7 @@ class Engine {
 			bool thumbBusy = self.online && !self.mirror.listingWhole() && self.thumbnails.hasWork();
 			bool active = self.downloading() || self.uploader.sending();
 			// While transfers run beside the engine, poll frequently and answer the mount and commands in between.
-			int ready = Channel.wait(door == null ? -1 : door.handle(), listener.handle(), -1, self.behind || busy || thumbBusy || (self.online && self.uploader.unfinished) ? 0 : active ? 50 : door == null ? 500 : wait < 0LL ? 0 : wait > 1000LL ? 1000 : (int)wait);
+			int ready = LocalRecordChannel.wait(door, listener, -1, self.behind || busy || thumbBusy || (self.online && self.uploader.unfinished) ? 0 : active ? 50 : door == null ? 500 : wait < 0LL ? 0 : wait > 1000LL ? 1000 : (int)wait);
 			if ((ready & 1) != 0 && door != null) {
 				while (door.isOpen()) {
 					string message = door.receive();
@@ -1122,11 +1124,10 @@ class Engine {
 				}
 			}
 			if ((ready & 2) != 0) {
-				Channel? asking = listener.accept();
+				LocalRecordChannel? asking = listener.accept();
 				if (asking != null) {
-					Channel.wait(asking.handle(), -1, -1, 500);
-					string message = asking.receive();
-					if (!message.isEmpty()) { asking.send(self.command(door, message)); }
+					string message = asking.receiveWithin(500);
+					if (!message.isEmpty() && asking.send(self.command(door, message))) { asking.flushWithin(200); }
 					asking.close();
 				}
 			}

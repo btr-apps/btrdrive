@@ -1,3 +1,4 @@
+import Library.Net.IPC.LocalRecordChannel;
 import Library.System.CLI;
 import Library.System.Terminal.Console;
 import Library.System.Terminal.TerminalPasswordInput;
@@ -9,7 +10,6 @@ import Library.System.FUSE.IUserspaceFileSystem;
 import Library.System.FUSE.Userspace;
 
 import ./auth/Login.btrc;
-import ./door/Channel.btrc;
 import ./door/Door.btrc;
 import ./engine/Engine.btrc;
 import ./status/Progress.btrc;
@@ -116,7 +116,7 @@ class Drive {
 		return name.isEmpty() ? "this-machine" : name;
 	}
 
-	class string runtime(CLICommandLine options) { return options.option("--runtime", DrivePlatform.defaultRuntimeDir()); }
+	class string runtime(CLICommandLine options) { return DrivePlatform.runtimePath(options.option("--runtime", DrivePlatform.defaultRuntimeDir())); }
 
 	// The mount: forwards to the store's tree and asks the engine for what is not downloaded.
 	class void door(CLICommandLine options) {
@@ -125,7 +125,6 @@ class Drive {
 		if (store.isEmpty() || directory.isEmpty()) { throw "usage: btrdrive door --store DIR --mount DIR [--runtime DIR] [--allow-others]"; }
 		string runtimeDir = Drive.runtime(options);
 		FileSystem.mkdirp(runtimeDir, 0o700);
-		FileSystem.chmod(runtimeDir, 0o700);
 		Door door = Door(store, runtimeDir + "/door.sock");
 		door.readOnly = options.has("--read-only");
 		door.unguarded = options.has("--unguarded");
@@ -280,8 +279,8 @@ class Drive {
 					Console.error(f"btrdrive: cannot wait for events: {Drive.why(api)}");
 					Timer.sleepMillis(30000);
 				} else if (arrived > 0) {
-					Channel? engine = Channel.connect(Drive.runtime(options) + "/engine.sock");
-					if (engine != null) { engine.send("changed"); }
+					LocalRecordChannel? engine = LocalRecordChannel.connect(Drive.runtime(options) + "/engine.sock");
+					if (engine != null && engine.send("changed")) { engine.flushWithin(200); }
 				}
 			}
 		} else if (what == "watching") {
@@ -302,15 +301,14 @@ class Drive {
 
 	// Ask the running engine something and print what it says.
 	class void ask(CLICommandLine options, string message) {
-		Channel? engine = Channel.connect(Drive.runtime(options) + "/engine.sock");
+		LocalRecordChannel? engine = LocalRecordChannel.connect(Drive.runtime(options) + "/engine.sock");
 		if (engine == null || !engine.send(message)) { throw "The engine is not running"; }
-		Channel.wait(engine.handle(), -1, -1, 10000);
-		Console.write(engine.receive());
+		Console.write(engine.receiveWithin(10000));
 	}
 
 	// Ask the running engine for its status.
 	class void status(CLICommandLine options) {
-		Channel? engine = Channel.connect(Drive.runtime(options) + "/engine.sock");
+		LocalRecordChannel? engine = LocalRecordChannel.connect(Drive.runtime(options) + "/engine.sock");
 		if (engine == null) {  // not listening yet, or not there
 			DriveProgress early = DriveProgress.read(Drive.runtime(options));
 			if (!early.running || !early.starting) { throw "The engine is not running"; }
@@ -318,8 +316,7 @@ class Drive {
 			return;
 		}
 		if (!engine.send("status")) { throw "The engine is not running"; }  // on the connection just made: a second one would cost the engine a turn
-		Channel.wait(engine.handle(), -1, -1, 3000);
-		string answer = engine.receive().trim();
+		string answer = engine.receiveWithin(3000).trim();
 		if (answer.isEmpty()) { throw "The engine did not answer in time"; }
 		Console.log(answer);
 	}
@@ -402,10 +399,9 @@ class Drive {
 	}
 
 	class string asked(CLICommandLine options, string message, int seconds) {
-		Channel? engine = Channel.connect(Drive.runtime(options) + "/engine.sock");
+		LocalRecordChannel? engine = LocalRecordChannel.connect(Drive.runtime(options) + "/engine.sock");
 		if (engine == null || !engine.send(message)) { throw "The engine is not running"; }
-		Channel.wait(engine.handle(), -1, -1, seconds * 1000);
-		return engine.receive().trim();
+		return engine.receiveWithin(seconds * 1000).trim();
 	}
 
 	// A folder as its path in the Drive, given as that or as a path under the mount.

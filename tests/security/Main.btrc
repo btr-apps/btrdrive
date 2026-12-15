@@ -3,6 +3,7 @@ import Library.Core.Text.Unicode;
 import Library.Core.Time.DateTime;
 import Library.Net.HTTP;
 import Library.Net.Sockets;
+import Library.Net.IPC.LocalRecordChannel;
 import Library.System.CLI;
 import Library.System.FileSystem;
 import Library.System.FileSystem.IO;
@@ -11,7 +12,7 @@ import Library.UI.Native.Tray.TrayModel;
 
 import testkit.Check;
 import ../../src/auth/Login.btrc;
-import ../../src/door/Channel.btrc;
+import ../../src/door/DoorProtocol.btrc;
 import ../../src/engine/Engine.btrc;
 import ../../src/engine/Mirror.btrc;
 import ../../src/engine/Readers.btrc;
@@ -91,59 +92,69 @@ class SecurityAndDurabilityContract {
 		string runDir = self.scratch + "/sock-run";
 		FileSystem.mkdirp(runDir, 0o755);
 		FileSystem.chmod(runDir, 0o755);
-		string sockPath = runDir + "/engine.sock";
+		Check.equal(DrivePlatform.runtimePath("./sock-run/"), PathTools.join(Platform.currentDirectory(), "sock-run"), "relative runtime directories resolve from the working directory");
+		string sockPath = DrivePlatform.runtimePath(runDir + "/") + "/engine.sock";
 
-		Channel? listenerOpt = Channel.listen(sockPath);
-		Check.that(listenerOpt != null, "Channel.listen succeeds on user runtime dir");
+		LocalRecordChannel? listenerOpt = LocalRecordChannel.listen(sockPath);
+		Check.that(listenerOpt != null, "LocalRecordChannel.listen succeeds on user runtime dir");
 		if (listenerOpt == null) { return; }
-		Channel listener = listenerOpt;
+		LocalRecordChannel listener = listenerOpt;
 
-		Check.that(FileSystem.stat(runDir).permissions() == 0o700, "Channel.listen tightens parent runtime directory to 0700");
-		Check.that(FileSystem.stat(sockPath).permissions() == 0o600, "Channel.listen locks Unix socket permissions to 0600");
+		Check.that(FileSystem.stat(runDir).permissions() == 0o700, "LocalRecordChannel.listen tightens parent runtime directory to 0700");
+		Check.that(FileSystem.stat(sockPath).permissions() == 0o600, "LocalRecordChannel.listen locks Unix socket permissions to 0600");
 
-		Channel? clientOpt = Channel.connect(sockPath);
-		Check.that(clientOpt != null, "Channel.connect connects to 0600 socket as same UID");
+		LocalRecordChannel? clientOpt = LocalRecordChannel.connect(sockPath);
+		Check.that(clientOpt != null, "LocalRecordChannel.connect connects to 0600 socket as same UID");
 		if (clientOpt == null) {
 			listener.close();
 			return;
 		}
-		Channel client = clientOpt;
+		LocalRecordChannel client = clientOpt;
 
-		Channel? serverOpt = listener.accept();
-		Check.that(serverOpt != null, "Channel.accept verifies same-UID peer and accepts connection");
+		Check.that(LocalRecordChannel.wait(null, listener, -1, 1000) == 2, "listener wakes the engine when a command arrives");
+		LocalRecordChannel? serverOpt = listener.accept();
+		Check.that(serverOpt != null, "LocalRecordChannel.accept verifies same-UID peer and accepts connection");
 		if (serverOpt == null) {
 			client.close();
 			listener.close();
 			return;
 		}
-		Channel server = serverOpt;
+		LocalRecordChannel server = serverOpt;
 
 		long myUid = (long)Platform.euid();
 		Check.that(server.peerUid() == myUid, f"accepted socket peerUid ({server.peerUid()}) matches geteuid() ({myUid})");
 		Check.that(client.peerUid() == myUid, f"connected socket peerUid ({client.peerUid()}) matches geteuid() ({myUid})");
 
-		// Poll repeatedly on an idle nonblocking socket (exercises zero-alloc EAGAIN sentinel path).
+		// Poll repeatedly on an idle nonblocking socket.
 		for (int i = 0; i < 500; i++) {
-			Check.equal(server.receive(), "", "idle Channel.receive returns empty string without closing");
+			Check.equal(server.receive(), "", "idle LocalRecordChannel.receive returns empty string without closing");
 			Check.that(server.isOpen(), "socket remains open across EAGAIN polls");
 		}
 
-		// Round-trip small and larger framed payloads.
+		// The greeting must arrive as a separate record even when a command follows immediately.
+		Check.equal(DoorProtocol.greeting(DoorProtocol.version()), "hello 1", "the engine can reconnect to a version 1 mount");
+		Check.that(client.send(DoorProtocol.greeting(DoorProtocol.version())), "engine sends its protocol version");
 		Check.that(client.send("keep-item\tDocuments/report.pdf"), "client sends framed IPC message");
-		Check.that(Channel.wait(server.handle(), -1, -1, 1000) == 1, "Channel.wait wakes on readable socket");
-		Check.equal(server.receive(), "keep-item\tDocuments/report.pdf", "server receives exact IPC message");
+		Check.that(LocalRecordChannel.wait(server, listener, -1, 1000) == 1, "LocalRecordChannel.wait wakes on readable socket");
+		Check.that(DoorProtocol.greeted(server.receiveWithin(1000)) == DoorProtocol.version(), "mount reads the engine greeting first");
+		Check.equal(server.receiveWithin(1000), "keep-item\tDocuments/report.pdf", "server receives exact IPC message");
 
 		string big = "";
 		for (int i = 0; i < 150; i++) { big = big + "0123456789abcdef"; }
-		Check.that(server.send(big), "server sends 2400-byte framed reply");
-		Check.that(Channel.wait(client.handle(), -1, -1, 1000) == 1, "Channel.wait wakes on large reply");
-		Check.equal(client.receive(), big, "client receives full 2400-byte framed reply intact");
+		Check.that(server.send(big) && server.flushWithin(200), "server flushes its framed reply before close");
+		Check.that(LocalRecordChannel.wait(client, null, -1, 1000) == 1, "LocalRecordChannel.wait wakes on large reply");
+		Check.equal(client.receiveWithin(1000), big, "client receives full 2400-byte framed reply intact");
 
 		client.close();
-		Check.that(Channel.wait(server.handle(), -1, -1, 1000) == 1, "Channel.wait wakes on peer EOF");
+		Check.that(LocalRecordChannel.wait(server, listener, -1, 1000) == 1, "LocalRecordChannel.wait wakes on peer EOF");
 		Check.equal(server.receive(), "", "peer EOF returns empty string");
 		Check.that(!server.isOpen(), "peer EOF closes server channel cleanly");
 		listener.close();
+		Check.that(!FileSystem.exists(sockPath), "closing the listener removes the socket it created");
+		Check.that(LocalRecordChannel.prepareDirectory(runDir), "the engine can prepare its progress directory before listening");
+		string alias = self.scratch + "/runtime-link";
+		Check.that(FileSystem.symlink(runDir, alias) == 0, "created a symlink to a runtime directory");
+		Check.that(!LocalRecordChannel.prepareDirectory(alias), "a symlink cannot stand in for the private runtime directory");
 	}
 
 	// 2. Whole-file reads above 8192 bytes, pread error handling (no silent EOF),
