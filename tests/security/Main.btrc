@@ -12,6 +12,7 @@ import Library.System.Platform;
 import Library.UI.Native.Tray.TrayModel;
 
 import testkit.Check;
+import ./DoorBackpressure.btrc;
 import ./Mount.btrc;
 import ./Projection.btrc;
 import ../../src/auth/Login.btrc;
@@ -148,6 +149,7 @@ class SecurityAndDurabilityContract {
 		Check.that(server.send(big) && server.flushWithin(200), "server flushes its framed reply before close");
 		Check.that(LocalRecordChannel.wait(client, null, -1, 1000) == 1, "LocalRecordChannel.wait wakes on large reply");
 		Check.equal(client.receiveWithin(1000), big, "client receives full 2400-byte framed reply intact");
+		DoorBackpressure.run(server, client);
 
 		client.close();
 		Check.that(LocalRecordChannel.wait(server, listener, -1, 1000) == 1, "LocalRecordChannel.wait wakes on peer EOF");

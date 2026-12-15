@@ -24,3 +24,41 @@ class DoorProtocol {
 		return version > 0 ? version : 0;
 	}
 }
+
+// A busy stream can decline a complete command while accepting part of
+// the preceding one. Keep declined commands until the next writable turn.
+// The mount charges each queued fetch to its waiting read. Cancellation
+// takes that read's slot until sent, or removes a fetch still in this queue.
+class DoorRequests {
+	private Vector<string> cancellations = [];
+	private Vector<string> fetches = [];
+
+	public int cancelled() { return self.cancellations.length; }
+
+	public bool pending() { return self.cancellations.length > 0 || self.fetches.length > 0; }
+
+	public bool fetch(LocalRecordChannel engine, string command) {
+		if (!self.pending() && engine.send(command)) { return true; }
+		if (!engine.isOpen()) { return false; }
+		self.fetches.push(command);
+		return true;
+	}
+
+	public void cancel(LocalRecordChannel engine, string ticket) {
+		string prefix = f"fetch {ticket} ";
+		for (int index = 0; index < self.fetches.length; index++) {
+			if (self.fetches.get(index).startsWith(prefix)) { self.fetches.remove(index); return; }
+		}
+		string command = f"cancel {ticket}";
+		if (self.cancellations.length == 0 && engine.send(command)) { return; }
+		self.cancellations.push(command);
+	}
+
+	public void flush(LocalRecordChannel engine) {
+		while (self.pending()) {
+			var commands = self.cancellations.length > 0 ? self.cancellations : self.fetches;
+			if (!engine.send(commands.get(0))) { return; }
+			commands.remove(0);
+		}
+	}
+}

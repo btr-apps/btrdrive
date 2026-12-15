@@ -5,6 +5,7 @@
     root = ../..;
     fileset = pkgs.lib.fileset.unions [
       ./Main.btrc
+      ./DoorBackpressure.btrc
       ./Mount.btrc
       ./Projection.btrc
       ../btrc.toml

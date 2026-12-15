@@ -54,6 +54,7 @@ class MountHost {
 	private Projection view;
 	private LocalRecordChannel listener;
 	private LocalRecordChannel? engine;
+	private DoorRequests requests = DoorRequests();
 	private int engineVersion = 0;
 	private Map<string, CloudRead> waiting = {};
 	private Vector<CloudRead> ready = [];
@@ -68,6 +69,7 @@ class MountHost {
 	private void abandon() {
 		for pending in self.waiting.values() { self.session.complete(pending.event, 1); }
 		self.waiting.clear();
+		self.requests = DoorRequests();
 		self.engine = null;
 		self.engineVersion = 0;
 	}
@@ -91,7 +93,7 @@ class MountHost {
 	}
 
 	private bool fetch(CloudFileEvent event) {
-		if (self.waiting.length + self.ready.length >= 128 || !CloudProjection.validRange(event)) { return false; }
+		if (self.waiting.length + self.ready.length + self.requests.cancelled() >= 128 || !CloudProjection.validRange(event)) { return false; }
 		var source = self.view.find(event, event.path);
 		if (source == null || !source.held.hold() || source.size() != event.size) { return false; }
 		string? state = source.tryAttribute("state");
@@ -103,7 +105,7 @@ class MountHost {
 		if (state != "cloud" || engine == null || self.engineVersion != DoorProtocol.version()) { return false; }
 		string ticket = f"{event.token}";
 		string id = source.attribute("id");
-		if (!engine.send(f"fetch {ticket} {id} {event.offset} {event.length} {event.pid}\t{event.processPath}")) { return false; }
+		if (!self.requests.fetch(engine, f"fetch {ticket} {id} {event.offset} {event.length} {event.pid}\t{event.processPath}")) { return false; }
 		self.waiting.put(ticket, CloudRead(event, source));
 		return true;
 	}
@@ -119,7 +121,7 @@ class MountHost {
 			var read = self.waiting.get(ticket);
 			if (!CloudProjection.cancelled(read.event, read.offset, event)) { continue; }
 			self.waiting.remove(ticket);
-			if (engine != null) { engine.send(f"cancel {ticket}"); }
+			if (engine != null) { self.requests.cancel(engine, ticket); }
 		}
 		for (int index = self.ready.length - 1; index >= 0; index--) {
 			var read = self.ready.get(index);
@@ -141,7 +143,15 @@ class MountHost {
 		Console.log("READY");
 		Console.flush();
 		while (self.session.handle() >= 0) {
-			int mask = LocalRecordChannel.wait(self.engine, self.listener, self.session.handle(), self.ready.length > 0 || self.view.busy() ? 0 : 1000);
+			var engine = self.engine;
+			if (engine != null) {
+				self.requests.flush(engine);
+				if (!engine.isOpen()) { self.abandon(); }
+			}
+			// When the socket accepted no bytes, wait has no partial frame
+			// to watch for writability. Retry soon without spinning.
+			int idle = self.requests.pending() ? 10 : 1000;
+			int mask = LocalRecordChannel.wait(self.engine, self.listener, self.session.handle(), self.ready.length > 0 || self.view.busy() ? 0 : idle);
 			if ((mask & 1) != 0) { self.hear(); }
 			if ((mask & 2) != 0) {
 				var arrived = self.listener.accept();
