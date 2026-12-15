@@ -344,8 +344,7 @@ class Engine {
 		self.cramped = outcome == "full";  // it stays first in the queue, and the disk is looked at again when the feed is next read
 		if (self.cramped) { self.roomDue = MonotonicClock.milliseconds() + (long long)self.followSeconds * 1000LL; }
 		else { self.crowded = ""; }
-		if (self.whole(id)) { self.takenId(id); }
-		else if (outcome == "error") { self.deferDownload(id); }
+		if (self.pinnedCloud(id) != null && outcome == "error") { self.deferDownload(id); }
 	}
 
 	// Begin downloading what is missing of the chunks around a read (or pinned piece) beside the engine.
@@ -525,8 +524,8 @@ class Engine {
 					} else if (got < 0LL) { outcome = self.broken(id, "what was fetched could not be stored"); }
 				}
 				StorePaths.remove(part);
-				if (self.whole(id)) { self.takenId(id); }
-				else if (outcome == "error") { self.deferDownload(id); }
+				if (self.pinnedCloud(id) == null) { continue; }
+				if (outcome == "error") { self.deferDownload(id); }
 				else if (outcome == "full") {
 					self.cramped = true;
 					self.roomDue = MonotonicClock.milliseconds() + (long long)self.followSeconds * 1000LL;
@@ -634,12 +633,30 @@ class Engine {
 		self.arrivedBytes = 0LL;
 	}
 
-	private bool whole(string id) {
+	// Check before starting a pin and again after a piece or batch lands. A
+	// local writer can win during the transfer. A successful download or an
+	// unpin already removed the pending entry and must not emit another event.
+	private StoreFile? pinnedCloud(string id) {
+		if (!self.pending.has(id)) { return null; }
 		StoreFile? file = self.store.file(id);
-		if (file == null) { return true; }
-		bool here = file.attribute("state") != "cloud";
-		file.close();
-		return here;
+		if (file != null) {
+			var state = file.tryAttribute("state");
+			if (state == "cloud") { return file; }
+			file.close();
+			if (state != "local") {
+				self.broken(id, "cannot determine whether the file is local");
+				self.deferDownload(id);
+				return null;
+			}
+		} else if (self.store.knows(id)) {
+			self.broken(id, "cannot open the pinned file");
+			self.deferDownload(id);
+			return null;
+		}
+		string reason = file == null ? "no longer in the store" : "already on disk";
+		self.history.record("SKIPPED", f"{self.displayPath(id)} ({reason})");
+		self.takenId(id);
+		return null;
 	}
 
 	// Everything in the pinned folders that is not downloaded.
@@ -690,13 +707,8 @@ class Engine {
 			self.advanceReady();
 			if (!self.bandwidth.limited() && self.several > 1 && self.beginTogether()) { return; }
 			string id = self.wanted.get(0);
-			StoreFile? file = self.store.file(id);
-			if (file == null || file.attribute("state") != "cloud") {
-				string reason = file == null ? "no longer in the store" : "already on disk";
-				self.history.record("SKIPPED", f"{self.displayPath(id)} ({reason})");
-				self.takenId(id);
-				continue;
-			}
+			StoreFile? file = self.pinnedCloud(id);
+			if (file == null) { continue; }
 			long long missing = file.firstMissing(0LL);
 			file.close();
 			self.startFetch(null, "", id, missing < 0LL ? 0LL : missing, missing < 0LL ? 1LL : self.piece);

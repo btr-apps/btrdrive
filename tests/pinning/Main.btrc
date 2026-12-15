@@ -264,7 +264,16 @@ class PinningScenario {
 		Check.that(statusBatch.startsWith("online") && !statusBatch.contains("busy with one transfer"), f"btrdrive status answers while a small-file batch is on its way: {statusBatch.trim()}");
 		self.machine.succeed(f"timeout 2 cmp {self.mount}/Loose/quick-during-batch.bin {self.drive.source}/l2");
 		Check.equal(self.drive.state("Pinned/batch-slow-a.bin"), "cloud", "a read finished while a small-file pinned batch was still on its way");
+		// Truncate through the door while the first response is in flight.
+		// Only the other member of this batch is a completed download.
+		self.machine.succeed(f"printf local-edit > {self.mount}/Pinned/batch-slow-a.bin");
 		self.machine.waitUntil(f"btrdrive status --runtime {self.drive.runtime} | grep -q ' 0 to download'", 30);
+		string activity = self.drive.runtime + "/activity.log";
+		self.machine.waitUntil(f"grep -Fq '[DOWNLOADED] Pinned/batch-slow-b.bin' {activity}");
+		self.machine.succeed(f"printf local-edit | cmp - {self.mount}/Pinned/batch-slow-a.bin && cmp {self.mount}/Pinned/batch-slow-b.bin {self.drive.source}/p3");
+		Check.equal(self.machine.succeed(f"grep -Fc '[SKIPPED] Pinned/batch-slow-a.bin' {activity}").trim(), "1", "a late reply reports the local edit exactly once");
+		Check.equal(self.machine.succeed(f"grep -Fc '[DOWNLOADED] Pinned/batch-slow-b.bin' {activity}").trim(), "1", "a successful pin reports one download");
+		self.machine.succeed(f"! grep -Fq '[DOWNLOADED] Pinned/batch-slow-a.bin' {activity} && ! grep -Fq '[SKIPPED] Pinned/batch-slow-b.bin' {activity}");
 
 		// One program's read range stalled in flight does not block btrdrive status or another program's read.
 		self.drive.put(loose, "slow-read.bin", "l3");
