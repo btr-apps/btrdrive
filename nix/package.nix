@@ -27,7 +27,7 @@ let
     name = "btrdrive";
     src = src "Main.btrc";
     programs.btrdrive = "Main.btrc";
-    runtimeInputs = [ pkgs.curl pkgs.coreutils pkgs.bash pkgs.findutils ];  # every request is one curl process; adoption sums files with sha256sum; the rest of a cut-off upload is piped to curl
+    runtimeInputs = [ pkgs.curl pkgs.coreutils pkgs.bash pkgs.findutils ];  # every request is one curl process; adoption sums files with sha256sum
     postInstall = "install -Dm644 ${../resources/readers.deny} $out/share/btrdrive/readers.deny";  # the default list of programs that never download
   };
   tray = build {  # the icon in the system tray

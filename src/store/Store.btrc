@@ -749,7 +749,7 @@ class Store {
 	}
 
 	public void scan() {
-		self.readAhead();
+		if (!Platform.isWindows()) { self.readAhead(); }
 		self.volumes.loadFollowed();
 		self.folders.clear();
 		self.recoveredSettling = 0;
