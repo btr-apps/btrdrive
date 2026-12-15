@@ -288,6 +288,27 @@ class SecurityAndDurabilityContract {
 		Check.equal(StorePaths.normalizeNfc("\u1112\u1161\u11ab.txt"), "\ud55c.txt", "NFD Hangul Jamo composes to NFC");
 	}
 
+	// The store tests run on a volume that supports user.drive.* extended attributes.
+	private void heldMetadata() {
+		string path = self.scratch + "/held-name";
+		Check.that(StorePaths.writeAtomic(path, "original"), "create a file with a Drive name");
+		var held = StoreFile.open(path, true);
+		Check.that(held != null, "open the original for a metadata update");
+		if (held == null) { return; }
+		Check.that(held.tryAttribute("state") == "", "absent metadata is distinguishable from a failed read");
+		Check.that(held.setAttribute("name", "caf\u00e9"), "set a Unicode Drive attribute");
+		Check.that(StorePaths.writeAtomic(path, "replacement"), "replace the path behind an open file");
+		var replacement = StoreFile.open(path);
+		Check.that(replacement != null, "open the replacement");
+		Check.equal(held.attribute("name"), "caf\u00e9", "the original file keeps its Drive name");
+		Check.that(held.setAttribute("name", "renamed"), "update the original through its open descriptor");
+		if (replacement != null) { Check.equal(replacement.attribute("name"), "", "the replacement inherits no Drive metadata"); }
+		Check.that(held.removeAttribute("name") && held.attribute("name").isEmpty(), "remove the original attribute");
+		Check.that(held.firstPresent(0LL) == 0LL && held.complete(), "the held file has data at the start and no missing range");
+		held.close();
+		Check.that(held.tryAttribute("state") == null, "a closed file reports a failed metadata read");
+	}
+
 	// 4b. Store-backed NFC mirroring (zero rename churn between NFD/NFC) and startup .settling-* crash recovery.
 	//     Writes user.drive.* extended attributes, so Linux CI runs this inside the vm-security-store guest.
 	private void storeUnicodeAndCrashRecovery() {
@@ -544,6 +565,7 @@ class SecurityAndDurabilityContract {
 			self.portability();
 		}
 		if (mode == "all" || mode == "store") {
+			self.heldMetadata();
 			self.storeUnicodeAndCrashRecovery();
 			self.rolling24hDeletionBrake();
 			self.perItemHeldDeletionIpc();

@@ -2,6 +2,8 @@ import Library.Core.Text.Unicode;
 import Library.Core.Time.DateTime;
 import Library.System.FileSystem;
 import Library.System.FileSystem.DirectoryEnumerator;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
 import Library.System.FileSystem.IO;
 import Library.System.Platform;
 
@@ -64,16 +66,23 @@ class StoreFile {
 
 	public void __del__() { self.close(); }
 
-	public string attribute(string name) {  // empty when unset
-		BtrDriveTextHandle? text = btrdriveAttributeText(self.descriptor, f"user.drive.{name}");
-		if (text == null) { return ""; }
-		string? out = btrdriveTextValue(text);
-		return out == null ? "" : out;
+	// A missing attribute is empty. A failed read is unknown, which cannot authorize a local open.
+	public string? tryAttribute(string name) {
+		string key = f"user.drive.{name}";
+		var result = UnixFileDescriptors.attribute(self.descriptor, key);
+		if (result.isFailed() && result.error().kind() == FS_CHANGED) { result = UnixFileDescriptors.attribute(self.descriptor, key); }
+		if (result.isFailed()) { return result.error().kind() == FS_NOT_FOUND ? "" : null; }
+		return result.isEnd() ? "" : result.bytes().toString();
 	}
 
-	public bool setAttribute(string name, string value) { return btrdriveSetAttribute(self.descriptor, f"user.drive.{name}", value) == 0; }
+	public string attribute(string name) {
+		string? value = self.tryAttribute(name);
+		return value == null ? "" : value;
+	}
 
-	public bool removeAttribute(string name) { return btrdriveRemoveAttribute(self.descriptor, f"user.drive.{name}") == 0; }
+	public bool setAttribute(string name, string value) { return UnixFileDescriptors.setAttribute(self.descriptor, f"user.drive.{name}", Bytes.fromString(value)) == null; }
+
+	public bool removeAttribute(string name) { return UnixFileDescriptors.removeAttribute(self.descriptor, f"user.drive.{name}") == null; }
 
 	public long long size() { return btrdriveStatSize(self.descriptor); }
 
@@ -93,7 +102,7 @@ class StoreFile {
 	public bool evict() { return btrdriveEvict(self.descriptor) == 0; }
 
 	// Take `source`'s contents without copying them, where the filesystem can share blocks.
-	public bool cloneFrom(StoreFile source) { return btrdriveClone(self.descriptor, source.handle()) == 0; }
+	public bool cloneFrom(StoreFile source) { return UnixFileDescriptors.clone(self.descriptor, source.handle()) == null; }
 
 	public bool resize(long long size) { return btrdriveResize(self.descriptor, (long)size) == 0; }
 
@@ -103,7 +112,7 @@ class StoreFile {
 	public bool drop(long long offset, long long length) {
 		long long first = (offset + 4095LL) / 4096LL * 4096LL;
 		long long last = (offset + length) / 4096LL * 4096LL;
-		return last <= first || btrdriveRelease(self.descriptor, (long)first, (long)(last - first)) == 0;
+		return last <= first || UnixFileDescriptors.punchHole(self.descriptor, first, last - first) == null;
 	}
 
 	// Forget everything downloaded and take a new size.
@@ -113,14 +122,14 @@ class StoreFile {
 	public long long firstMissing(long long offset) {
 		long long size = self.size();
 		if (offset >= size) { return -1LL; }
-		long hole = btrdriveSeek(self.descriptor, (long)offset, 1);
-		return hole < 0L || (long long)hole >= size ? -1LL : (long long)hole;
+		var hole = UnixFileDescriptors.seekHole(self.descriptor, offset);
+		return !hole.ok() || hole.offset() >= size ? -1LL : hole.offset();
 	}
 
 	// Where the downloaded bytes at or after `offset` start, or the size when there are none.
 	public long long firstPresent(long long offset) {
-		long data = btrdriveSeek(self.descriptor, (long)offset, 0);
-		return data < 0L ? self.size() : (long long)data;
+		var data = UnixFileDescriptors.seekData(self.descriptor, offset);
+		return data.ok() ? data.offset() : self.size();
 	}
 
 	public bool has(long long offset, long long length) {
@@ -147,7 +156,7 @@ class StoreFile {
 	public bool copyRange(long long targetOffset, StoreFile source, long long sourceOffset, long long length) { return btrdriveCopyRange(self.descriptor, (long)targetOffset, source.handle(), (long)sourceOffset, (long)length) == 0; }
 
 	// Put the first `length` bytes of the file `source` at `offset`.
-	public bool fill(long long offset, StoreFile source, long long length) { return btrdriveCopyInto(self.descriptor, (long)offset, source.handle(), (long)length) == 0; }
+	public bool fill(long long offset, StoreFile source, long long length) { return self.copyRange(offset, source, 0LL, length); }
 
 	public bool synchronize() { return btrdriveSynchronize(self.descriptor) == 0; }
 }

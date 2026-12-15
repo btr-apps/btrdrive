@@ -12,16 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 
-#if defined(__linux__)
-#include <linux/fs.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <libproc.h>
 #include <sys/param.h>
 #include <sys/sysctl.h>
@@ -231,60 +228,6 @@ static inline BtrDriveBufferHandle btrdriveReadAtBytes(int descriptor, int size,
 	return handle;
 }
 
-static inline BtrDriveTextHandle btrdriveAttributeText(int descriptor, const char* name) {
-	if (descriptor < 0 || !name) { return btrdriveTextCopy("", 0u); }
-	char stackBuf[1024];
-#if defined(__APPLE__)
-	ssize_t length = fgetxattr(descriptor, name, stackBuf, sizeof(stackBuf) - 1u, 0, 0);
-	if (length < 0 && errno == ERANGE) {
-		ssize_t needed = fgetxattr(descriptor, name, NULL, 0, 0, 0);
-		if (needed <= 0) { return btrdriveTextCopy("", 0u); }
-		char* big = (char*)malloc((size_t)needed + 1u);
-		if (!big) { return NULL; }
-		length = fgetxattr(descriptor, name, big, (size_t)needed, 0, 0);
-		if (length < 0) {
-			free(big);
-			return btrdriveTextCopy("", 0u);
-		}
-		big[length] = '\0';
-		return btrdriveTextAdopt(big);
-	}
-#else
-	ssize_t length = fgetxattr(descriptor, name, stackBuf, sizeof(stackBuf) - 1u);
-	if (length < 0 && errno == ERANGE) {
-		ssize_t needed = fgetxattr(descriptor, name, NULL, 0);
-		if (needed <= 0) { return btrdriveTextCopy("", 0u); }
-		char* big = (char*)malloc((size_t)needed + 1u);
-		if (!big) { return NULL; }
-		length = fgetxattr(descriptor, name, big, (size_t)needed);
-		if (length < 0) {
-			free(big);
-			return btrdriveTextCopy("", 0u);
-		}
-		big[length] = '\0';
-		return btrdriveTextAdopt(big);
-	}
-#endif
-	if (length > 0) { return btrdriveTextCopy(stackBuf, (size_t)length); }
-	return btrdriveTextCopy("", 0u);
-}
-
-static inline int btrdriveSetAttribute(int descriptor, const char* name, const char* value) {
-#if defined(__APPLE__)
-	return fsetxattr(descriptor, name, value, strlen(value), 0, 0) != 0 ? -errno : 0;
-#else
-	return fsetxattr(descriptor, name, value, strlen(value), 0) != 0 ? -errno : 0;
-#endif
-}
-
-static inline int btrdriveRemoveAttribute(int descriptor, const char* name) {
-#if defined(__APPLE__)
-	return fremovexattr(descriptor, name, 0) != 0 ? -errno : 0;
-#else
-	return fremovexattr(descriptor, name) != 0 ? -errno : 0;
-#endif
-}
-
 static inline int btrdriveResize(int descriptor, long size) { return ftruncate(descriptor, (off_t)size); }
 
 // A moment as this machine's clock shows it, to the minute.
@@ -373,18 +316,6 @@ static inline int btrdriveEvict(int descriptor) {
 #endif
 }
 
-// Make `target` share `source`'s blocks, where the filesystem can: 0, or -1 with errno.
-static inline int btrdriveClone(int target, int source) {
-#if defined(__linux__) && defined(FICLONE)
-	return ioctl(target, FICLONE, source);
-#else
-	(void)target;
-	(void)source;
-	errno = ENOTSUP;
-	return -1;
-#endif
-}
-
 // Write everything the filesystem holding `path` has pending to its disk. 0, or -1.
 static inline int btrdriveSyncVolume(const char* path) {
 	int descriptor = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -403,32 +334,6 @@ static inline long btrdriveFreeBytes(const char* path) {
 	struct statvfs status;
 	if (statvfs(path, &status) != 0) { return -1; }
 	return (long)((unsigned long long)status.f_bavail * (unsigned long long)status.f_frsize);
-}
-
-// Give back the disk blocks of a range; the file keeps its size and reads there find a hole again.
-static inline int btrdriveRelease(int descriptor, long offset, long length) {
-#if defined(__linux__)
-	return fallocate(descriptor, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)offset, (off_t)length);
-#elif defined(__APPLE__) && defined(F_PUNCHHOLE)
-	struct fpunchhole punch;
-	memset(&punch, 0, sizeof(punch));
-	punch.fp_offset = (off_t)offset;
-	punch.fp_length = (off_t)length;
-	return fcntl(descriptor, F_PUNCHHOLE, &punch);
-#else
-	(void)descriptor;
-	(void)offset;
-	(void)length;
-	errno = ENOTSUP;
-	return -1;
-#endif
-}
-
-// Where the next data (`hole` 0) or hole (1) starts at or after `offset`:
-// the offset, or -1 when there is none before the end.
-static inline long btrdriveSeek(int descriptor, long offset, int hole) {
-	off_t found = lseek(descriptor, (off_t)offset, hole ? SEEK_HOLE : SEEK_DATA);
-	return found < 0 ? -1 : (long)found;
 }
 
 // Copy `length` bytes from `sourceOffset` in `source` to `targetOffset` in `target`.
@@ -458,11 +363,6 @@ static inline int btrdriveCopyRange(int target, long targetOffset, int source, l
 		done += got;
 	}
 	return 0;
-}
-
-// Copy `length` bytes from the start of `source` to `offset` in `target`.
-static inline int btrdriveCopyInto(int target, long offset, int source, long length) {
-	return btrdriveCopyRange(target, offset, source, 0L, length);
 }
 
 // Darwin has no procfs. Linux reads these through the standard filesystem API.

@@ -139,7 +139,9 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			return;
 		}
 		StoreFile probe = probed;
-		bool cloud = probe.attribute("state") == "cloud" && !self.unguarded;
+		string? state = probe.tryAttribute("state");
+		if (state == null) { reply.fail(UserspaceError.io()); return; }
+		bool cloud = state == "cloud" && !self.unguarded;
 		long long today = StorePaths.nowSeconds();
 		if (today - probe.accessed() > 86400LL) { probe.setAccessed(today); }  // eviction takes the least recently opened; a day is fine enough
 		if (writing) { self.note("changed", self.pathOf(node)); }
@@ -184,7 +186,8 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		}
 		if (knock.writing) {
 			StoreFile? fetched = StoreFile.reopen(self.inner.descriptor(knock.node));
-			if (fetched == null || fetched.attribute("state") == "cloud") {  // replaced on the Drive while it was being fetched: never hand a writer holes
+			string? state = fetched == null ? null : fetched.tryAttribute("state");
+			if (state == null || state == "cloud") {  // replaced on the Drive while it was being fetched: never hand a writer holes
 				knock.reply.fail(UserspaceError.stale());
 				return;
 			}
@@ -282,7 +285,10 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		}
 		if (changes.hasSize) {
 			StoreFile? probe = StoreFile.reopen(self.inner.descriptor(node));
-			if (probe != null && probe.attribute("state") == "cloud") {
+			if (probe == null) { reply.fail(UserspaceError.io()); return; }
+			string? state = probe.tryAttribute("state");
+			if (state == null) { reply.fail(UserspaceError.io()); return; }
+			if (state == "cloud") {
 				if (changes.size != 0L) {  // cutting a file that is not here would need all of it first
 					reply.fail(UserspaceError.unavailable());
 					return;
@@ -336,11 +342,12 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		else { self.inner.removeDirectory(reply, parent, name); }
 	}
 
-	private void carryAttributes(StoreFile from, StoreFile to) {
+	private bool carryAttributes(StoreFile from, StoreFile to) {
 		for name in ["id", "parent", "name", "local", "version", "revision", "sha256", "state", "synced", "thumbnail"] {
-			string value = from.attribute(name);
-			if (!value.isEmpty()) { to.setAttribute(name, value); }
+			string? value = from.tryAttribute(name);
+			if (value == null || (!value.isEmpty() && !to.setAttribute(name, value))) { return false; }
 		}
+		return true;
 	}
 
 	// Copy a file, symlink, or directory tree into a staged path on another volume, preserving sparse extents,
@@ -358,7 +365,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			StoreFile? from = StoreFile.open(sourceReal);
 			StoreFile? to = StoreFile.open(stagedReal);
 			if (from == null || to == null) { return false; }
-			self.carryAttributes(from, to);
+			if (!self.carryAttributes(from, to)) { return false; }
 			for child in FileSystem.listDir(sourceReal) {
 				if (!self.copyEntry(f"{sourceReal}/{child}", f"{stagedReal}/{child}")) { return false; }
 			}
@@ -370,10 +377,12 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		StoreFile? from = StoreFile.open(sourceReal);
 		StoreFile? to = StoreFile.open(stagedReal, true, true);
 		if (from == null || to == null) { return false; }
-		self.carryAttributes(from, to);
+		if (!self.carryAttributes(from, to)) { return false; }
 		long long size = from.size();
 		if (!to.resize(size)) { return false; }
-		if (from.attribute("state") == "cloud") {
+		string? state = to.tryAttribute("state");
+		if (state == null) { return false; }
+		if (state == "cloud") {
 			long long at = 0LL;
 			while (at < size) {
 				long long dataStart = from.firstPresent(at);

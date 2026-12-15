@@ -63,7 +63,6 @@ symbols = [
 	"btrdriveProcessPath",
 	"btrdriveProcessArguments",
 	"btrdriveCountEntries",
-	"btrdriveAttributeText",
 	"btrdriveFormatLocalTime",
 	"btrdriveLastErrno",
 	"btrdriveOpenTruncating",
@@ -71,20 +70,14 @@ symbols = [
 	"btrdriveErrnoRofs",
 	"btrdriveErrnoBusy",
 	"btrdriveErrnoNxio",
-	"btrdriveSetAttribute",
-	"btrdriveRemoveAttribute",
 	"btrdriveResize",
 	"btrdriveSetModified",
-	"btrdriveRelease",
-	"btrdriveSeek",
 	"btrdriveCopyRange",
-	"btrdriveCopyInto",
 	"btrdriveLink",
 	"btrdriveRemoveDirectory",
 	"btrdriveSynchronize",
 	"btrdriveSetAccessed",
 	"btrdriveEvict",
-	"btrdriveClone",
 	"btrdriveFreeBytes",
 	"btrdriveSyncVolume"
 ]
@@ -92,7 +85,6 @@ owned-results = [
 	"btrdriveReadAtBytes",
 	"btrdriveProcessPath",
 	"btrdriveProcessArguments",
-	"btrdriveAttributeText",
 	"btrdriveFormatLocalTime"
 ]
 read-only-borrows = [
@@ -101,10 +93,6 @@ read-only-borrows = [
 	"btrdriveCountEntries.path",
 	"btrdriveAppend.path",
 	"btrdriveAppend.line",
-	"btrdriveAttributeText.name",
-	"btrdriveSetAttribute.name",
-	"btrdriveSetAttribute.value",
-	"btrdriveRemoveAttribute.name",
 	"btrdriveLink.existing",
 	"btrdriveLink.created",
 	"btrdriveRemoveDirectory.path",

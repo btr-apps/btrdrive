@@ -11,7 +11,7 @@ let
     {
       rule = "a not-downloaded file is never handed to the kernel as it is";
       scenario = ../door;
-      mutation = cut "door/Door.btrc" ''probe.attribute("state") == "cloud" && !self.unguarded;'' "false;";
+      mutation = cut "door/Door.btrc" ''state == "cloud" && !self.unguarded;'' "false;";
       at = "A read fetches its own range and nothing else";
       sees = "FAIL: machine: [ \"$(head -c 100 /mnt/drive/Media/big.bin | sha256sum)\"";
     }
