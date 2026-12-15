@@ -4,6 +4,7 @@ manifest-version = 1
 # `btrc-build task testkit` links it at tests/testkit from the btrc input, and a Nix build places it there.
 [package]
 name = "testkit_consumer"
+exports = []
 
 [dependencies]
 testkit = { path = "tests/testkit" }
@@ -44,6 +45,9 @@ entry = "tests/remote/Main.btrc"
 
 [bin.btrdrive-test-security]
 entry = "tests/security/Main.btrc"
+
+[bin.btrdrive-test-store]
+entry = "tests/store/Contract.btrc"
 
 [tests.planner]
 run = "btrdrive-test-planner"

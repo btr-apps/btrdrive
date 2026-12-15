@@ -4,13 +4,15 @@
   inputs = {
     btrc.url = "github:btr-apps/btrc";
     nixpkgs.follows = "btrc/nixpkgs";
+    nixpkgs-darwin.follows = "btrc/nixpkgs-darwin";
   };
 
-  outputs = { self, nixpkgs, btrc }@inputs:
+  outputs = { self, nixpkgs, nixpkgs-darwin, btrc }@inputs:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       each = body: nixpkgs.lib.genAttrs systems body;
-      pkgsFor = system: import nixpkgs { inherit system; };
+      pkgsFor = system:
+        import (if nixpkgs.lib.hasSuffix "-darwin" system then nixpkgs-darwin else nixpkgs) { inherit system; };
       # A check is a test's default.nix, given this flake's inputs. `unit-` checks build and run a program;
       # `vm-` checks boot a NixOS guest and need KVM.
       test = system: path: import path { inherit inputs system; };

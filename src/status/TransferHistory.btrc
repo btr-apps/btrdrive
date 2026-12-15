@@ -33,16 +33,16 @@ class TransferPage {
 		var snapshot = file.openedSnapshot();
 		if (!self.matches(file) || self.offset < 0LL || self.offset > snapshot.size()) { self.offset = 0LL; }
 		self.identity = TransferPage.key(snapshot);
-		if (clear) { self.offset = snapshot.size(); return; }
 		long long count = snapshot.size() - self.offset;
 		if (count <= 0LL || count > TransferHistory.segmentBytes()) { return; }
 		var result = file.readAt(self.offset, (int)count);
 		if (result.isEnd() || result.isFailed()) { return; }
 		Bytes data = result.bytes();
-		// The engine may still be writing the final line. Read that line again next time.
+		// A clear can overlap an append. Both cursors stop at the last complete
+		// event so a later refresh sees the whole line, including its filename.
 		int complete = data.length;
 		while (complete > 0 && data.get(complete - 1) != 10) { complete--; }
-		self.lines.appendSlice(data, 0, complete);
+		if (!clear) { self.lines.appendSlice(data, 0, complete); }
 		self.offset += (long long)complete;
 	}
 }

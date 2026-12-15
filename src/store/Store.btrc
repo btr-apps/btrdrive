@@ -4,6 +4,7 @@ import Library.System.FileSystem.IO;
 import Library.System.Process;
 import Library.System.Platform;
 import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
 
 import ../remote/DriveFile.btrc;
 import ./Format.btrc;
@@ -344,24 +345,36 @@ class Store {
 		return local;
 	}
 
+	// A spelling absent from a directory listing can still resolve to another
+	// entry on this volume. A dangling symlink also reserves its name.
+	private bool occupied(string folder, string name) {
+		string path = f"{folder}/{name}";
+		var entry = FileSystem.inspectExact(path);
+		if (entry.ok()) { return true; }
+		if (entry.error().kind() == FS_NOT_FOUND) { return false; }
+		throw f"Cannot inspect {path}: {entry.error().message()}";
+	}
+
 	// `wanted`, or the first "name (2).ext" that is free in `folder`.
 	private string availableName(string folder, string wanted) {
-		if (!FileSystem.exists(f"{folder}/{wanted}") && !FileSystem.isSymlink(f"{folder}/{wanted}")) { return wanted; }
-		int dot = wanted.lastIndexOf(".");
-		string stem = dot > 0 ? wanted.substring(0, dot) : wanted;
-		string extension = dot > 0 ? wanted.substring(dot, wanted.length - dot) : "";
-		for (int number = 2; number < 100000; number++) {
-			string candidate = f"{stem} ({number}){extension}";
-			if (!FileSystem.exists(f"{folder}/{candidate}")) { return candidate; }
+		for (int number = 1; number < 100000; number++) {
+			string candidate = self.numbered(wanted, number);
+			if (!self.occupied(folder, candidate)) { return candidate; }
 		}
 		throw f"Too many entries named {wanted} in {folder}";
 	}
 
 	private string numbered(string wanted, int number) {
+		if (number <= 1) { return wanted; }
 		int dot = wanted.lastIndexOf(".");
 		string stem = dot > 0 ? wanted.substring(0, dot) : wanted;
 		string extension = dot > 0 ? wanted.substring(dot, wanted.length - dot) : "";
-		return number <= 1 ? wanted : f"{stem} ({number}){extension}";
+		return f"{stem} ({number}){extension}";
+	}
+
+	private bool reserved(string folder, string name, Map<string, bool> taken) {
+		if (taken.has(name)) { return taken.get(name); }
+		return self.occupied(folder, name);
 	}
 
 	// Whether a name has the " (2)" this store gives the second entry of one name.
@@ -383,7 +396,7 @@ class Store {
 	private bool rename(string from, string to) {
 		string fromLogical = self.logical(from);
 		string toLogical = self.logical(to);
-		if (!StorePaths.rename(from, to)) { return false; }
+		if (FileSystem.renameNoReplace(from, to) != RENAME_NO_REPLACE_RENAMED) { return false; }
 		self.moved(from, to);
 		if (self.volumes.followMove(fromLogical, toLogical)) {
 			self.volumesMovedFrom.push(fromLogical);
@@ -419,7 +432,10 @@ class Store {
 				}
 			}
 			if (id.isEmpty()) { taken.put(nameNfc, true); }  // not the Drive's yet, or being renamed here: the name is its own
-			else { known.push(f"{wanted}/{id}/{name}"); }
+			else {
+				if (!taken.has(nameNfc)) { taken.put(nameNfc, false); }  // can be reassigned
+				known.push(f"{wanted}/{id}/{name}");
+			}
 		}
 		known.sort();
 		Vector<string> moving = [];  // "id/name now/name to have"
@@ -429,7 +445,7 @@ class Store {
 			Vector<string> parts = Strings.split(entry, "/");
 			string wanted = parts.get(0);
 			string curNfc = StorePaths.normalizeNfc(parts.get(2));
-			if (wanted != previous && !taken.has(wanted)) {
+			if (wanted != previous && !self.reserved(folder, wanted, taken)) {
 				taken.put(wanted, true);
 				if (curNfc != wanted) { moving.push(f"{parts.get(1)}/{parts.get(2)}/{wanted}"); }
 			} else {
@@ -440,7 +456,7 @@ class Store {
 		for entry in others {
 			Vector<string> parts = Strings.split(entry, "/");
 			int number = 2;
-			while (taken.has(self.numbered(parts.get(0), number))) { number++; }
+			while (self.reserved(folder, self.numbered(parts.get(0), number), taken)) { number++; }
 			string local = self.numbered(parts.get(0), number);
 			taken.put(local, true);
 			if (StorePaths.normalizeNfc(parts.get(2)) != local) { moving.push(f"{parts.get(1)}/{parts.get(2)}/{local}"); }
@@ -452,9 +468,12 @@ class Store {
 		}
 		for move in moving {
 			Vector<string> parts = Strings.split(move, "/");
-			if (!self.rename(f"{folder}/.settling-{parts.get(0)}", f"{folder}/{parts.get(2)}")) { throw f"Cannot name {parts.get(2)} in {folder}"; }
-			StoreFile? held = StoreFile.open(f"{folder}/{parts.get(2)}");
-			if (held != null) { held.setAttribute("local", parts.get(2)); }
+			// Two previously unused destinations can alias each other. Resolve
+			// them in the same sorted order and publish without overwriting.
+			string local = self.availableName(folder, parts.get(2));
+			if (!self.rename(f"{folder}/.settling-{parts.get(0)}", f"{folder}/{local}")) { throw f"Cannot name {local} in {folder}"; }
+			StoreFile? held = StoreFile.open(f"{folder}/{local}");
+			if (held != null) { held.setAttribute("local", local); }
 		}
 		StorePaths.syncDir(folder);
 	}
@@ -500,7 +519,7 @@ class Store {
 			string target = self.availableName(folder, wanted);
 			string targetPath = f"{folder}/{target}";
 			held.close();
-			if (StorePaths.rename(child, targetPath)) {
+			if (FileSystem.renameNoReplace(child, targetPath) == RENAME_NO_REPLACE_RENAMED) {
 				StoreFile? recovered = StoreFile.open(targetPath);
 				if (recovered != null) {
 					recovered.setAttribute("local", target);
@@ -517,7 +536,7 @@ class Store {
 				}
 				if (target != wanted) { needSettle = true; }
 				fixed++;
-			}
+			} else { throw f"Cannot recover {child} as {targetPath}"; }
 		}
 		if (needSettle) { self.settle(folder); }
 		StorePaths.syncDir(folder);
