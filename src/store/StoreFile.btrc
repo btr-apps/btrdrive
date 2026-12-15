@@ -19,16 +19,16 @@ class StoreFile {
 		return descriptor < 0 ? null : StoreFile(descriptor);
 	}
 
-	// The file a path descriptor names, such as one a forwarding filesystem holds.
-	class StoreFile? reopen(int pathDescriptor, bool write = false) {
-		int descriptor = btrdriveReopen(pathDescriptor, write ? 1 : 0);
-		return descriptor < 0 ? null : StoreFile(descriptor);
-	}
-
-	// The same, opened the way a program asked for: to write, to append, emptied.
-	class StoreFile? reopenAs(int pathDescriptor, int flags) {
-		int descriptor = btrdriveReopenFlags(pathDescriptor, flags);
-		return descriptor < 0 ? null : StoreFile(descriptor);
+	// Adopt a data descriptor opened by the forwarding provider. Its held
+	// path descriptor stays with the provider. Closing this file also drops
+	// the shared lease that excludes eviction on macOS.
+	class StoreFile? take(int descriptor) {
+		if (descriptor < 0) { return null; }
+		if (Platform.isMacOS() && UnixFileDescriptors.trySharedLease(descriptor) != null) {
+			btrdriveCloseDescriptor(descriptor);
+			return null;
+		}
+		return StoreFile(descriptor);
 	}
 
 	public int handle() { return self.descriptor; }

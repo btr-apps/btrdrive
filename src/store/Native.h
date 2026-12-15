@@ -144,32 +144,6 @@ static inline int btrdriveOpen(const char* path, int mode) {
 	return open(path, flags, 0644);
 }
 
-// Open the file a path descriptor names, for real.
-static inline int btrdriveReopen(int descriptor, int writeFlag) {
-#if defined(__APPLE__)
-	char pathBuf[MAXPATHLEN];
-	if (fcntl(descriptor, F_GETPATH, pathBuf) != 0) { return -1; }
-	return open(pathBuf, (writeFlag ? O_RDWR : O_RDONLY) | O_CLOEXEC);
-#else
-	char name[40];
-	if (snprintf(name, sizeof(name), "/proc/self/fd/%d", descriptor) >= (int)sizeof(name)) { return -1; }
-	return open(name, (writeFlag ? O_RDWR : O_RDONLY) | O_CLOEXEC);
-#endif
-}
-
-// The same, with the flags the caller asked for (append, truncate, write only).
-static inline int btrdriveReopenFlags(int descriptor, int flags) {
-#if defined(__APPLE__)
-	char pathBuf[MAXPATHLEN];
-	if (fcntl(descriptor, F_GETPATH, pathBuf) != 0) { return -1; }
-	return open(pathBuf, (flags & ~(O_NOFOLLOW | O_CREAT | O_EXCL)) | O_CLOEXEC);
-#else
-	char name[40];
-	if (snprintf(name, sizeof(name), "/proc/self/fd/%d", descriptor) >= (int)sizeof(name)) { return -1; }
-	return open(name, (flags & ~(O_NOFOLLOW | O_CREAT | O_EXCL)) | O_CLOEXEC);
-#endif
-}
-
 static inline void btrdriveCloseDescriptor(int descriptor) {
 	if (descriptor >= 0) { close(descriptor); }
 }

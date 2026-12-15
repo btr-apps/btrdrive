@@ -1,0 +1,146 @@
+import Library.Core.Bytes;
+import Library.Core.Text.Strings;
+import Library.Net.IPC.LocalRecordChannel;
+import Library.System.FileSystem;
+import Library.System.FUSE.IUserspaceFileSystem;
+import Library.System.FUSE.UserspaceRequest;
+import Library.System.Platform;
+
+import testkit.Check;
+import ../../src/door/Door.btrc;
+import ../../src/door/DoorProtocol.btrc;
+import ../../src/store/StoreFile.btrc;
+
+// Record replies from the production Door. FSKit supplies no caller PID.
+class MountContract implements IUserspaceChannel {
+	private int status = -1;
+	private long node = 0L;
+	private long handle = -1L;
+	private string content = "";
+	private long count = 0L;
+
+	private UserspaceAnswer request() {
+		self.status = -1;
+		return UserspaceAnswer(1L, UserspaceCaller(-1, -1, -1), self);
+	}
+
+	private UserspaceDoneReply change() { return UserspaceDoneReply(self.request()); }
+
+	private void ok(string operation) { Check.that(self.status == 0, f"{operation} failed with {self.status}"); }
+
+	public void fail(long unique, int native) { self.status = native; }
+
+	public void done(long unique) { self.status = 0; }
+
+	public void entry(long unique, UserspaceEntry entry) { self.node = entry.node; self.status = 0; }
+
+	public void missing(long unique, long rememberMilliseconds) { self.status = UserspaceError.notFound().native(); }
+
+	public void attributes(long unique, UserspaceAttributes attributes, long rememberMilliseconds) { self.status = 0; }
+
+	public void opened(long unique, long handle, bool keepCache, int direct) { self.handle = handle; self.status = 0; }
+
+	public void created(long unique, UserspaceEntry entry, long handle, int direct) { self.node = entry.node; self.handle = handle; self.status = 0; }
+
+	public void data(long unique, Bytes data) { self.content = data.toString(); self.status = 0; }
+
+	public void listing(long unique, Vector<UserspaceListed> names, int capacity, bool withEntries) { self.status = 0; }
+
+	public void written(long unique, long count) { self.count = count; self.status = 0; }
+
+	public void statistics(long unique, UserspaceStatistics statistics) { self.status = 0; }
+
+	public void size(long unique, long size) { self.status = 0; }
+
+	public void offset(long unique, long offset) { self.status = 0; }
+
+	private void local(Door door, string root) {
+		door.makeDirectory(UserspaceEntryReply(self.request()), 1L, "Folder", 0o700);
+		self.ok("make folder");
+		long parent = self.node;
+		door.create(UserspaceCreateReply(self.request()), parent, "draft", 0o600, 2);
+		self.ok("create");
+		long node = self.node;
+		door.write(UserspaceWriteReply(self.request()), node, self.handle, 0L, Bytes.fromString("saved"));
+		self.ok("write");
+		Check.that(self.count == 5L, "all bytes were written");
+		door.close(self.change(), node, self.handle);
+		self.ok("close");
+		string file = root + "/tree/Folder/draft";
+		var stored = StoreFile.open(file, true);
+		if (stored == null || !stored.setAttribute("id", "local-id")) { throw "Cannot mark the local file"; }
+		door.open(UserspaceOpenReply(self.request()), node, 0);
+		self.ok("local open");
+		if (Platform.isMacOS()) { Check.that(!stored.evict(), "the engine cannot evict an open local file"); }
+		door.rename(self.change(), parent, "draft", parent, "Draft", false, false);
+		self.ok("rename changing only case");
+		door.read(UserspaceDataReply(self.request()), node, self.handle, 0L, 64);
+		self.ok("read held file");
+		Check.equal(self.content, "saved", "read after rename");
+		door.close(self.change(), node, self.handle);
+		self.ok("close renamed file");
+		Check.equal(FileSystem.readText(root + "/tree/Folder/Draft"), "saved", "case-only rename preserves contents");
+		Check.that(!FileSystem.exists(root + "/trash/local-id"), "a rename never trashes its own file");
+		door.rename(self.change(), parent, "missing", parent, "Draft", false, false);
+		Check.that(self.status > 0 && FileSystem.exists(root + "/tree/Folder/Draft"), "a missing source cannot displace a destination");
+		door.remove(self.change(), parent, "../Folder/Draft");
+		Check.that(self.status > 0, "reject traversal before trash or journal changes");
+		string journal = FileSystem.readText(root + "/dirty/journal");
+		Check.that(journal.indexOf("changed Folder/draft\n") >= 0 && journal.indexOf("moved Folder/Draft\n") >= 0, "user changes keep their store-relative path");
+		Check.that(journal.indexOf("removed ") < 0, "no unintended remote deletion");
+		if (Platform.isMacOS()) { Check.that(stored.evict(), "closing the last local reader releases its shared lease"); }
+		stored.close();
+		door.forget(node, 1L);
+		door.forget(parent, 1L);
+	}
+
+	private void cloud(Door door, string root, string socket) {
+		string path = root + "/tree/cloud";
+		var sparse = StoreFile.open(path, true, true);
+		if (sparse == null || !sparse.resize(8192LL) || !sparse.setAttribute("id", "remote-id") || !sparse.setAttribute("state", "cloud")) { throw "Cannot prepare the cloud placeholder"; }
+		door.lookup(UserspaceEntryReply(self.request()), 1L, "cloud");
+		self.ok("cloud lookup");
+		long node = self.node;
+		door.open(UserspaceOpenReply(self.request()), node, 0);
+		Check.that(self.status == UserspaceError.unavailable().native(), "offline cloud opens never expose placeholder bytes");
+		var engine = LocalRecordChannel.connect(socket);
+		if (engine == null) { throw "Cannot establish a local session with Door"; }
+		door.poll(-1, 1000);
+		Check.equal(engine.receiveWithin(1000), DoorProtocol.greeting(door.speaks), "mount protocol handshake");
+		door.open(UserspaceOpenReply(self.request()), node, 0);
+		Check.that(self.status < 0, "cloud open waits for the engine");
+		Vector<string> words = Strings.split(engine.receiveWithin(1000), " ");
+		Check.that(words.length == 4 && words.get(0) == "open" && words.get(2) == "remote-id" && words.get(3) == "-1", "macOS reads use the unidentified reader budget");
+		Check.that(engine.send(f"opened {words.get(1)} ok"), "answer the cloud open");
+		door.poll(-1, 1000);
+		self.ok("admit cloud reader");
+		if (Platform.isMacOS()) { Check.that(!sparse.evict(), "the cloud reader holds a shared lease"); }
+		door.read(UserspaceDataReply(self.request()), node, self.handle, 0L, 5);
+		Check.that(self.status < 0, "a missing range remains pending");
+		words = Strings.split(engine.receiveWithin(1000), " ");
+		Check.that(words.length == 6 && words.get(0) == "fetch" && words.get(2) == "remote-id" && words.get(3) == "0" && words.get(4) == "5", "fetch only the requested range");
+		Check.that(FileSystem.writeText(root + "/tmp/bytes", "hello"), "stage downloaded data");
+		var bytes = StoreFile.open(root + "/tmp/bytes");
+		if (bytes == null || !sparse.fill(0LL, bytes, 5LL)) { throw "Cannot hydrate the requested range"; }
+		Check.that(engine.send(f"done {words.get(1)} ok"), "finish the pending read");
+		door.poll(-1, 1000);
+		self.ok("hydrated cloud read");
+		Check.equal(self.content, "hello", "read downloaded bytes instead of zeros");
+		door.close(self.change(), node, self.handle);
+		self.ok("close cloud reader");
+		if (Platform.isMacOS()) { Check.that(sparse.evict(), "closing the last cloud reader releases its shared lease"); }
+		sparse.close();
+		door.forget(node, 1L);
+		engine.close();
+		door.poll(-1, 1000);
+	}
+
+	class void run(string scratch) {
+		string root = scratch + "/mount";
+		string socket = scratch + "/run/door";
+		var door = Door(root, socket);
+		var replies = MountContract();
+		replies.local(door, root);
+		replies.cloud(door, root, socket);
+	}
+}

@@ -12,6 +12,7 @@ import Library.System.Platform;
 import Library.UI.Native.Tray.TrayModel;
 
 import testkit.Check;
+import ./Mount.btrc;
 import ../../src/auth/Login.btrc;
 import ../../src/door/DoorProtocol.btrc;
 import ../../src/engine/Engine.btrc;
@@ -660,6 +661,7 @@ class SecurityAndDurabilityContract {
 			self.portability();
 		}
 		if (mode == "all" || mode == "store") {
+			MountContract.run(self.scratch);
 			self.heldMetadata();
 			self.storeUnicodeAndCrashRecovery();
 			self.rolling24hDeletionBrake();

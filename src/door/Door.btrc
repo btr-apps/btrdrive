@@ -1,7 +1,10 @@
 import Library.Net.IPC.LocalRecordChannel;
 import Library.System.Terminal.Console;
+import Library.System.Platform;
 import Library.System.FileSystem;
 import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
 import Library.System.FUSE.IUserspaceFileSystem;
 import Library.System.FUSE.Userspace;
 import Library.System.FUSE.UserspaceForwarding;
@@ -95,6 +98,8 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		self.storeLock = acquired.value();
 		self.volumes = Volumes(store);
 		self.inner = UserspaceForwarding(self.tree);
+		self.tree = self.inner.nodePath(1L);  // a canonical path even through /var and /tmp on macOS
+		if (self.tree.isEmpty()) { throw "Cannot resolve the store's tree"; }
 		self.inner.attributeStore = false;  // Drive keeps none, and the store's own stay out of sight
 		LocalRecordChannel? listener = LocalRecordChannel.listen(socket);
 		if (listener == null) { throw f"Cannot listen for the engine at {socket}"; }
@@ -109,13 +114,32 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 
 	public void attributes(UserspaceAttributesReply reply, long node, long handle) { self.inner.attributes(reply, node, handle); }
 
-	// Where a node is in the tree, relative to its top; "" for the top itself.
-	private string pathOf(long node) { return self.volumes.logical(FileSystem.readLink(f"/proc/self/fd/{self.inner.descriptor(node)}")); }
+	// A held file can move into trash or lose its last name. Never turn an
+	// unavailable path into a change at the root of the Drive.
+	private string? pathOf(long node) {
+		if (node == 1L) { return ""; }
+		string real = self.inner.nodePath(node);
+		if (real.startsWith(self.tree + "/")) { return real.substring(self.tree.length + 1, real.length - self.tree.length - 1); }
+		for (int index = 0; index < self.volumes.paths.length; index++) {
+			string shown = self.volumes.shown(index);
+			if (real == shown || real.startsWith(shown + "/")) { return self.volumes.logical(real); }
+		}
+		return null;
+	}
 
-	private string below(long parent, string name) {
-		string path = self.pathOf(parent);
+	private string? below(long parent, string name) {
+		if (name.indexOf("/") >= 0 || !Volumes.isValidRelativePath(name)) { return null; }
+		string? path = self.pathOf(parent);
+		if (path == null) { return null; }
 		return path.isEmpty() ? name : f"{path}/{name}";
 	}
+
+	private void changed(long node) {
+		string? path = self.pathOf(node);
+		if (path != null && Volumes.isValidRelativePath(path)) { self.note("changed", path); }
+	}
+
+	private StoreFile? reopen(long node, int flags = 0) { return StoreFile.take(self.inner.reopen(node, flags)); }
 
 	// Tell the engine what is about to change. Written first: a change the journal lacks would never be uploaded.
 	// When the store's disk has no room for the journal, tell the running engine directly so uploads and deletions go on.
@@ -133,7 +157,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			reply.fail(self.readOnlyError());
 			return;
 		}
-		StoreFile? probed = StoreFile.reopen(self.inner.descriptor(node));
+		StoreFile? probed = self.reopen(node);
 		if (probed == null) {
 			reply.fail(UserspaceError.fromNative(StorePaths.lastErrno()));
 			return;
@@ -144,9 +168,9 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		bool cloud = state == "cloud" && !self.unguarded;
 		long long today = StorePaths.nowSeconds();
 		if (today - probe.accessed() > 86400LL) { probe.setAccessed(today); }  // eviction takes the least recently opened; a day is fine enough
-		if (writing) { self.note("changed", self.pathOf(node)); }
+		if (writing) { self.changed(node); }
 		if (!cloud || truncating) {
-			self.admit(reply, node, flags, writing, cloud);
+			self.admit(reply, probe, node, flags, writing, cloud);
 			return;
 		}
 		// An open can refuse with the exact reason; a read that fails later can only say "I/O error". So ask first.
@@ -161,9 +185,10 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		self.knocks.put(self.ticket, DoorKnock(reply, probe, node, flags, writing));
 	}
 
-	// Open a file whose contents are here (or about to be replaced) and hand it to the kernel.
-	private void admit(UserspaceOpenReply reply, long node, int flags, bool writing, bool emptied) {
-		StoreFile? opened = writing ? StoreFile.reopenAs(self.inner.descriptor(node), flags) : StoreFile.reopen(self.inner.descriptor(node));
+	// Keep the probe's lease across a writer's reopen. A reader can use the
+	// probe itself, so an eviction can never slip between the check and use.
+	private void admit(UserspaceOpenReply reply, StoreFile probe, long node, int flags, bool writing, bool emptied) {
+		StoreFile? opened = writing ? self.reopen(node, flags) : probe;
 		if (opened == null) {
 			reply.fail(UserspaceError.fromNative(StorePaths.lastErrno()));
 			return;
@@ -185,13 +210,13 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			return;
 		}
 		if (knock.writing) {
-			StoreFile? fetched = StoreFile.reopen(self.inner.descriptor(knock.node));
+			StoreFile? fetched = self.reopen(knock.node);
 			string? state = fetched == null ? null : fetched.tryAttribute("state");
-			if (state == null || state == "cloud") {  // replaced on the Drive while it was being fetched: never hand a writer holes
+			if (fetched == null || state == null || state == "cloud") {  // replaced on the Drive while it was being fetched: never hand a writer holes
 				knock.reply.fail(UserspaceError.stale());
 				return;
 			}
-			self.admit(knock.reply, knock.node, knock.flags, true, false);
+			self.admit(knock.reply, fetched, knock.node, knock.flags, true, false);
 			return;
 		}
 		long handle = (long)knock.file.handle();
@@ -231,11 +256,11 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 
 	public void close(UserspaceDoneReply reply, long node, long handle) {
 		if (!self.opens.has(handle)) {
-			self.note("changed", self.pathOf(node));
+			self.changed(node);
 			self.inner.close(reply, node, handle);
 			return;
 		}
-		if (self.opens.get(handle).writing) { self.note("changed", self.pathOf(node)); }  // written and closed: the quiet period starts here
+		if (self.opens.get(handle).writing) { self.changed(node); }  // written and closed: the quiet period starts here
 		self.opens.remove(handle);  // dropping the file closes it
 		reply.done();
 	}
@@ -244,7 +269,8 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		self.inner.openDirectory(reply, node);
 		LocalRecordChannel? engine = self.asked();
 		if (engine == null) { return; }
-		string folder = self.pathOf(node);
+		string? folder = self.pathOf(node);
+		if (folder == null || !Volumes.isValidRelativePath(folder, true)) { return; }
 		long long now = MonotonicClock.milliseconds();
 		if (folder == self.lastBrowsed && now - self.lastBrowsedAt < 1000LL) { return; }
 		self.lastBrowsed = folder;
@@ -272,7 +298,9 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			reply.fail(self.readOnlyError());
 			return;
 		}
-		self.note("changed", self.below(parent, name));
+		string? path = self.below(parent, name);
+		if (path == null) { reply.fail(UserspaceError.invalid()); return; }
+		self.note("changed", path);
 		self.inner.create(reply, parent, name, permissions, flags);
 	}
 
@@ -284,7 +312,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			return;
 		}
 		if (changes.hasSize) {
-			StoreFile? probe = StoreFile.reopen(self.inner.descriptor(node));
+			StoreFile? probe = self.reopen(node);
 			if (probe == null) { reply.fail(UserspaceError.io()); return; }
 			string? state = probe.tryAttribute("state");
 			if (state == null) { reply.fail(UserspaceError.io()); return; }
@@ -296,7 +324,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 				probe.setAttribute("state", "local");
 			}
 		}
-		if (changes.hasSize || changes.hasModified) { self.note("changed", self.pathOf(node)); }
+		if (changes.hasSize || changes.hasModified) { self.changed(node); }
 		self.inner.change(reply, node, handle, changes);
 	}
 
@@ -305,7 +333,9 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			reply.fail(self.readOnlyError());
 			return;
 		}
-		self.note("made", self.below(parent, name));
+		string? path = self.below(parent, name);
+		if (path == null) { reply.fail(UserspaceError.invalid()); return; }
+		self.note("made", path);
 		self.inner.makeDirectory(reply, parent, name, permissions);
 	}
 
@@ -328,14 +358,17 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 	}
 
 	public void remove(UserspaceDoneReply reply, long parent, string name) {
+		string? path = self.below(parent, name);
 		if (self.readOnly) { reply.fail(self.readOnlyError()); }
-		else if (self.discard(self.below(parent, name))) { reply.done(); }
+		else if (path == null) { reply.fail(UserspaceError.invalid()); }
+		else if (self.discard(path)) { reply.done(); }
 		else { self.inner.remove(reply, parent, name); }
 	}
 
 	public void removeDirectory(UserspaceDoneReply reply, long parent, string name) {
-		string path = self.below(parent, name);
+		string? path = self.below(parent, name);
 		if (self.readOnly) { reply.fail(self.readOnlyError()); }
+		else if (path == null) { reply.fail(UserspaceError.invalid()); }
 		else if (self.volumes.anchors(path)) { reply.fail(UserspaceError.fromNative(StorePaths.errnoBusy())); }  // a folder kept on another volume, or one it is under
 		else if (FileSystem.isDir(self.volumes.real(path)) && FileSystem.listDir(self.volumes.real(path)).length > 0) { reply.fail(UserspaceError.notEmpty()); }
 		else if (self.discard(path)) { reply.done(); }
@@ -514,23 +547,37 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			reply.fail(self.readOnlyError());
 			return;
 		}
-		string source = self.below(parent, name);
-		string target = self.below(newParent, newName);
+		string? source = self.below(parent, name);
+		string? target = self.below(newParent, newName);
+		if (source == null || target == null) { reply.fail(UserspaceError.invalid()); return; }
 		if (self.volumes.anchors(source) || self.volumes.anchors(target)) {
 			reply.fail(UserspaceError.fromNative(StorePaths.errnoBusy()));
 			return;
 		}
 		if (self.volumes.holding(source) != self.volumes.holding(target)) {
+			// FSKit cannot invalidate the two names after copying across volumes.
+			// Return EXDEV before touching either file so the caller can copy it.
+			if (Platform.isMacOS()) { reply.fail(UserspaceError.otherDevice()); return; }
 			self.moveAcrossVolumes(reply, parent, name, newParent, newName, source, target, exclusive, exchange);
 			return;
 		}
 		string full = self.volumes.real(target);
-		if (!exclusive && !exchange && FileSystem.exists(full)) {  // what the move replaces is a delete of its own
-			if (FileSystem.isDir(full) && FileSystem.listDir(full).length > 0) {
-				reply.fail(UserspaceError.notEmpty());
-				return;
+		if (!exclusive && !exchange) {
+			var before = FileSystem.inspectExact(self.volumes.real(source));
+			if (!before.ok()) { reply.fail(UserspaceError.fromNative(before.error().nativeCode())); return; }
+			var after = FileSystem.inspectExact(full);
+			if (!after.ok() && after.error().kind() != FS_NOT_FOUND) { reply.fail(UserspaceError.io()); return; }
+			// A case-only rename on a case-insensitive volume resolves both
+			// names to one object. It must never send the source to trash.
+			if (after.ok() && !after.value().sameObject(before.value())) {
+				bool directory = after.value().kind() == FILE_DIRECTORY;
+				if (directory != (before.value().kind() == FILE_DIRECTORY)) {
+					reply.fail(directory ? UserspaceError.isDirectory() : UserspaceError.notDirectory());
+					return;
+				}
+				if (directory && FileSystem.listDir(full).length > 0) { reply.fail(UserspaceError.notEmpty()); return; }
+				self.discard(target);
 			}
-			self.discard(target);
 		}
 		self.note("moved", target);
 		if (exchange) { self.note("moved", source); }
@@ -620,7 +667,6 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		if (engine != null && !engine.isOpen()) { self.abandon(); }
 	}
 
-	// Serve the mount and the engine until the mount is gone.
 	// Show each placed folder whose volume is here in place of its stand-in, and make the others unavailable.
 	// A volume that went away is let go of, so that it can be unmounted.
 	private void tend() {
@@ -636,30 +682,37 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		}
 	}
 
+	// Service the engine while waiting for mount requests. A handle of -1
+	// polls only the engine. Returns true when the mount itself needs a step.
+	public bool poll(int handle, int milliseconds) {
+		int ready = LocalRecordChannel.wait(self.engine, self.listener, handle, milliseconds);
+		if ((ready & 2) != 0) {
+			LocalRecordChannel? arrived = self.listener.accept();
+			if (arrived != null) {
+				self.abandon();  // a new engine replaces one that went quiet
+				self.engine = arrived;
+				self.engineSpeaks = DoorProtocol.silent();
+				self.strangerSaid = false;
+				arrived.send(DoorProtocol.greeting(self.speaks));  // before anything is asked of it
+			}
+		}
+		if ((ready & 1) != 0) { self.hear(); }
+		return (ready & 4) != 0;
+	}
+
+	// Serve the mount and the engine until the mount is gone.
 	public void serve(UserspaceMount mount) {
 		while (true) {
 			if (self.volumes.paths.length > 0 && MonotonicClock.milliseconds() - self.looked >= 2000LL) {
 				self.tend();
 				self.looked = MonotonicClock.milliseconds();
 			}
-			int ready = LocalRecordChannel.wait(self.engine, self.listener, mount.handle(), 1000);
-			if ((ready & 4) != 0 && !mount.step()) { break; }
+			if (self.poll(mount.handle(), 1000) && !mount.step()) { break; }
 			if (self.forgetParents.length > 0) {
 				for (int i = 0; i < self.forgetParents.length; i++) { mount.forgetName(self.forgetParents.get(i), self.forgetNames.get(i)); }
 				self.forgetParents.clear();
 				self.forgetNames.clear();
 			}
-			if ((ready & 2) != 0) {
-				LocalRecordChannel? arrived = self.listener.accept();
-				if (arrived != null) {
-					self.abandon();  // a new engine replaces one that went quiet
-					self.engine = arrived;
-					self.engineSpeaks = DoorProtocol.silent();
-					self.strangerSaid = false;
-					arrived.send(DoorProtocol.greeting(self.speaks));  // before anything is asked of it
-				}
-			}
-			if ((ready & 1) != 0) { self.hear(); }
 		}
 		self.abandon();
 	}

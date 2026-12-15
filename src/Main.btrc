@@ -123,6 +123,9 @@ class Drive {
 		string store = options.option("--store", "");
 		string directory = options.option("--mount", "");
 		if (store.isEmpty() || directory.isEmpty()) { throw "usage: btrdrive door --store DIR --mount DIR [--runtime DIR] [--allow-others]"; }
+		if (Platform.isMacOS() && !Userspace.supported()) {
+			throw "Mounting Drive requires macOS 15.4 or later and the signed BTRC FSKit extension enabled in System Settings.";
+		}
 		string runtimeDir = Drive.runtime(options);
 		FileSystem.mkdirp(runtimeDir, 0o700);
 		Door door = Door(store, runtimeDir + "/door.sock");
@@ -138,7 +141,7 @@ class Drive {
 		door.volumes.loadFollowed();
 		UserspaceOptions mounting = UserspaceOptions();
 		mounting.name = "btrdrive";
-		mounting.passthrough = true;
+		mounting.passthrough = Platform.isLinux();
 		mounting.allowOthers = options.has("--allow-others");
 		UserspaceMount mount = Userspace.mount(door, directory, mounting);
 		Console.log("READY");

@@ -5,6 +5,7 @@
     root = ../..;
     fileset = pkgs.lib.fileset.unions [
       ./Main.btrc
+      ./Mount.btrc
       ../btrc.toml
       (pkgs.lib.fileset.fileFilter (file: file.hasExt "btrc" || file.hasExt "h" || file.name == "btrc.toml" || file.name == "btrc.lock") ../../src)
     ];
