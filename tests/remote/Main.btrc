@@ -13,6 +13,7 @@ import ../../src/auth/Login.btrc;
 import ../../src/remote/DriveApi.btrc;
 import ../../src/remote/DriveFile.btrc;
 import ../../src/remote/Timestamp.btrc;
+import ../../src/remote/TransferLimit.btrc;
 import ../../src/remote/Transport.btrc;
 
 // The Drive API client against the fake Drive: what it asks, what it understands, how it copes.
@@ -222,12 +223,16 @@ class RemoteContract {
 		self.control("cut?bytes=300");
 		Check.that(once.upload("", "root", "resume.bin", path, modified) == null && self.refused(once, DRIVE_SERVER, true), "a sending that is cut off is something to try again");
 		Check.that(FileSystem.listDir(sessions).length == 1, "and its session is kept");
+		int beforeResume = self.rateFlags(3000000LL);
 		DriveFile whole = self.sent(once, once.upload("", "root", "resume.bin", path, modified), "the next try finishes it");
+		Check.that(self.rateFlags(3000000LL) == beforeResume + 1, "only the resumed upload is rate-limited, not the session probe");
 		string log = self.control("log?clear=1");
 		Check.that(log.contains(f"from 0: {size} bytes") && log.contains(f"from 300: {size - 300} bytes"), f"by sending only what the Drive did not have: {log}");
 		Check.that(self.times(log, "POST /upload/drive/v3/files") == 1, "in the one session it had opened");
 		string back = self.scratch + "/resumed";
+		int beforeDownload = self.rateFlags(3000000LL);
 		Check.that(self.api.download(whole.id, 0LL, (long long)size - 1LL, back) && FileSystem.readText(back) == content, "and the file on the Drive is the file");
+		Check.that(self.rateFlags(3000000LL) == beforeDownload + 1, "a ranged download receives the same rate limit");
 		Check.that(FileSystem.listDir(sessions).length == 0, "after which the session is forgotten");
 
 		DriveApi patient = self.client("refresh-ok");  // a caller that waits gets through a cut in one call
@@ -266,6 +271,24 @@ class RemoteContract {
 		Check.that(plain.upload("", "root", "plain.bin", path, modified) == null, "a caller that keeps no sessions is cut off");
 		self.sent(plain, plain.upload("", "root", "plain.bin", path, modified), "and sends the file again");
 		Check.that(self.control("log?clear=1").contains(f"from 0: {size} bytes") && FileSystem.listDir(sessions).length == 0, "from the start");
+	}
+
+	private int rateFlags(long long bytes) { return self.times(FileSystem.readText(self.recorded), f"--limit-rate\n{bytes}\n"); }
+
+	private void limitedTransfers() {
+		var limit = self.api.bandwidth();
+		string path = TransferLimit.path(self.scratch);
+		Check.that(!limit.refresh(self.scratch) && !limit.limited(), "a missing transfer limit leaves the engine unrestricted");
+		Check.that(!FileSystem.readText(self.recorded).contains("--limit-rate"), "no rate flag for unrestricted transfers");
+		Check.that(FileSystem.writeAtomicPrivate(path, "3\n") && limit.refresh(self.scratch), "load a live 3 MB/s setting");
+		Check.that(limit.bytesPerSecond() == 3000000LL, "the command uses decimal MB/s");
+		Check.that(FileSystem.writeAtomicPrivate(path, "2junk") && !limit.refresh(self.scratch) && limit.bytesPerSecond() == 3000000LL, "invalid input cannot silently remove a cap");
+		Check.that(FileSystem.writeAtomicPrivate(path, "2147483648") && !limit.refresh(self.scratch), "reject an overflowing setting");
+		Check.that(FileSystem.writeAtomicPrivate(path, "3\n"), "restore the valid limit");
+		self.resumed();
+		self.several();
+		Check.that(self.rateFlags(1000000LL) == 1, "a three-file batch shares one download budget");
+		Check.that(FileSystem.writeAtomicPrivate(path, "0\n") && limit.refresh(self.scratch) && !limit.limited(), "zero releases the transfer limit");
 	}
 
 	private void several() {
@@ -458,8 +481,7 @@ class RemoteContract {
 		self.listing();
 		self.changes();
 		self.faults();
-		self.resumed();
-		self.several();
+		self.limitedTransfers();
 		self.auth();
 		self.thumbnails();
 		self.securityHardening();

@@ -1,6 +1,8 @@
 import Library.System.FileSystem;
 import Library.System.Process;
 
+import ./TransferLimit.btrc;
+
 class TransportResponse {
 	public int status = 0;  // 0: no answer, see error
 	public string body = "";
@@ -34,6 +36,7 @@ class TransportFlight {
 
 class Transport {  // one curl process per request
 	private string scratch;
+	public TransferLimit bandwidth = TransferLimit();
 	private int sequence = 0;
 	public int timeoutSeconds = 120;
 	public int stallSeconds = 60;  // a transfer may stall this long
@@ -140,6 +143,7 @@ class Transport {  // one curl process per request
 		Vector<string> urls = [url];
 		string request = self.sealed(urls, headers);
 		Vector<string> arguments = self.arguments("GET", request, headerFile, self.needsHttpProto(urls));
+		self.bandwidth.apply(arguments);
 		arguments.push("--speed-limit");
 		arguments.push("1");
 		arguments.push("--speed-time");
@@ -192,6 +196,7 @@ class Transport {  // one curl process per request
 		}
 		string proto = self.needsHttpProto(urls) ? "=http,https" : "=https";
 		Vector<string> arguments = ["-sS", "--fail-with-body", "--proto", proto, "--proto-redir", proto, "--parallel", "--parallel-max", Strings.fromInt(urls.length), "--write-out", "%{http_code} %{filename_effective}\n", "--speed-limit", "1", "--speed-time", Strings.fromInt(self.stallSeconds)];
+		self.bandwidth.apply(arguments, urls.length);
 		string request = self.sealed(urls, headers);
 		arguments.push("--config");
 		arguments.push(request);
@@ -252,6 +257,7 @@ class Transport {  // one curl process per request
 		Vector<string> urls = [url];
 		string request = self.sealed(urls, said);
 		Vector<string> arguments = self.arguments(method, request, headerFile, self.needsHttpProto(urls));
+		self.bandwidth.apply(arguments);
 		arguments.push("--speed-limit");
 		arguments.push("1");
 		arguments.push("--speed-time");

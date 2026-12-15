@@ -5,6 +5,7 @@ import Library.Net.HTTP;
 
 import ./DriveFile.btrc;
 import ./Timestamp.btrc;
+import ./TransferLimit.btrc;
 import ./Transport.btrc;
 
 enum DriveFailure {
@@ -155,6 +156,8 @@ class DriveApi {
 		self.transport = transport;
 		self.credentials = credentials;
 	}
+
+	public TransferLimit bandwidth() { return self.transport.bandwidth; }
 
 	public long long accessExpiresUnixSeconds() { return self.accessExpiresEpoch; }
 

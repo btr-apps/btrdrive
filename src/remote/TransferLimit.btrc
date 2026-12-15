@@ -1,0 +1,56 @@
+import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+
+// The setting uses decimal MB/s in each direction. A missing setting means unlimited.
+// Malformed or unreadable settings leave the last valid value in force.
+class TransferLimit {
+	private int megabytes = 0;
+
+	class string path(string runtime) { return PathTools.join(runtime, "bandwidth-limit"); }
+
+	class int read(string runtime) {
+		var opened = FileHandle.openExact(TransferLimit.path(runtime));
+		if (!opened.ok()) { return opened.error().kind() == FS_NOT_FOUND ? 0 : -1; }
+		var file = opened.value();
+		var content = file.readAt(0LL, 32);
+		file.close();
+		if (content.isFailed() || content.isEnd() || content.bytes().length >= 32 || !content.bytes().isNulFreeUtf8()) { return -1; }
+		string text = content.bytes().toString().trim();
+		if (text.isEmpty()) { return -1; }
+		long long value = 0LL;
+		for (int i = 0; i < text.length; i++) {
+			char digit = text.charAt(i);
+			if (digit < '0' || digit > '9') { return -1; }
+			value = value * 10LL + (long long)(digit - '0');
+			if (value > 2147483647LL) { return -1; }
+		}
+		return (int)value;
+	}
+
+	public bool refresh(string runtime) {
+		int value = TransferLimit.read(runtime);
+		if (value < 0 || value == self.megabytes) { return false; }
+		self.megabytes = value;
+		return true;
+	}
+
+	public bool limited() { return self.megabytes > 0; }
+
+	public long long bytesPerSecond() { return (long long)self.megabytes * 1000000LL; }
+
+	// Divide the budget between parallel requests in the same curl process.
+	public void apply(Vector<string> arguments, int requests = 1) {
+		if (!self.limited()) { return; }
+		long long rate = self.bytesPerSecond() / (long long)(requests > 0 ? requests : 1);
+		arguments.extend(["--limit-rate", f"{rate > 0LL ? rate : 1LL}"]);
+	}
+
+	// Every capped range yields to pending mount reads after at most half a second
+	// of payload at the configured rate. Keep sparse-file boundaries aligned.
+	public long long rangeBytes(long long requested) {
+		if (!self.limited()) { return requested; }
+		long long quantum = self.bytesPerSecond() / 2LL / 4096LL * 4096LL;
+		return requested > quantum ? quantum : requested;
+	}
+}

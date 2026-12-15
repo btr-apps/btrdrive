@@ -5,6 +5,7 @@ import Library.System.FileSystem.IO;
 
 import ../remote/DriveApi.btrc;
 import ../remote/DriveFile.btrc;
+import ../remote/TransferLimit.btrc;
 import ../store/Store.btrc;
 import ../store/StoreFile.btrc;
 import ../store/Volumes.btrc;
@@ -693,9 +694,26 @@ class Uploader {
 		if (self.flights.length == 0) { self.feedTrashed.clear(); }
 	}
 
+	// A rate change resumes in the same server session. Never interrupt a
+	// send if its session could not be saved, or if the response has arrived.
+	public void refreshBandwidth() {
+		self.land();
+		Vector<UploadFlight> retained = [];
+		for flight in self.flights {
+			if (flight.sending.kept.isEmpty() || !FileSystem.isFile(flight.sending.kept)) {
+				retained.push(flight);
+				continue;
+			}
+			self.api.abandon(flight.sending);
+			if (flight.isNew) { self.doubted.put(flight.path, true); }
+			if (!self.later.contains(flight.path)) { self.add(flight.path); }
+		}
+		self.flights = retained;
+	}
+
 	// Begins sending a file, up to `maxUploads` at once. False either way: the entry is looked at again.
 	private bool begin(string path, string id, string parent, string name, string content, StoreFile held) {
-		int limit = self.maxUploads > 0 ? self.maxUploads : 1;
+		int limit = self.api.bandwidth().limited() || self.maxUploads < 1 ? 1 : self.maxUploads;
 		if (self.flights.length >= limit) { return false; }
 		string before = held.shape();
 		long long size = held.size();

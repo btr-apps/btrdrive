@@ -15,6 +15,7 @@ exports = [
 	"remote.DriveApi",
 	"remote.DriveFile",
 	"remote.Timestamp",
+	"remote.TransferLimit",
 	"remote.Transport",
 	"status.DriveCommands",
 	"status.DriveGoals",

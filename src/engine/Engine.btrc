@@ -10,6 +10,7 @@ import Library.System.Process;
 import ../door/DoorProtocol.btrc;
 import ../remote/DriveApi.btrc;
 import ../remote/DriveFile.btrc;
+import ../remote/TransferLimit.btrc;
 import ../store/Store.btrc;
 import ../store/StoreFile.btrc;
 import ../store/Volumes.btrc;
@@ -76,6 +77,9 @@ class Engine {
 	private Store store;
 	private Mirror mirror;
 	private string socket;
+	private TransferLimit bandwidth;
+	private long long checkBandwidthAt = 0LL;
+	private bool limitedRangeActive = false;
 	public long long chunk = 4194304LL;  // fetch at least this much around a read; a multiple of 4096
 	public int followSeconds = 30;
 	public int speaks = DoorProtocol.version();  // other than the door's only in the test of what a mismatch does
@@ -134,6 +138,7 @@ class Engine {
 		self.store = store;
 		self.mirror = Mirror(api, store);
 		self.socket = socket;
+		self.bandwidth = api.bandwidth();
 		self.readers = Readers(store.temporary("../readers.json"));
 		self.uploader = Uploader(api, store);
 		self.mirror.uploader = self.uploader;
@@ -199,8 +204,34 @@ class Engine {
 
 	private bool downloading() { return self.fetchFlights.length > 0 || self.pinnedFlight != null || self.batchFlight != null; }
 
+	// A curl reads its rate at launch. Keep each request's place in the queue
+	// while discarding only the unfinished part, never the ranges already stored.
+	private void restartRange(EngineFetchFlight flight) {
+		DriveDownloading? going = flight.downloading;
+		if (going != null) { self.api.abandonDownload(going); }
+		flight.downloading = null;
+	}
+
+	private void refreshBandwidth(string runtime) {
+		long long now = MonotonicClock.milliseconds();
+		if (now < self.checkBandwidthAt) { return; }
+		self.checkBandwidthAt = now + 500LL;
+		if (!self.bandwidth.refresh(runtime)) { return; }
+		for flight in self.fetchFlights { self.restartRange(flight); }
+		EngineFetchFlight? pinned = self.pinnedFlight;
+		if (pinned != null) { self.restartRange(pinned); }
+		self.limitedRangeActive = false;
+		EngineBatchFlight? batch = self.batchFlight;
+		if (batch != null) {
+			self.api.abandonBatch(batch.downloading);
+			self.batchFlight = null;  // the files remain in wanted
+		}
+		self.uploader.refreshBandwidth();
+	}
+
 	// Advance an in-flight range fetch to its next missing sub-range. Empty string means a background curl is flying.
 	private string advanceFetch(EngineFetchFlight flight) {
+		if (self.bandwidth.limited() && (self.limitedRangeActive || (flight.ticket.isEmpty() && self.fetchFlights.length > 0))) { return ""; }
 		StoreFile? opened = self.store.file(flight.id, true);
 		if (opened == null) {
 			StorePaths.remove(flight.part);
@@ -218,6 +249,7 @@ class Engine {
 		}
 		long long end = file.firstPresent(missing);
 		if (end > flight.last) { end = flight.last; }
+		end = missing + self.bandwidth.rangeBytes(end - missing);
 		if (!self.room(flight.id, end - missing)) {
 			StorePaths.remove(flight.part);
 			return self.full(flight.id);
@@ -230,6 +262,7 @@ class Engine {
 		flight.rangeStart = missing;
 		flight.rangeEnd = end;
 		flight.downloading = going;
+		self.limitedRangeActive = self.bandwidth.limited();
 		flight.attempts = 1;
 		return "";
 	}
@@ -242,12 +275,14 @@ class Engine {
 		int result = self.api.downloaded(going);
 		if (result == 0) { return ""; }  // access token refreshed and download restarted
 		flight.downloading = null;
+		self.limitedRangeActive = false;
 		if (result < 0) {
 			DriveError? failure = self.api.failure;
 			if (failure != null && failure.message == "the transfer ended early" && flight.attempts < self.api.attempts) {
 				DriveDownloading? retry = self.api.beginDownload(flight.id, flight.rangeStart, flight.rangeEnd - 1LL, flight.part);
 				if (retry != null) {
 					flight.downloading = retry;
+					self.limitedRangeActive = self.bandwidth.limited();
 					flight.attempts++;
 					return "";
 				}
@@ -297,9 +332,10 @@ class Engine {
 		long long size = opened.size();
 		string revision = opened.attribute("revision");
 		opened.close();
-		long long last = (offset + length + self.chunk - 1LL) / self.chunk * self.chunk;
+		long long block = self.bandwidth.rangeBytes(self.chunk);
+		long long last = (offset + length + block - 1LL) / block * block;
 		if (last > size) { last = size; }
-		long long at = offset / self.chunk * self.chunk;
+		long long at = offset / block * block;
 		self.fetchSequence++;
 		string part = self.store.temporary(f"fetch-{self.fetchSequence}");
 		EngineFetchFlight flight = EngineFetchFlight(ticket, id, revision, at, last, part);
@@ -316,7 +352,7 @@ class Engine {
 	private void abandonDoorFetches() {
 		for flight in self.fetchFlights {
 			DriveDownloading? going = flight.downloading;
-			if (going != null) { self.api.abandonDownload(going); }
+			if (going != null) { self.api.abandonDownload(going); self.limitedRangeActive = false; }
 			StorePaths.remove(flight.part);
 		}
 		self.fetchFlights.clear();
@@ -572,7 +608,7 @@ class Engine {
 		if (self.pinnedFlight != null || self.batchFlight != null) { return; }
 		while (self.wanted.length > 0 && self.hasReadyDownload()) {
 			self.advanceReady();
-			if (self.several > 1 && self.beginTogether()) { return; }
+			if (!self.bandwidth.limited() && self.several > 1 && self.beginTogether()) { return; }
 			string id = self.wanted.get(0);
 			StoreFile? file = self.store.file(id);
 			if (file == null || file.attribute("state") != "cloud") {
@@ -1081,6 +1117,7 @@ class Engine {
 		LocalRecordChannel listener = control;
 		LocalRecordChannel? door = null;
 		while (true) {
+			self.refreshBandwidth(runtimeDir);
 			if (door == null || !door.isOpen()) {
 				if (self.fetchFlights.length > 0) { self.abandonDoorFetches(); }
 				door = LocalRecordChannel.connect(self.socket);
@@ -1112,7 +1149,7 @@ class Engine {
 			}
 			long long wait = self.due - MonotonicClock.milliseconds();
 			bool busy = self.online && !self.paused && !self.mirror.listingWhole() && self.pinnedFlight == null && self.batchFlight == null && self.hasReadyDownload() && MonotonicClock.milliseconds() >= self.roomDue;  // pinned files to fetch: start beside the engine
-			bool thumbBusy = self.online && !self.mirror.listingWhole() && self.thumbnails.hasWork();
+			bool thumbBusy = self.online && !self.mirror.listingWhole() && self.thumbnails.hasWork() && (!self.bandwidth.limited() || !self.downloading());
 			bool active = self.downloading() || self.uploader.sending();
 			// While transfers run beside the engine, poll frequently and answer the mount and commands in between.
 			int ready = LocalRecordChannel.wait(door, listener, -1, self.behind || busy || thumbBusy || (self.online && self.uploader.unfinished) ? 0 : active ? 50 : door == null ? 500 : wait < 0LL ? 0 : wait > 1000LL ? 1000 : (int)wait);

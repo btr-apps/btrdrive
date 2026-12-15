@@ -9,6 +9,7 @@ import Library.System.Process;
 
 import ../auth/Login.btrc;
 import ../remote/DriveApi.btrc;
+import ../remote/TransferLimit.btrc;
 import ../remote/Transport.btrc;
 import ./Held.btrc;
 import ./Progress.btrc;
@@ -19,7 +20,7 @@ enum DriveStatusJobKind {
 	DRIVE_STATUS_JOB_OPEN_FOLDER,
 	DRIVE_STATUS_JOB_OPEN_URL,
 	DRIVE_STATUS_JOB_COPY_TEXT,
-	DRIVE_STATUS_JOB_WRITE_TEXT,
+	DRIVE_STATUS_JOB_SET_BANDWIDTH,
 	DRIVE_STATUS_JOB_TOGGLE_PAUSE,
 	DRIVE_STATUS_JOB_REFRESH,
 	DRIVE_STATUS_JOB_AUTH_START,
@@ -34,6 +35,8 @@ class DriveStatusWork extends BackgroundJobWork {
 	public string targetText = "";
 	public string runtime = "";
 	public bool loadHeld = false;
+	public int bandwidth = -1;
+	public bool saved = false;
 	public bool triggerHeldRefresh = false;
 	public DriveProgress? progress = null;
 	public string heldText = "";
@@ -78,10 +81,10 @@ class DriveStatusWork extends BackgroundJobWork {
 		return work;
 	}
 
-	class DriveStatusWork forWriteText(string path, string text) {
-		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_WRITE_TEXT);
-		work.runtime = path;
-		work.targetText = text;
+	class DriveStatusWork forBandwidth(string runtime, int megabytes) {
+		DriveStatusWork work = DriveStatusWork(DRIVE_STATUS_JOB_SET_BANDWIDTH);
+		work.runtime = runtime;
+		work.bandwidth = megabytes;
 		return work;
 	}
 
@@ -148,8 +151,9 @@ BackgroundJobCompletionKind runDriveStatusJob(BackgroundJobWork work, Background
 		DrivePlatform.copyText(job.targetText);
 		return BACKGROUND_JOB_COMPLETED;
 	}
-	if (job.kind == DRIVE_STATUS_JOB_WRITE_TEXT) {
-		try { FileSystem.writeText(job.runtime, job.targetText); } catch (string ignored) {}
+	if (job.kind == DRIVE_STATUS_JOB_SET_BANDWIDTH) {
+		if (!FileSystem.isDir(job.runtime)) { FileSystem.mkdirp(job.runtime, 0o700); }
+		job.saved = FileSystem.writeAtomicPrivate(TransferLimit.path(job.runtime), f"{job.bandwidth}\n");
 		return BACKGROUND_JOB_COMPLETED;
 	}
 	if (job.kind == DRIVE_STATUS_JOB_TOGGLE_PAUSE) {
@@ -222,6 +226,7 @@ BackgroundJobCompletionKind runDriveStatusJob(BackgroundJobWork work, Background
 	DriveProgress progress = DriveProgress.read(job.runtime);
 	DriveUsage.apply(progress, FileSystem.readText(DriveUsage.file(job.runtime)));
 	job.progress = progress;
+	job.bandwidth = TransferLimit.read(job.runtime);
 	if (job.loadHeld || progress.held) {
 		if (job.triggerHeldRefresh && progress.held) { Process.run("btrdrive", ["held", "--runtime", job.runtime], timeoutMilliseconds=15000); }
 		job.heldText = FileSystem.readText(HeldList.file(job.runtime));
@@ -233,7 +238,8 @@ BackgroundJobCompletionKind runDriveStatusJob(BackgroundJobWork work, Background
 /// Callbacks delivered on the UI thread when worker auth or refresh jobs settle.
 interface IStatusWorkerHost {
 	void onAuthStateUpdated(bool inProgress, string url, string message);
-	void onRefreshCompleted(DriveProgress progress, string heldText, Vector<HeldEntry> entries);
+	void onRefreshCompleted(DriveProgress progress, string heldText, Vector<HeldEntry> entries, int bandwidth);
+	void onBandwidthWriteFailed();
 }
 
 /// Manages off-thread worker submissions, monotonic generation filtering, and
@@ -247,6 +253,9 @@ class StatusWorkerController {
 	private unsigned long long _activeAuthGeneration = 0ULL;
 	private Vector<string> _lastSubmittedArgv = [];
 	private bool _refreshInFlight = false;
+	private bool _writingLimit = false;
+	private int _queuedLimit = -1;
+	private unsigned long long _lastLimitWrite = 0ULL;
 	private int _ticks = 0;
 
 	public StatusWorkerController(string runtime, bool enableBackgroundJobs) {
@@ -286,6 +295,27 @@ class StatusWorkerController {
 		BackgroundJobExecutor? worker = self._worker;
 		if (worker == null) { return; }
 		worker.submit(BackgroundJobGeneration(self.allocateGeneration()), work, runDriveStatusJob);
+	}
+
+	// Two workers can finish out of order. Serialize settings writes and coalesce
+	// rapid edits, so the last requested value (including undo) wins.
+	public bool setBandwidth(int value) {
+		if (!self._enableCommands) { return true; }
+		if (self._worker == null) { return false; }
+		self._queuedLimit = value;
+		self.submitLimit();
+		return true;
+	}
+
+	private void submitLimit() {
+		BackgroundJobExecutor? worker = self._worker;
+		if (worker == null || self._writingLimit || self._queuedLimit < 0) { return; }
+		unsigned long long gen = self.allocateGeneration();
+		var job = DriveStatusWork.forBandwidth(self._runtime, self._queuedLimit);
+		var submitted = worker.submit(BackgroundJobGeneration(gen), job, runDriveStatusJob);
+		if (submitted.kind != BACKGROUND_JOB_SUBMITTED) { return; }
+		self._writingLimit = true;
+		self._queuedLimit = -1;
 	}
 
 	public void triggerImmediateRefresh(bool showHeld) {
@@ -380,7 +410,7 @@ class StatusWorkerController {
 		return true;
 	}
 
-	public void drain(IStatusWorkerHost host, bool showHeld) {
+	public void drain(IStatusWorkerHost host, bool showHeld, bool sandbox = false) {
 		BackgroundJobExecutor? worker = self._worker;
 		if (worker == null) { return; }
 		while (true) {
@@ -389,6 +419,12 @@ class StatusWorkerController {
 			BackgroundJobCompletion completion = polled.completion;
 			unsigned long long gen = completion.ticket.generation().value();
 			DriveStatusWork job = (DriveStatusWork)completion.work();
+			if (job.kind == DRIVE_STATUS_JOB_SET_BANDWIDTH) {
+				self._writingLimit = false;
+				self._lastLimitWrite = self._nextJobGeneration;  // discard reads that overlapped this write
+				if (!job.saved && !sandbox && self._queuedLimit < 0) { host.onBandwidthWriteFailed(); }
+				continue;
+			}
 			if (job.kind == DRIVE_STATUS_JOB_AUTH_START) {
 				if (gen != self._activeAuthGeneration) {
 					LoginSession? stale = job.authSession;
@@ -427,10 +463,12 @@ class StatusWorkerController {
 			}
 			if (job.kind != DRIVE_STATUS_JOB_REFRESH) { continue; }
 			if (gen >= self._latestRefreshGeneration) { self._refreshInFlight = false; }
-			if (!self.shouldApplyRefreshGeneration(gen) || completion.kind != BACKGROUND_JOB_COMPLETED) { continue; }
+			if (sandbox || !self.shouldApplyRefreshGeneration(gen) || completion.kind != BACKGROUND_JOB_COMPLETED) { continue; }
 			DriveProgress? progress = job.progress;
-			if (progress != null) { host.onRefreshCompleted(progress, job.heldText, job.entries); }
+			int limit = self._writingLimit || self._queuedLimit >= 0 || gen < self._lastLimitWrite ? -1 : job.bandwidth;
+			if (progress != null) { host.onRefreshCompleted(progress, job.heldText, job.entries, limit); }
 		}
+		self.submitLimit();
 	}
 
 	public void close() {
