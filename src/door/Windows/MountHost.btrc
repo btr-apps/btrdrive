@@ -1,0 +1,187 @@
+import Library.Core.Bytes;
+import Library.Net.IPC.LocalRecordChannel;
+import Library.System.CLI;
+import Library.System.CloudFiles;
+import Library.System.CloudFiles.CloudFileEvent;
+import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
+import Library.System.Terminal.Console;
+
+import ../../store/Store.btrc;
+import ../../store/StoreFile.btrc;
+import ../DoorProtocol.btrc;
+import ../CloudProjection.btrc;
+import ./Projection.btrc;
+
+// The reply token identifies a single request, including when cancellation
+// splits an earlier request into two smaller ones for the same file.
+class CloudRead {
+	public CloudFileEvent event;
+	public StoreFile source;
+	public long long offset;
+
+	public CloudRead(CloudFileEvent event, StoreFile source) {
+		self.event = event;
+		self.source = source;
+		self.offset = event.offset;
+	}
+
+	// One aligned chunk per turn leaves the callback queue responsive even
+	// when a single application asks for the entire file in one request.
+	public bool step(CloudFileSession session) {
+		long long remaining = self.event.offset + self.event.length - self.offset;
+		int count = remaining > 65536LL ? 65536 : (int)remaining;
+		if (self.source.size() != self.event.size || !CloudProjection.matches(self.event, self.source) || !self.source.has(self.offset, count)) {
+			session.complete(self.event, 1);
+			return false;
+		}
+		var bytes = self.source.tryRead(self.offset, count);
+		if (bytes == null || bytes.length != count || !session.transfer(self.event, self.offset, bytes)) {
+			session.complete(self.event, 1);
+			return false;
+		}
+		self.offset += count;
+		if (remaining > count) { return true; }
+		session.complete(self.event, 0);
+		return false;
+	}
+}
+
+class MountHost {
+	private CloudFileSession session;
+	private Projection view;
+	private LocalRecordChannel listener;
+	private LocalRecordChannel? engine;
+	private int engineVersion = 0;
+	private Map<string, CloudRead> waiting = {};
+	private Vector<CloudRead> ready = [];
+	private int turn = 0;
+
+	private MountHost(CloudFileSession session, Projection view, LocalRecordChannel listener) {
+		self.session = session;
+		self.view = view;
+		self.listener = listener;
+	}
+
+	private void abandon() {
+		for pending in self.waiting.values() { self.session.complete(pending.event, 1); }
+		self.waiting.clear();
+		self.engine = null;
+		self.engineVersion = 0;
+	}
+
+	private void hear() {
+		var engine = self.engine;
+		if (engine == null) { return; }
+		while (engine.isOpen()) {
+			string message = engine.receive();
+			if (message.isEmpty()) { break; }
+			int greeted = DoorProtocol.greeted(message);
+			if (greeted > 0) { self.engineVersion = greeted; continue; }
+			Vector<string> fields = Strings.split(message, " ");
+			if (fields.length != 3 || fields.get(0) != "done" || !self.waiting.has(fields.get(1))) { continue; }
+			var read = self.waiting.get(fields.get(1));
+			self.waiting.remove(fields.get(1));
+			if (fields.get(2) == "ok") { self.ready.push(read); }
+			else { self.session.complete(read.event, 1); }
+		}
+		if (!engine.isOpen()) { self.abandon(); }
+	}
+
+	private bool fetch(CloudFileEvent event) {
+		if (self.waiting.length + self.ready.length >= 128 || !CloudProjection.validRange(event)) { return false; }
+		var source = self.view.find(event, event.path);
+		if (source == null || !source.held.hold() || source.size() != event.size) { return false; }
+		string? state = source.tryAttribute("state");
+		if (state == "local") {
+			self.ready.push(CloudRead(event, source));
+			return true;
+		}
+		var engine = self.engine;
+		if (state != "cloud" || engine == null || self.engineVersion != DoorProtocol.version()) { return false; }
+		string ticket = f"{event.token}";
+		string id = source.attribute("id");
+		if (!engine.send(f"fetch {ticket} {id} {event.offset} {event.length} {event.pid}\t{event.processPath}")) { return false; }
+		self.waiting.put(ticket, CloudRead(event, source));
+		return true;
+	}
+
+	private void drop(int index) {
+		var last = self.ready.pop();
+		if (index < self.ready.length) { self.ready.set(index, last); }
+	}
+
+	private void handle(CloudFileEvent event) {
+		if (event.kind == CLOUD_FETCH) {
+			if (!self.fetch(event)) { self.session.complete(event, 1); }
+		} else if (event.kind == CLOUD_CANCEL) {
+			self.waiting.remove(f"{event.token}");
+			for (int index = 0; index < self.ready.length; index++) {
+				if (self.ready.get(index).event.token == event.token) { self.drop(index); break; }
+			}
+		} else {
+			self.view.changed(event);
+		}
+	}
+
+	private void serveRequests() {
+		Console.log("READY");
+		Console.flush();
+		while (self.session.handle() >= 0) {
+			int mask = LocalRecordChannel.wait(self.engine, self.listener, self.session.handle(), self.ready.length > 0 || self.view.busy() ? 0 : 1000);
+			if ((mask & 1) != 0) { self.hear(); }
+			if ((mask & 2) != 0) {
+				var arrived = self.listener.accept();
+				if (arrived != null) {
+					self.abandon();
+					self.engine = arrived;
+					self.engineVersion = DoorProtocol.silent();
+					arrived.send(DoorProtocol.greeting(DoorProtocol.version()));
+				}
+			}
+			if ((mask & 4) != 0) {
+				for (int count = 0; count < 32; count++) {
+					var event = self.session.next();
+					if (event == null) { break; }
+					self.handle(event);
+				}
+			}
+			if (self.ready.length > 0) {
+				if (self.turn >= self.ready.length) { self.turn = 0; }
+				if (self.ready.get(self.turn).step(self.session)) { self.turn++; }
+				else { self.drop(self.turn); }
+			}
+			self.view.step();
+		}
+	}
+
+	class void serve(CLICommandLine options, string store, string directory, string runtimeDir) {
+		if (!CloudFiles.supported()) { throw "This Windows installation does not support Cloud Files."; }
+		if (options.has("--allow-others") || options.has("--read-only") || options.has("--unguarded") || options.has("--place") || options.has("--place-device")) {
+			throw "Cloud Files requires a private, writable sync root and a single store.";
+		}
+		string root = Projection.directory(directory);
+		string backing = Projection.directory(store);
+		if (!CloudProjection.separate(root, backing) || !CloudProjection.separate(root, PathTools.absolute(runtimeDir))) {
+			throw "Choose separate directories for the sync root, store and runtime files.";
+		}
+		var data = Store(backing);
+		var acquired = AdvisoryFileLock.acquire(backing + "/door.lock");
+		if (!acquired.ok()) { throw "Another door is already serving this store"; }
+		DoorProtocol.prepareRuntime(runtimeDir);
+		var listener = LocalRecordChannel.listen(runtimeDir + "/door.sock");
+		if (listener == null) { throw "Cannot listen for the sync engine"; }
+		Bytes identity = Bytes.fromString("btrdrive/1\t" + backing);
+		// Never register over unrelated local data. A nonempty directory is
+		// accepted only when the provider verifies our earlier registration.
+		if (StorePaths.count(root) == 0LL) { CloudFiles.registerRoot(root, "BTRDrive", "1", identity); }
+		var session = CloudFiles.connect(root, identity);
+		try {
+			MountHost(session, Projection(session, root, data), listener).serveRequests();
+		} finally {
+			session.disconnect();
+		}
+	}
+}

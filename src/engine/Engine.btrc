@@ -142,13 +142,13 @@ class Engine {
 		self.mirror = Mirror(api, store);
 		self.socket = socket;
 		self.bandwidth = api.bandwidth();
-		self.readers = Readers(store.temporary("../readers.json"));
+		self.readers = Readers(store.control("readers.json"));
 		self.uploader = Uploader(api, store);
 		self.history = TransferHistory(PathTools.dirname(socket));
 		self.uploader.history = self.history;
 		self.mirror.history = self.history;
 		self.mirror.uploader = self.uploader;
-		api.sessions = store.temporary("../uploads");  // an upload that is cut off, or outlives this process, goes on from where the Drive has it
+		api.sessions = store.control("uploads");  // an upload that is cut off, or outlives this process, goes on from where the Drive has it
 		if (FileSystem.isDir(api.sessions)) {  // the Drive keeps a session for a week: an older one is of no use
 			for name in FileSystem.listDir(api.sessions) {
 				if (StorePaths.nowSeconds() - FileSystem.stat(f"{api.sessions}/{name}").mtimeSeconds > 6LL * 86400LL) { FileSystem.removeIfExists(f"{api.sessions}/{name}"); }
@@ -254,6 +254,7 @@ class Engine {
 			return self.finished(flight.id, file);
 		}
 		long long end = file.firstPresent(missing);
+		if (end <= missing) { return self.broken(flight.id, "cannot inspect the sparse file"); }
 		if (end > flight.last) { end = flight.last; }
 		end = missing + self.bandwidth.rangeBytes(end - missing);
 		if (!self.room(flight.id, end - missing)) {
@@ -339,8 +340,14 @@ class Engine {
 		string revision = opened.attribute("revision");
 		opened.close();
 		long long block = self.bandwidth.rangeBytes(self.chunk);
-		long long last = (offset + length + block - 1LL) / block * block;
-		if (last > size) { last = size; }
+		if (offset < 0LL || length < 0LL || offset > size || block <= 0LL) {
+			if (!ticket.isEmpty() && door != null) { door.send(f"done {ticket} error"); }
+			else if (ticket.isEmpty()) { self.completePinned(id, "error"); }
+			return;
+		}
+		long long last = length >= size - offset ? size : offset + length;
+		long long padding = (block - last % block) % block;
+		last = padding >= size - last ? size : last + padding;
 		long long at = offset / block * block;
 		self.fetchSequence++;
 		string part = self.store.temporary(f"fetch-{self.fetchSequence}");
@@ -495,7 +502,7 @@ class Engine {
 		}
 	}
 
-	private string pinsFile() { return self.store.temporary("../pins"); }
+	private string pinsFile() { return self.store.control("pins"); }
 
 	public void loadPins() {  // the ones added by hand, beside the declared ones
 		for line in Strings.split(FileSystem.readText(self.pinsFile()), "\n") {
@@ -665,7 +672,8 @@ class Engine {
 				string id = parts.get(2);
 				string path = self.store.filePath(id);
 				if (path.isEmpty() || self.pinned(self.store.logical(path))) { continue; }
-				long long size = parts.get(1).toLong();
+				long long size = DriveFile.byteCount(parts.get(1));
+				if (size < 0LL) { continue; }
 				if (freed < need) {
 					StoreFile? file = self.store.file(id, true);
 					if (file != null && file.evict()) {
@@ -686,10 +694,11 @@ class Engine {
 		for candidate in kept {
 			if (extra >= excess) { break; }
 			Vector<string> parts = Strings.split(candidate, "/");
+			long long size = DriveFile.byteCount(parts.get(1));
+			if (size < 0LL) { continue; }
 			StoreFile? file = self.store.file(parts.get(2), true);
 			if (file != null && file.evict()) {
 				given++;
-				long long size = parts.get(1).toLong();
 				bytes += size;
 				extra += size;
 			}
@@ -717,7 +726,7 @@ class Engine {
 	// Carry out a request whose reader is allowed.
 	private void perform(LocalRecordChannel door, Vector<string> words) {
 		if (words.get(0) == "open") { door.send(f"opened {words.get(1)} {self.admit(words.get(2), words.get(3).toInt())}"); }
-		else { self.startFetch(door, words.get(1), words.get(2), words.get(3).toLong(), words.get(4).toLong()); }
+		else { self.startFetch(door, words.get(1), words.get(2), DriveFile.byteCount(words.get(3)), DriveFile.byteCount(words.get(4))); }
 	}
 
 	private void refuse(LocalRecordChannel door, Vector<string> words) { door.send(f"{words.get(0) == "open" ? "opened" : "done"} {words.get(1)} denied"); }
@@ -738,7 +747,10 @@ class Engine {
 			if (parts.length == 3) { self.store.relocated("", parts.get(1), parts.get(2)); }
 			return;
 		}
-		Vector<string> words = Strings.split(message, " ");
+		int imageStart = message.indexOf("\t");
+		string request = imageStart < 0 ? message : message.substring(0, imageStart);
+		string image = imageStart < 0 ? "" : message.substring(imageStart + 1, message.length - imageStart - 1);
+		Vector<string> words = Strings.split(request, " ");
 		bool opening = words.length == 4 && words.get(0) == "open";
 		if (!opening && !(words.length == 6 && words.get(0) == "fetch")) { return; }
 		if (self.doorSpeaks != self.speaks) {  // a mount from another version: its requests may not mean what they say
@@ -751,8 +763,14 @@ class Engine {
 			door.send(f"{opening ? "opened" : "done"} {words.get(1)} error");
 			return;
 		}
-		Reader who = self.readers.identify(words.get(opening ? 3 : 5).toInt());
-		string verdict = self.readers.verdict(who, words.get(2), opening ? 0LL : words.get(4).toLong());
+		long long offset = opening ? 0LL : DriveFile.byteCount(words.get(3));
+		long long length = opening ? 0LL : DriveFile.byteCount(words.get(4));
+		if (offset < 0LL || length < 0LL || length > 9223372036854775807LL - offset) {
+			door.send(f"done {words.get(1)} error");
+			return;
+		}
+		Reader who = self.readers.identify(words.get(opening ? 3 : 5).toInt(), image);
+		string verdict = self.readers.verdict(who, words.get(2), length);
 		if (verdict == "ok") {
 			self.perform(door, words);
 		} else if (verdict == "denied" || self.askCommand.isEmpty()) {
@@ -771,7 +789,7 @@ class Engine {
 				self.refuse(door, words);
 				return;
 			}
-			self.held.push(EngineHeld(who.key, message, MonotonicClock.milliseconds()));
+			self.held.push(EngineHeld(who.key, request, MonotonicClock.milliseconds()));
 		}
 	}
 
@@ -1100,13 +1118,12 @@ class Engine {
 
 	public void run() {
 		// Two engines on one store would each send what the other already sent.
-		var acquired = AdvisoryFileLock.acquire(self.store.temporary("../engine.lock"));
+		var acquired = AdvisoryFileLock.acquire(self.store.control("engine.lock"));
 		if (!acquired.ok()) { throw "Another engine is already working on this store"; }
 		self.storeLock = acquired.value();
 		string runtimeDir = PathTools.dirname(self.socket);
 		if (!runtimeDir.isEmpty() && runtimeDir != ".") {
-			FileSystem.mkdirp(runtimeDir, 0o700);
-			if (!LocalRecordChannel.prepareDirectory(runtimeDir)) { throw "Cannot secure the runtime directory"; }
+			DoorProtocol.prepareRuntime(runtimeDir);
 		}
 		StorePaths.writeAtomic(self.socket.replace("door.sock", "progress"), f"engine {Platform.pid()}\nstarting yes\n", 0o600);  // the scan takes a while on a slow disk
 		long long began = MonotonicClock.milliseconds();

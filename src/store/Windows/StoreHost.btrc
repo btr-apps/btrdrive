@@ -1,0 +1,221 @@
+import Library.Core.Bytes;
+import Library.System.FileSystem;
+import Library.System.FileSystem.DirectoryEnumerator;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
+
+import ../DownloadedRanges.btrc;
+
+// A separate, private backing tree keeps Drive metadata off the projected
+// files. Hold each entry through renames, including directory metadata.
+class StoreHandle {
+	private FileHandle? file;
+	private DirectoryHandle? folder;
+
+	private StoreHandle(FileHandle? file, DirectoryHandle? folder) {
+		self.file = file;
+		self.folder = folder;
+	}
+
+	class StoreHandle? open(string path, bool write, bool create) {
+		if (!write && !create) {
+			var status = FileSystem.inspectExact(path);
+			if (!status.ok()) { return null; }
+			if (status.value().kind() == FILE_DIRECTORY) {
+				var directory = DirectoryHandle.openExact(path, true);
+				if (!directory.ok() || !directory.value().openedSnapshot().sameObject(status.value())) { return null; }
+				return StoreHandle(null, directory.value());
+			}
+		}
+		// A data reader may still update access times and Drive metadata.
+		var opened = create ? FileHandle.openOrCreateExact(path) : FileHandle.openExact(path, true);
+		if (!opened.ok() && !write && !create) { opened = FileHandle.openExact(path); }
+		return opened.ok() ? StoreHandle(opened.value(), null) : null;
+	}
+
+	public void close() {
+		if (self.file != null) { self.file.close(); }
+		if (self.folder != null) { self.folder.close(); }
+	}
+
+	public Bytes? tryRead(long long offset, int size) {
+		if (self.file == null) { return null; }
+		var result = self.file.readAt(offset, size);
+		if (result.isFailed()) { return null; }
+		return result.isEnd() ? Bytes() : result.bytes();
+	}
+
+	public FileReadResult attribute(string key) {
+		if (self.folder != null) { return self.folder.attribute(key); }
+		if (self.file == null) { return FileReadResult.Failed(FileSystemError.closed("attribute", "")); }
+		return self.file.attribute(key);
+	}
+
+	public bool setAttribute(string key, Bytes value) {
+		if (self.folder != null) { return self.folder.setAttribute(key, value) == null; }
+		return self.file != null && self.file.setAttribute(key, value) == null;
+	}
+
+	public bool removeAttribute(string key) {
+		if (self.folder != null) { return self.folder.removeAttribute(key) == null; }
+		return self.file != null && self.file.removeAttribute(key) == null;
+	}
+
+	private DownloadedRanges downloaded() {
+		long long size = self.size();
+		var state = self.attribute("user.drive.state");
+		if (!state.isFailed() && !state.isEnd() && state.bytes().toString() == "local" && size > 0LL) {
+			return DownloadedRanges(DownloadedRanges(Bytes(), size).adding(0LL, size), size);
+		}
+		var ranges = self.attribute("user.drive.ranges");
+		return DownloadedRanges(ranges.isFailed() || ranges.isEnd() ? Bytes() : ranges.bytes(), size);
+	}
+
+	public FileExtentResult seekHole(long long offset) { return FileExtentResult.Ok(self.downloaded().firstMissing(offset)); }
+
+	public FileExtentResult seekData(long long offset) { return FileExtentResult.Ok(self.downloaded().firstPresent(offset)); }
+
+	// Invalidate the persisted proof before freeing or replacing the bytes.
+	private bool invalidate() { return self.setAttribute("user.drive.ranges", Bytes()) && self.synchronize(); }
+
+	public bool punchHole(long long offset, long long length) {
+		var file = self.file;
+		return file != null && self.invalidate() && file.punchHole(offset, length) == null;
+	}
+
+	private FileSnapshotResult snapshot() {
+		if (self.folder != null) { return self.folder.snapshot(); }
+		if (self.file == null) { return FileSnapshotResult.Err(FileSystemError.closed("snapshot", "")); }
+		return self.file.snapshot();
+	}
+
+	private FileStorageResult storage() {
+		if (self.folder != null) { return self.folder.storage(); }
+		if (self.file == null) { return FileStorageResult.Err(FileSystemError.closed("storage", "")); }
+		return self.file.storage();
+	}
+
+	public long long size() {
+		var info = self.snapshot();
+		return info.ok() ? info.value().size() : -1LL;
+	}
+
+	public long long blocks() {
+		var info = self.storage();
+		return info.ok() ? info.value().allocatedBytes() / 512LL : -1LL;
+	}
+
+	public int links() {
+		var info = self.storage();
+		return info.ok() ? (int)info.value().linkCount() : -1;
+	}
+
+	public long long number() {
+		var info = self.snapshot();
+		return info.ok() ? (long long)info.value().inode() : -1LL;
+	}
+
+	public long long modified() {
+		var info = self.storage();
+		return info.ok() ? info.value().modifiedMilliseconds() : -1LL;
+	}
+
+	public long long accessed() {
+		var info = self.storage();
+		return info.ok() ? info.value().accessedSeconds() : -1LL;
+	}
+
+	public bool setAccessed(long long seconds) {
+		if (self.folder != null) { return self.folder.setAccessedSeconds(seconds) == null; }
+		return self.file != null && self.file.setAccessedSeconds(seconds) == null;
+	}
+
+	public bool setModified(long long milliseconds) {
+		if (self.folder != null) { return self.folder.setModifiedMilliseconds(milliseconds) == null; }
+		return self.file != null && self.file.setModifiedMilliseconds(milliseconds) == null;
+	}
+
+	public bool evict() {
+		var file = self.file;
+		if (file == null || file.tryExclusiveLease() != null) { return false; }
+		long long size = self.size();
+		long long modified = self.modified();
+		bool ok = size >= 0LL && modified >= 0LL && self.setAttribute("user.drive.state", Bytes.fromString("cloud"));
+		if (ok && size > 0LL) { ok = self.punchHole(0LL, size) && self.setModified(modified); }
+		return file.releaseLease() == null && ok;
+	}
+
+	public bool cloneFrom(StoreHandle source) { return self.file != null && source.file != null && self.file.cloneFrom(source.file) == null; }
+
+	public bool resize(long long size) {
+		var file = self.file;
+		if (file == null || (self.size() != 0LL && !self.invalidate())) { return false; }
+		return file.resizeSparse(size) == null;
+	}
+
+	// One bounded read at a time. The destination always remains the handle
+	// opened before the transfer, including when a newer version replaces it.
+	public bool copyRange(long long targetOffset, StoreHandle source, long long sourceOffset, long long length) {
+		var destination = self.file;
+		if (destination == null || targetOffset < 0LL || sourceOffset < 0LL || length < 0LL) { return false; }
+		if (length > 9223372036854775807LL - targetOffset || length > 9223372036854775807LL - sourceOffset) { return false; }
+		long long done = 0LL;
+		while (done < length) {
+			int count = length - done > 65536LL ? 65536 : (int)(length - done);
+			var block = source.tryRead(sourceOffset + done, count);
+			if (block == null || block.length == 0 || destination.writeAt(targetOffset + done, block) != null) { return false; }
+			done += (long long)block.length;
+		}
+		if (length == 0LL) { return true; }
+		if (destination.sync() != null || self.size() < targetOffset + length) { return false; }
+		return self.setAttribute("user.drive.ranges", self.downloaded().adding(targetOffset, targetOffset + length));
+	}
+
+	public bool synchronize() { return self.file != null && self.file.sync() == null; }
+
+	public bool hold() { return self.file != null && self.file.trySharedLease() == null; }
+}
+
+class StoreHost {
+	// Append to the opened journal, then flush that exact handle. The engine
+	// can rotate a journal between the append and the flush.
+	class bool append(string path, string line) {
+		var opened = FileHandle.openOrCreateExact(path);
+		if (!opened.ok()) { return false; }
+		var journal = opened.value();
+		if (journal.tryExclusiveLease() != null) { return false; }
+		var status = journal.snapshot();
+		return status.ok() && journal.writeAt(status.value().size(), Bytes.fromString(line + "\n")) == null && journal.sync() == null;
+	}
+
+	class bool syncDir(string path) {
+		var status = FileSystem.inspectExact(path);
+		return status.ok() && FileSystem.syncExact(path, status.value()).ok();
+	}
+
+	class long long count(string path) {
+		var directory = DirectoryEnumerator.open(path, false);
+		var entry = EnumeratedEntry();
+		long long total = 0LL;
+		while (directory.next(entry)) { total++; }
+		return directory.lastError().isEmpty() ? total : -1LL;
+	}
+
+	class bool syncVolume(string path) { return StoreHost.syncDir(path); }
+
+	class long long freeBytes(string path) { return FileSystem.freeBytes(path); }
+
+	class bool link(string existing, string created) { return FileSystem.hardLink(existing, created) == 0; }
+
+	class bool removeDirectory(string path) { return FileSystem.removeDirectory(path) == 0; }
+}
+
+// Cloud Files supplies the requesting image with the callback. Resolving
+// the PID later could identify a different process after PID reuse.
+class StoreReader {
+	public string path;
+	public Bytes arguments = Bytes();
+
+	public StoreReader(int pid, string image) { self.path = image.replace("\\", "/"); }
+}

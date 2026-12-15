@@ -1,3 +1,4 @@
+import Library.Core.Text.Strings;
 import Library.Core.Bytes;
 import Library.Core.Time.DateTime;
 import Library.System.FileSystem;
@@ -15,8 +16,10 @@ class TransferPage {
 	public TransferPage(string cursor) {
 		Vector<string> parts = Strings.split(cursor, " ");
 		if (parts.length == 2) {
+			var parsed = Strings.parseInt64(parts.get(1));
+			if (!parsed.ok || parsed.value < 0LL) { return; }
 			self.identity = parts.get(0);
-			self.offset = parts.get(1).toLong();
+			self.offset = parsed.value;
 		}
 	}
 

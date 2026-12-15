@@ -12,6 +12,7 @@ import Library.System.FUSE.UserspaceRequest;
 
 import ../store/Format.btrc;
 import ../store/StoreFile.btrc;
+import ../store/Unix/StoreHost.btrc;
 import ../store/Volumes.btrc;
 import ./DoorProtocol.btrc;
 
@@ -106,7 +107,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		self.listener = listener;
 	}
 
-	private UserspaceError readOnlyError() { return UserspaceError.fromNative(StorePaths.errnoRofs()); }
+	private UserspaceError readOnlyError() { return UserspaceError.fromNative(StoreHost.errnoRofs()); }
 
 	public void lookup(UserspaceEntryReply reply, long parent, string name) { self.inner.lookup(reply, parent, name); }
 
@@ -139,7 +140,10 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		if (path != null && Volumes.isValidRelativePath(path)) { self.note("changed", path); }
 	}
 
-	private StoreFile? reopen(long node, int flags = 0) { return StoreFile.take(self.inner.reopen(node, flags)); }
+	private StoreFile? reopen(long node, int flags = 0) {
+		var held = StoreHandle.take(self.inner.reopen(node, flags));
+		return held == null ? null : StoreFile(held);
+	}
 
 	// Tell the engine what is about to change. Written first: a change the journal lacks would never be uploaded.
 	// When the store's disk has no room for the journal, tell the running engine directly so uploads and deletions go on.
@@ -151,15 +155,15 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 	}
 
 	public void open(UserspaceOpenReply reply, long node, int flags) {
-		bool truncating = StorePaths.openTruncating(flags);
-		bool writing = StorePaths.openWriting(flags);
+		bool truncating = StoreHost.openTruncating(flags);
+		bool writing = StoreHost.openWriting(flags);
 		if (writing && self.readOnly) {
 			reply.fail(self.readOnlyError());
 			return;
 		}
 		StoreFile? probed = self.reopen(node);
 		if (probed == null) {
-			reply.fail(UserspaceError.fromNative(StorePaths.lastErrno()));
+			reply.fail(UserspaceError.fromNative(StoreHost.lastErrno()));
 			return;
 		}
 		StoreFile probe = probed;
@@ -190,15 +194,15 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 	private void admit(UserspaceOpenReply reply, StoreFile probe, long node, int flags, bool writing, bool emptied) {
 		StoreFile? opened = writing ? self.reopen(node, flags) : probe;
 		if (opened == null) {
-			reply.fail(UserspaceError.fromNative(StorePaths.lastErrno()));
+			reply.fail(UserspaceError.fromNative(StoreHost.lastErrno()));
 			return;
 		}
 		if (emptied) { opened.setAttribute("state", "local"); }  // emptied on open: nothing of the old content is needed
-		long handle = (long)opened.handle();
+		long handle = (long)opened.held.handle();
 		DoorOpen open = DoorOpen(opened, opened.attribute("id"), false);
 		open.writing = writing;
 		self.opens.put(handle, open);
-		reply.passthrough(handle, opened.handle());
+		reply.passthrough(handle, opened.held.handle());
 	}
 
 	private void admitted(long ticket, string outcome) {
@@ -219,7 +223,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			self.admit(knock.reply, fetched, knock.node, knock.flags, true, false);
 			return;
 		}
-		long handle = (long)knock.file.handle();
+		long handle = (long)knock.file.held.handle();
 		self.opens.put(handle, DoorOpen(knock.file, knock.file.attribute("id"), true));
 		knock.reply.opened(handle);
 	}
@@ -239,7 +243,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		if (!open.cloud || open.file.has((long long)offset, length)) {
 			Bytes? chunk = open.file.tryRead((long long)offset, (int)length);
 			if (chunk == null) {
-				reply.fail(UserspaceError.fromNative(StorePaths.lastErrno()));
+				reply.fail(UserspaceError.fromNative(StoreHost.lastErrno()));
 				return;
 			}
 			reply.data(chunk);
@@ -369,18 +373,10 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		string? path = self.below(parent, name);
 		if (self.readOnly) { reply.fail(self.readOnlyError()); }
 		else if (path == null) { reply.fail(UserspaceError.invalid()); }
-		else if (self.volumes.anchors(path)) { reply.fail(UserspaceError.fromNative(StorePaths.errnoBusy())); }  // a folder kept on another volume, or one it is under
+		else if (self.volumes.anchors(path)) { reply.fail(UserspaceError.fromNative(StoreHost.errnoBusy())); }  // a folder kept on another volume, or one it is under
 		else if (FileSystem.isDir(self.volumes.real(path)) && FileSystem.listDir(self.volumes.real(path)).length > 0) { reply.fail(UserspaceError.notEmpty()); }
 		else if (self.discard(path)) { reply.done(); }
 		else { self.inner.removeDirectory(reply, parent, name); }
-	}
-
-	private bool carryAttributes(StoreFile from, StoreFile to) {
-		for name in ["id", "parent", "name", "local", "version", "revision", "sha256", "state", "synced", "thumbnail"] {
-			string? value = from.tryAttribute(name);
-			if (value == null || (!value.isEmpty() && !to.setAttribute(name, value))) { return false; }
-		}
-		return true;
 	}
 
 	// Copy a file, symlink, or directory tree into a staged path on another volume, preserving sparse extents,
@@ -398,7 +394,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			StoreFile? from = StoreFile.open(sourceReal);
 			StoreFile? to = StoreFile.open(stagedReal);
 			if (from == null || to == null) { return false; }
-			if (!self.carryAttributes(from, to)) { return false; }
+			if (!from.copyMetadataTo(to)) { return false; }
 			for child in FileSystem.listDir(sourceReal) {
 				if (!self.copyEntry(f"{sourceReal}/{child}", f"{stagedReal}/{child}")) { return false; }
 			}
@@ -410,7 +406,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		StoreFile? from = StoreFile.open(sourceReal);
 		StoreFile? to = StoreFile.open(stagedReal, true, true);
 		if (from == null || to == null) { return false; }
-		if (!self.carryAttributes(from, to)) { return false; }
+		if (!from.copyMetadataTo(to)) { return false; }
 		long long size = from.size();
 		if (!to.resize(size)) { return false; }
 		string? state = to.tryAttribute("state");
@@ -463,7 +459,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		int srcIndex = self.volumes.holding(source);
 		int dstIndex = self.volumes.holding(target);
 		if ((srcIndex >= 0 && !self.volumes.present(srcIndex)) || (dstIndex >= 0 && !self.volumes.present(dstIndex))) {
-			reply.fail(UserspaceError.fromNative(StorePaths.errnoNxio()));
+			reply.fail(UserspaceError.fromNative(StoreHost.errnoNxio()));
 			return;
 		}
 		string sourceReal = self.volumes.real(source);
@@ -499,10 +495,10 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		self.ticket++;
 		string staged = f"{targetHome}/tmp/move-{StorePaths.nowSeconds()}-{self.ticket}";
 		if (!self.copyEntry(sourceReal, staged) || !StorePaths.syncVolume(targetHome)) {
-			int err = StorePaths.lastErrno();
+			int err = StoreHost.lastErrno();
 			if (FileSystem.isDir(staged) && !FileSystem.isSymlink(staged)) { FileSystem.removeRecursive(staged); }
 			else { StorePaths.remove(staged); }
-			if (dstIndex >= 0 && !self.volumes.present(dstIndex)) { reply.fail(UserspaceError.fromNative(StorePaths.errnoNxio())); }
+			if (dstIndex >= 0 && !self.volumes.present(dstIndex)) { reply.fail(UserspaceError.fromNative(StoreHost.errnoNxio())); }
 			else { reply.fail(err > 0 ? UserspaceError.fromNative(err) : UserspaceError.io()); }
 			return;
 		}
@@ -510,7 +506,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		if (dstIndex >= 0 && !self.volumes.present(dstIndex)) {
 			if (FileSystem.isDir(staged) && !FileSystem.isSymlink(staged)) { FileSystem.removeRecursive(staged); }
 			else { StorePaths.remove(staged); }
-			reply.fail(UserspaceError.fromNative(StorePaths.errnoNxio()));
+			reply.fail(UserspaceError.fromNative(StoreHost.errnoNxio()));
 			return;
 		}
 		self.note("moved", target);
@@ -523,7 +519,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			StorePaths.remove(targetReal);
 		}
 		if (!StorePaths.rename(staged, targetReal)) {
-			int err = StorePaths.lastErrno();
+			int err = StoreHost.lastErrno();
 			if (FileSystem.isDir(staged) && !FileSystem.isSymlink(staged)) { FileSystem.removeRecursive(staged); }
 			else { StorePaths.remove(staged); }
 			reply.fail(err > 0 ? UserspaceError.fromNative(err) : UserspaceError.io());
@@ -551,7 +547,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		string? target = self.below(newParent, newName);
 		if (source == null || target == null) { reply.fail(UserspaceError.invalid()); return; }
 		if (self.volumes.anchors(source) || self.volumes.anchors(target)) {
-			reply.fail(UserspaceError.fromNative(StorePaths.errnoBusy()));
+			reply.fail(UserspaceError.fromNative(StoreHost.errnoBusy()));
 			return;
 		}
 		if (self.volumes.holding(source) != self.volumes.holding(target)) {
@@ -597,7 +593,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 			return;
 		}
 		long long size = self.opens.get(handle).file.size();
-		if ((long long)offset >= size) { reply.fail(UserspaceError.fromNative(StorePaths.errnoNxio())); }
+		if ((long long)offset >= size) { reply.fail(UserspaceError.fromNative(StoreHost.errnoNxio())); }
 		else { reply.offset(toHole ? (long)size : offset); }
 	}
 
@@ -615,7 +611,7 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 		} else {
 			Bytes? chunk = self.opens.get(wait.handle).file.tryRead(wait.offset, wait.size);
 			if (chunk == null) {
-				wait.reply.fail(UserspaceError.fromNative(StorePaths.lastErrno()));
+				wait.reply.fail(UserspaceError.fromNative(StoreHost.lastErrno()));
 			} else {
 				wait.reply.data(chunk);
 			}

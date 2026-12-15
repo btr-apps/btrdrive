@@ -1,3 +1,4 @@
+import Library.Core.Text.Strings;
 import Library.System.FileSystem;
 import Library.System.FileSystem.ApplicationDirectories;
 import Library.System.Platform;
@@ -32,12 +33,12 @@ class DrivePlatform {
 			ApplicationDirectoryRoots roots = resolved.value();
 			string candidate = DrivePlatform.trimTrailingSlash(roots.cacheRoot()) + "/btrdrive/run";
 			// Unix socket sun_path is 104 bytes on macOS; keep candidate short enough for `/engine.sock`.
-			if (candidate.length <= 84) { return candidate; }
+			if (Platform.isWindows() || candidate.length <= 84) { return candidate; }
 		}
 		string tmp = Environment.get("TMPDIR", "").trim();
 		if (!tmp.isEmpty()) {
 			string candidate = f"{DrivePlatform.trimTrailingSlash(tmp)}/btrdrive-{Platform.euid()}";
-			if (candidate.length <= 84) { return candidate; }
+			if (Platform.isWindows() || candidate.length <= 84) { return candidate; }
 		}
 		return f"/tmp/btrdrive-{Platform.euid()}";
 	}
@@ -232,11 +233,11 @@ class DriveProgress {
 			else if (name == "current") { progress.current = value; }
 			else if (name == "store") { progress.store = value; }
 			else if (name == "trash") { progress.trashDirs.push(value); }
-			else if (name == "limits" && words.length == 2) { progress.cacheLimit = words.get(0).toLong(); }
+			else if (name == "limits" && words.length == 2) { progress.cacheLimit = Strings.parseInt64(words.get(0)).value; }
 			else if (name == "download" && words.length == 3) {
 				progress.files = words.get(0).toInt();
-				progress.arrived = words.get(1).toLong();
-				progress.total = words.get(2).toLong();
+				progress.arrived = Strings.parseInt64(words.get(1)).value;
+				progress.total = Strings.parseInt64(words.get(2)).value;
 			} else if (name == "pin") {
 				int tab = Strings.find(value, "\t", 0);
 				int gap = Strings.find(value, " ", 0);
@@ -280,9 +281,10 @@ class DriveProgress {
 
 	public int downloadPercent() {  // of the bytes to download, including when paused; -1 when unmeasured
 		if (self.files == 0 || self.total <= 0LL) { return -1; }
-		long long share = self.arrived * 100LL / self.total;
-		if (share < 0LL) { return 0; }
-		return share > 100LL ? 100 : (int)share;
+		if (self.arrived <= 0LL) { return 0; }
+		if (self.arrived >= self.total) { return 100; }
+		if (self.arrived <= 92233720368547758LL) { return (int)(self.arrived * 100LL / self.total); }
+		return (int)(self.arrived / (self.total / 100LL + 1LL));
 	}
 
 	public int percent() {  // of the bytes to download while actively syncing; -1 when nothing to measure
@@ -365,16 +367,16 @@ class DriveUsage {
 			Vector<string> fields = Strings.split(line, "\t");
 			if (fields.length == 3 && fields.get(0) == "trash") {
 				progress.trashFiles = fields.get(1).toInt();
-				progress.trashBytes = fields.get(2).toLong();
+				progress.trashBytes = Strings.parseInt64(fields.get(2)).value;
 				continue;
 			}
 			if (fields.length != 7 || fields.get(0) != "pin") { continue; }
 			for pin in progress.pins {
 				if (pin.path != fields.get(6)) { continue; }
 				pin.files = fields.get(2).toInt();
-				pin.onDisk = fields.get(3).toLong();
-				pin.inDrive = fields.get(4).toLong();
-				pin.free = fields.get(5).toLong();
+				pin.onDisk = Strings.parseInt64(fields.get(3)).value;
+				pin.inDrive = Strings.parseInt64(fields.get(4)).value;
+				pin.free = Strings.parseInt64(fields.get(5)).value;
 			}
 		}
 	}

@@ -5,8 +5,10 @@ name = "btrdrive"
 exports = [
 	"ask.AskDialog",
 	"auth.Login",
+	"door.CloudProjection",
 	"door.Door",
 	"door.DoorProtocol",
+	"door.Mount",
 	"engine.Engine",
 	"engine.Mirror",
 	"engine.Planner",
@@ -32,13 +34,34 @@ exports = [
 	"status.StatusWindow",
 	"status.StatusWorker",
 	"status.TransferHistory",
+	"store.DownloadedRanges",
 	"store.Store",
 	"store.StoreFile",
 	"store.Volumes"
 ]
 
-[[native.bindings]]
+[[package.providers]]
+module = "door.Mount"
+implementation = "door.Unix.MountHost"
+os = ["linux", "macos"]
+
+[[package.providers]]
+module = "door.Mount"
+implementation = "door.Windows.MountHost"
+os = ["windows"]
+
+[[package.providers]]
 module = "store.StoreFile"
+implementation = "store.Unix.StoreHost"
+os = ["linux", "macos"]
+
+[[package.providers]]
+module = "store.StoreFile"
+implementation = "store.Windows.StoreHost"
+os = ["windows"]
+
+[[native.bindings]]
+module = "store.Unix.StoreHost"
 header = "store/Native.h"
 language = "c"
 standard = "c11"
@@ -64,7 +87,6 @@ symbols = [
 	"btrdriveProcessPath",
 	"btrdriveProcessArguments",
 	"btrdriveCountEntries",
-	"btrdriveFormatLocalTime",
 	"btrdriveLastErrno",
 	"btrdriveOpenTruncating",
 	"btrdriveOpenWriting",
@@ -85,8 +107,7 @@ symbols = [
 owned-results = [
 	"btrdriveReadAtBytes",
 	"btrdriveProcessPath",
-	"btrdriveProcessArguments",
-	"btrdriveFormatLocalTime"
+	"btrdriveProcessArguments"
 ]
 read-only-borrows = [
 	"btrdriveOpen.path",
@@ -129,5 +150,5 @@ owner = "handle"
 [[native.defines]]
 name = "_GNU_SOURCE"
 value = "1"
-modules = ["store.StoreFile"]
+modules = ["store.Unix.StoreHost"]
 os = ["linux"]

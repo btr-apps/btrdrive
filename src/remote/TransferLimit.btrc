@@ -1,3 +1,4 @@
+import Library.Core.Text.Strings;
 import Library.System.FileSystem;
 import Library.System.FileSystem.FileSystemHandles;
 import Library.System.FileSystem.FileSystemTypes;
@@ -17,15 +18,8 @@ class TransferLimit {
 		file.close();
 		if (content.isFailed() || content.isEnd() || content.bytes().length >= 32 || !content.bytes().isNulFreeUtf8()) { return -1; }
 		string text = content.bytes().toString().trim();
-		if (text.isEmpty()) { return -1; }
-		long long value = 0LL;
-		for (int i = 0; i < text.length; i++) {
-			char digit = text.charAt(i);
-			if (digit < '0' || digit > '9') { return -1; }
-			value = value * 10LL + (long long)(digit - '0');
-			if (value > 2147483647LL) { return -1; }
-		}
-		return (int)value;
+		var parsed = Strings.parseUInt64(text);
+		return parsed.ok && parsed.value <= 2147483647ULL ? (int)parsed.value : -1;
 	}
 
 	public bool refresh(string runtime) {

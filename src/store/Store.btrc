@@ -1,6 +1,9 @@
+import Library.Core.Text.Strings;
 import Library.System.FileSystem;
 import Library.System.FileSystem.IO;
 import Library.System.Process;
+import Library.System.Platform;
+import Library.System.FileSystem.FileSystemHandles;
 
 import ../remote/DriveFile.btrc;
 import ./Format.btrc;
@@ -33,6 +36,7 @@ class Store {
 	public int recoveredSettling = 0;  // stranded .settling-* files reconciled or cleaned on startup
 
 	public Store(string root) {
+		if (Platform.isWindows() && !PrivateDirectory.openAbsoluteLeaf(root).ok()) { throw f"Cannot open a private store at {root}"; }
 		self.root = root;
 		self.volumes = Volumes(root);
 		StoreFormat.accept(root);
@@ -43,6 +47,8 @@ class Store {
 	}
 
 	public string tree() { return self.root + "/tree"; }
+
+	public string control(string name) { return f"{self.root}/{name}"; }
 
 	public string temporary(string name) { return f"{self.root}/tmp/{name}"; }
 
@@ -86,7 +92,7 @@ class Store {
 				string trimmed = line.trim();
 				if (trimmed.isEmpty()) { continue; }
 				Vector<string> parts = Strings.split(trimmed, " ");
-				long long ts = parts.get(0).toLong();
+				long long ts = Strings.parseInt64(parts.get(0)).value;
 				int count = parts.length >= 2 ? parts.get(1).toInt() : 1;
 				if (ts > 0LL && count > 0) { entries.push(DeletionLedgerEntry(ts, count)); }
 			}
@@ -779,10 +785,7 @@ class Store {
 	}
 
 	private void carry(StoreFile from, StoreFile to) {
-		for name in ["id", "parent", "name", "local", "version", "revision", "sha256", "state", "synced", "thumbnail"] {
-			string value = from.attribute(name);
-			if (!value.isEmpty()) { to.setAttribute(name, value); }
-		}
+		if (!from.copyMetadataTo(to)) { throw "Cannot copy the Drive metadata"; }
 	}
 
 	private void transfer(string from, string to, string home) {
@@ -1051,7 +1054,7 @@ class Store {
 						id = held.attribute("id");
 						string stamped = held.attribute("trashed");
 						if (!stamped.isEmpty()) {
-							since = stamped.toLong();
+							since = Strings.parseInt64(stamped).value;
 						} else {
 							if (!held.setAttribute("trashed", f"{now}")) {
 								if (!FileSystem.isDir(path)) { StorePaths.ownerWritable(path); }

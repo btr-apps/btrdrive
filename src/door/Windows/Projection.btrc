@@ -1,0 +1,208 @@
+import Library.Core.Bytes;
+import Library.Core.Time.Timer;
+import Library.System.CloudFiles;
+import Library.System.CloudFiles.CloudFileEvent;
+import Library.System.FileSystem;
+import Library.System.FileSystem.DirectoryEnumerator;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.FileWatcher;
+import Library.System.FileSystem.IO;
+import Library.System.Terminal.Console;
+
+import ../../remote/DriveFile.btrc;
+import ../../store/Store.btrc;
+import ../../store/StoreFile.btrc;
+import ../../store/Volumes.btrc;
+import ../CloudProjection.btrc;
+
+// Windows owns the sync root. The private sparse tree remains the engine's
+// store. Never walk through the sync root to serve a fetch from that tree.
+class Projection {
+	private CloudFileSession session;
+	private string root;
+	private Store store;
+	private FileWatcher watcher;
+	private DirectoryEnumerator? scan;
+	private EnumeratedEntry entry = EnumeratedEntry();
+	private bool local = true;
+	private bool rescan = false;
+	private long long checkAt = 0LL;
+	private string position;
+	private CloudLocalEdit? writing;
+	private CloudFileReader? reading;
+	private Map<string, bool> pending = {};
+	private Vector<string> changes = [];
+
+	public Projection(CloudFileSession session, string root, Store store) {
+		self.session = session;
+		self.root = root;
+		self.store = store;
+		self.watcher = FileWatcher.open(root);
+		self.position = store.position();
+		self.scan = DirectoryEnumerator.open(root);
+	}
+
+	class string directory(string path) {
+		if (!PathTools.isAbsolute(path)) { throw "Choose an absolute directory path."; }
+		var opened = PrivateDirectory.openAbsoluteLeaf(path);
+		if (!opened.ok()) { throw f"Cannot open a private directory at {path}"; }
+		string resolved = FileSystem.realPath(path).replace("\\", "/");
+		if (resolved.isEmpty() || resolved.endsWith("/")) { throw f"Cannot resolve {path}"; }
+		return resolved;
+	}
+
+	public StoreFile? find(CloudFileEvent event, string path) {
+		if (!CloudProjection.valid(path)) { return null; }
+		var file = StoreFile.open(self.store.real(path));
+		if (file == null) { return null; }
+		if (CloudProjection.matches(event, file)) { return file; }
+		// A local upload gives a new Drive revision to the same Windows file.
+		// Fetches must still name the revision the placeholder was created for.
+		if (event.kind != CLOUD_FETCH && event.fileId != 0LL && event.identity.isNulFreeUtf8() && file.attribute("windows") == CloudLocalEdit.origin(event)) { return file; }
+		return null;
+	}
+
+	private void publish(string path, bool folder) {
+		var held = StoreFile.open(self.store.real(path));
+		if (held == null) { return; }
+		string identity = CloudProjection.identity(held);
+		if (identity.isEmpty()) { return; }
+		var current = self.session.inspect(path);
+		if (current != null) {
+			if (current.dirty) { self.queue(path); }
+			else if (!CloudProjection.matches(current, held)) { Console.error(f"btrdrive: {path} changed on Drive. The Windows copy has been left intact."); }
+			return;
+		}
+		self.session.create(path, Bytes.fromString(identity), folder ? 0LL : held.size(), held.modified() / 1000LL, folder);
+	}
+
+	private void queue(string path) {
+		if (!CloudProjection.valid(path) || self.pending.has(path)) { return; }
+		if (self.pending.length >= 256) { self.rescan = true; return; }
+		self.pending.put(path, true);
+		self.changes.push(path);
+	}
+
+	private void rename(CloudFileEvent event) {
+		var entry = self.find(event, event.previousPath);
+		var current = self.session.inspect(event.path);
+		if (entry == null || current == null || current.fileId != event.fileId || !CloudProjection.matches(current, entry)) {
+			throw f"Cannot verify the moved item {event.path}";
+		}
+		string from = self.store.real(event.previousPath);
+		string to = self.store.real(event.path);
+		if (!StorePaths.append(self.store.journal("journal"), "moved " + event.path) || FileSystem.renameNoReplace(from, to) != RENAME_NO_REPLACE_RENAMED) {
+			throw f"Cannot move {event.previousPath} to {event.path}";
+		}
+		if (current.dirty) { self.queue(event.path); }
+	}
+
+	private void discard(CloudFileEvent event) {
+		var entry = self.find(event, event.path);
+		if (entry == null || FileSystem.exists(self.root + "/" + event.path)) { return; }
+		string id = entry.attribute("id");
+		string from = self.store.real(event.path);
+		string to = self.store.volumes.root + "/trash/" + id;
+		if (!DriveFile.isValidId(id) || FileSystem.exists(to) || (FileSystem.isDir(from) && StorePaths.count(from) != 0LL)) {
+			throw f"Cannot safely move {event.path} to trash";
+		}
+		if (!StorePaths.append(self.store.journal("journal"), "removed " + id) || FileSystem.renameNoReplace(from, to) != RENAME_NO_REPLACE_RENAMED) {
+			throw f"Cannot move {event.path} to trash";
+		}
+		entry.setAttribute("trashed", f"{StorePaths.nowSeconds()}");
+	}
+
+	public void changed(CloudFileEvent event) {
+		if (event.kind == CLOUD_RESCAN) { self.rescan = true; return; }
+		if (!CloudProjection.valid(event.path)) { return; }
+		try {
+			if (event.kind == CLOUD_CLOSE && event.dirty) { self.queue(event.path); }
+			else if (event.kind == CLOUD_RENAME) { self.rename(event); }
+			else if (event.kind == CLOUD_DELETE) { self.discard(event); }
+		} catch (string error) { Console.error(f"btrdrive: {error}"); }
+	}
+
+	private string relative(string root, string absolute) {
+		string path = absolute.replace("\\", "/");
+		if (!path.startsWith(root + "/")) { return ""; }
+		return path.substring(root.length + 1, path.length - root.length - 1);
+	}
+
+	private void nextEntry() {
+		var scan = self.scan;
+		if (scan == null) { return; }
+		if (!scan.next(self.entry)) {
+			if (!scan.lastError().isEmpty()) { Console.error(f"btrdrive: {scan.lastError()}"); }
+			self.scan = self.local ? DirectoryEnumerator.open(self.store.tree()) : null;
+			self.local = false;
+			return;
+		}
+		string path = self.relative(self.local ? self.root : self.store.tree(), self.entry.path);
+		if (!CloudProjection.valid(path)) { return; }
+		if (self.local) { self.queue(path); }
+		else if (self.entry.isFile() || self.entry.isDirectory()) { self.publish(path, self.entry.isDirectory()); }
+	}
+
+	private void check() {
+		long long now = MonotonicClock.milliseconds();
+		if (now < self.checkAt) { return; }
+		self.checkAt = now + 500LL;
+		for change in self.watcher.poll() {
+			if (change.kind == FILE_WATCH_RESCAN) { self.rescan = true; }
+			else if (change.kind != FILE_WATCH_REMOVED) { self.queue(self.relative(self.root, change.path)); }
+		}
+		string position = self.store.position();
+		if (position != self.position) {
+			self.position = position;
+			if (self.scan == null) { self.scan = DirectoryEnumerator.open(self.store.tree()); }
+			else { self.rescan = true; }
+		}
+	}
+
+	private void importEdit(string path) {
+		var event = self.session.inspect(path);
+		if (event == null || !event.dirty) { return; }
+		string target = self.store.real(path);
+		if (event.directory) {
+			if (!event.identity.isEmpty() || FileSystem.exists(target)) { return; }
+			if (!StorePaths.append(self.store.journal("journal"), "made " + path) || FileSystem.mkdir(target, 0o700) != 0) { throw f"Cannot create {path}"; }
+			return;
+		}
+		var reader = self.session.openDirty(event);
+		if (reader == null) { throw f"Cannot read a complete local copy of {path}"; }
+		var prior = self.find(event, path);
+		self.writing = CloudLocalEdit(self.store, event, prior);
+		self.reading = reader;
+	}
+
+	public bool busy() { return self.scan != null || self.writing != null || self.changes.length > 0 || self.rescan; }
+
+	public void step() {
+		self.check();
+		if (self.rescan && self.scan == null && self.changes.length == 0 && self.writing == null) {
+			self.local = true;
+			self.rescan = false;
+			self.scan = DirectoryEnumerator.open(self.root);
+		}
+		try {
+			var writing = self.writing;
+			var reading = self.reading;
+			if (writing != null && reading != null) {
+				if (!writing.append(reading.read(65536))) {
+					reading.close();
+					self.reading = null;
+					self.writing = null;
+				}
+			} else if (self.changes.length > 0) {
+				string path = self.changes.pop();
+				self.pending.remove(path);
+				self.importEdit(path);
+			} else { self.nextEntry(); }
+		} catch (string error) {
+			self.reading = null;
+			self.writing = null;
+			Console.error(f"btrdrive: {error}");
+		}
+	}
+}

@@ -6,11 +6,10 @@ import Library.System.FileSystem.IO;
 import Library.System.Platform;
 import Library.System.Process;
 import Library.System.FileSystem;
-import Library.System.FUSE.IUserspaceFileSystem;
-import Library.System.FUSE.Userspace;
 
 import ./auth/Login.btrc;
-import ./door/Door.btrc;
+import ./door/Mount.btrc;
+import ./door/DoorProtocol.btrc;
 import ./engine/Engine.btrc;
 import ./status/Progress.btrc;
 import ./status/Measure.btrc;
@@ -30,6 +29,7 @@ class Drive {
 	class string scratch(CLICommandLine options) { return options.option("--scratch", f"{Drive.runtime(options)}/requests-{options.operand(0, "drive")}-{Platform.pid()}"); }
 
 	class Transport transport(CLICommandLine options) {
+		if (Platform.isWindows()) { DoorProtocol.prepareRuntime(Drive.runtime(options)); }
 		Transport transport = Transport(Drive.scratch(options));
 		if (options.has("--api")) {
 			string apiBase = options.option("--api", "");
@@ -123,30 +123,7 @@ class Drive {
 		string store = options.option("--store", "");
 		string directory = options.option("--mount", "");
 		if (store.isEmpty() || directory.isEmpty()) { throw "usage: btrdrive door --store DIR --mount DIR [--runtime DIR] [--allow-others]"; }
-		if (Platform.isMacOS() && !Userspace.supported()) {
-			throw "Mounting Drive requires macOS 15.4 or later and the signed BTRC FSKit extension enabled in System Settings.";
-		}
-		string runtimeDir = Drive.runtime(options);
-		FileSystem.mkdirp(runtimeDir, 0o700);
-		Door door = Door(store, runtimeDir + "/door.sock");
-		door.readOnly = options.has("--read-only");
-		door.unguarded = options.has("--unguarded");
-		door.speaks = options.option("--speaks", f"{door.speaks}").toInt();
-		for declared in options.values("--place") {
-			if (!door.volumes.place(declared)) { throw f"--place wants PATH=LOCATION, not {declared}"; }
-		}
-		for declared in options.values("--place-device") {
-			if (!door.volumes.require(declared)) { throw f"--place-device wants LOCATION=DEVICE for a placed location, not {declared}"; }
-		}
-		door.volumes.loadFollowed();
-		UserspaceOptions mounting = UserspaceOptions();
-		mounting.name = "btrdrive";
-		mounting.passthrough = Platform.isLinux();
-		mounting.allowOthers = options.has("--allow-others");
-		UserspaceMount mount = Userspace.mount(door, directory, mounting);
-		Console.log("READY");
-		Console.flush();
-		door.serve(mount);
+		DriveMount.serve(options, store, directory, Drive.runtime(options));
 	}
 
 	// Bring a store in line with the Drive once: all of it the first time, what changed after that.
@@ -162,6 +139,12 @@ class Drive {
 		Console.log(f"{store.added} added, {store.changed} changed, {store.removed} removed, {store.skipped} outside the tree, {store.folderCount()} folders, in {(MonotonicClock.milliseconds() - started) / 1000LL} s");
 	}
 
+	private class long long byteOption(CLICommandLine options, string name, string fallback) {
+		long long value = DriveFile.byteCount(options.option(name, fallback).trim());
+		if (value < 0LL) { throw f"{name} requires a nonnegative count of bytes"; }
+		return value;
+	}
+
 	// The part that talks to the Drive.
 	class void engine(CLICommandLine options) {
 		string store = options.option("--store", "");
@@ -169,12 +152,12 @@ class Drive {
 		DriveApi api = Drive.api(options);
 		api.waits = false;  // the engine has one thread: a Drive that says "later" must not put the mount and the commands to sleep
 		Engine engine = Engine(api, Store(store), Drive.runtime(options) + "/door.sock");
-		engine.chunk = options.option("--chunk", "4194304").toLong();
+		engine.chunk = Drive.byteOption(options, "--chunk", "4194304");
 		engine.followSeconds = options.option("--follow", "30").toInt();
 		if (engine.chunk < 4096LL || engine.chunk % 4096LL != 0LL) { throw "--chunk must be a multiple of 4096"; }
 		engine.speaks = options.option("--speaks", f"{engine.speaks}").toInt();
 		engine.readers.budgetFiles = options.option("--budget-files", "20").toInt();
-		engine.readers.budgetBytes = options.option("--budget-bytes", "268435456").toLong();
+		engine.readers.budgetBytes = Drive.byteOption(options, "--budget-bytes", "268435456");
 		for path in options.values("--deny-file") { engine.readers.deny(path); }
 		for name in options.values("--deny") { engine.readers.denied.push(name); }
 		engine.askCommand = options.option("--ask", "");
@@ -187,8 +170,8 @@ class Drive {
 		}
 		for pin in options.values("--pin") { engine.pins.push(pin); }
 		engine.several = options.option("--several", "8").toInt();
-		engine.cacheBytes = options.option("--cache-bytes", "0").toLong();
-		engine.freeFloor = options.option("--free-floor", "0").toLong();
+		engine.cacheBytes = Drive.byteOption(options, "--cache-bytes", "0");
+		engine.freeFloor = Drive.byteOption(options, "--free-floor", "0");
 		engine.trashDays = options.option("--trash-days", "30").toInt();
 		engine.uploader.machine = options.option("--machine", Drive.machine());
 		for pattern in options.values("--ignore") { engine.uploader.ignored.push(pattern); }

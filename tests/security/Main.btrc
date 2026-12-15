@@ -13,6 +13,7 @@ import Library.UI.Native.Tray.TrayModel;
 
 import testkit.Check;
 import ./Mount.btrc;
+import ./Projection.btrc;
 import ../../src/auth/Login.btrc;
 import ../../src/door/DoorProtocol.btrc;
 import ../../src/engine/Engine.btrc;
@@ -656,6 +657,7 @@ class SecurityAndDurabilityContract {
 			self.transferHistory();
 			self.namedEntries();
 			self.pathAndQuotingValidation();
+			ProjectionContract.run(self.scratch);
 			self.unicodeNormalization();
 			self.interactiveLoginSession();
 			self.portability();

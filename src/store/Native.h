@@ -204,18 +204,6 @@ static inline BtrDriveBufferHandle btrdriveReadAtBytes(int descriptor, int size,
 
 static inline int btrdriveResize(int descriptor, long size) { return ftruncate(descriptor, (off_t)size); }
 
-// A moment as this machine's clock shows it, to the minute.
-static inline BtrDriveTextHandle btrdriveFormatLocalTime(long long seconds) {
-	char buf[64];
-	buf[0] = '\0';
-	time_t moment = (time_t)seconds;
-	struct tm parts;
-	if (localtime_r(&moment, &parts) != NULL) {
-		strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", &parts);
-	}
-	return btrdriveTextCopy(buf, strlen(buf));
-}
-
 static inline int btrdriveLastErrno(void) {
 	return errno;
 }
