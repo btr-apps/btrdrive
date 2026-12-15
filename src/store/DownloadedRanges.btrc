@@ -1,7 +1,7 @@
 import Library.Core.Bytes;
 
-// NTFS reports allocated storage in runs which can also contain unwritten
-// bytes. Only ranges actually committed for this file can authorize a read.
+// APFS and NTFS can report allocated runs containing unwritten bytes.
+// Only ranges actually committed for this file can authorize a read.
 // Keep a bounded list of sorted, disjoint [start, end) pairs on the inode.
 // Each Drive revision has its own inode. Forgetting a run only causes a refetch.
 class DownloadedRanges {

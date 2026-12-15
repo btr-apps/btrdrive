@@ -122,13 +122,20 @@ class MountContract implements IUserspaceChannel {
 		Check.that(FileSystem.writeText(root + "/tmp/bytes", "hello"), "stage downloaded data");
 		var bytes = StoreFile.open(root + "/tmp/bytes");
 		if (bytes == null || !sparse.fill(0LL, bytes, 5LL)) { throw "Cannot hydrate the requested range"; }
+		if (Platform.isMacOS()) {
+			Check.that(sparse.synchronize() && sparse.has(0LL, 5LL) && !sparse.has(5LL, 1LL), "sync never marks adjacent unwritten bytes as downloaded");
+			Check.that(!sparse.evict() && sparse.has(0LL, 5LL), "a refused eviction retains the download map");
+		}
 		Check.that(engine.send(f"done {words.get(1)} ok"), "finish the pending read");
 		door.poll(-1, 1000);
 		self.ok("hydrated cloud read");
 		Check.equal(self.content, "hello", "read downloaded bytes instead of zeros");
 		door.close(self.change(), node, self.handle);
 		self.ok("close cloud reader");
-		if (Platform.isMacOS()) { Check.that(sparse.evict(), "closing the last cloud reader releases its shared lease"); }
+		if (Platform.isMacOS()) {
+			Check.that(sparse.evict(), "closing the last cloud reader releases its shared lease");
+			Check.that(!sparse.has(0LL, 5LL), "eviction forgets previously downloaded bytes");
+		}
 		sparse.close();
 		door.forget(node, 1L);
 		engine.close();

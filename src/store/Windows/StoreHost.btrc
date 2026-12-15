@@ -5,8 +5,6 @@ import Library.System.FileSystem.FileSystemHandles;
 import Library.System.FileSystem.FileSystemTypes;
 import Library.System.FileSystem.IO;
 
-import ../DownloadedRanges.btrc;
-
 // A separate, private backing tree keeps Drive metadata off the projected
 // files. Hold each entry through renames, including directory metadata.
 class StoreHandle {
@@ -62,26 +60,13 @@ class StoreHandle {
 		return self.file != null && self.file.removeAttribute(key) == null;
 	}
 
-	private DownloadedRanges downloaded() {
-		long long size = self.size();
-		var state = self.attribute("user.drive.state");
-		if (!state.isFailed() && !state.isEnd() && state.bytes().toString() == "local" && size > 0LL) {
-			return DownloadedRanges(DownloadedRanges(Bytes(), size).adding(0LL, size), size);
-		}
-		var ranges = self.attribute("user.drive.ranges");
-		return DownloadedRanges(ranges.isFailed() || ranges.isEnd() ? Bytes() : ranges.bytes(), size);
-	}
+	public FileExtentResult seekHole(long long offset) { return self.file == null ? FileExtentResult.Err(FileSystemError.closed("seek hole", "")) : self.file.seekHole(offset); }
 
-	public FileExtentResult seekHole(long long offset) { return FileExtentResult.Ok(self.downloaded().firstMissing(offset)); }
-
-	public FileExtentResult seekData(long long offset) { return FileExtentResult.Ok(self.downloaded().firstPresent(offset)); }
-
-	// Invalidate the persisted proof before freeing or replacing the bytes.
-	private bool invalidate() { return self.setAttribute("user.drive.ranges", Bytes()) && self.synchronize(); }
+	public FileExtentResult seekData(long long offset) { return self.file == null ? FileExtentResult.Err(FileSystemError.closed("seek data", "")) : self.file.seekData(offset); }
 
 	public bool punchHole(long long offset, long long length) {
 		var file = self.file;
-		return file != null && self.invalidate() && file.punchHole(offset, length) == null;
+		return file != null && file.punchHole(offset, length) == null;
 	}
 
 	private FileSnapshotResult snapshot() {
@@ -142,7 +127,7 @@ class StoreHandle {
 		long long size = self.size();
 		long long modified = self.modified();
 		bool ok = size >= 0LL && modified >= 0LL && self.setAttribute("user.drive.state", Bytes.fromString("cloud"));
-		if (ok && size > 0LL) { ok = self.punchHole(0LL, size) && self.setModified(modified); }
+		if (ok && size > 0LL) { ok = self.setAttribute("user.drive.ranges", Bytes()) && self.synchronize() && self.punchHole(0LL, size) && self.setModified(modified); }
 		return file.releaseLease() == null && ok;
 	}
 
@@ -150,16 +135,14 @@ class StoreHandle {
 
 	public bool resize(long long size) {
 		var file = self.file;
-		if (file == null || (self.size() != 0LL && !self.invalidate())) { return false; }
-		return file.resizeSparse(size) == null;
+		return file != null && file.resizeSparse(size) == null;
 	}
 
 	// One bounded read at a time. The destination always remains the handle
 	// opened before the transfer, including when a newer version replaces it.
 	public bool copyRange(long long targetOffset, StoreHandle source, long long sourceOffset, long long length) {
 		var destination = self.file;
-		if (destination == null || targetOffset < 0LL || sourceOffset < 0LL || length < 0LL) { return false; }
-		if (length > 9223372036854775807LL - targetOffset || length > 9223372036854775807LL - sourceOffset) { return false; }
+		if (destination == null) { return false; }
 		long long done = 0LL;
 		while (done < length) {
 			int count = length - done > 65536LL ? 65536 : (int)(length - done);
@@ -167,9 +150,7 @@ class StoreHandle {
 			if (block == null || block.length == 0 || destination.writeAt(targetOffset + done, block) != null) { return false; }
 			done += (long long)block.length;
 		}
-		if (length == 0LL) { return true; }
-		if (destination.sync() != null || self.size() < targetOffset + length) { return false; }
-		return self.setAttribute("user.drive.ranges", self.downloaded().adding(targetOffset, targetOffset + length));
+		return true;
 	}
 
 	public bool synchronize() { return self.file != null && self.file.sync() == null; }

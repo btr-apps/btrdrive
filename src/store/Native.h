@@ -266,6 +266,9 @@ static inline int btrdriveEvict(int descriptor) {
 #elif defined(__APPLE__)
 	if (fstat(descriptor, &status) != 0 || flock(descriptor, LOCK_EX | LOCK_NB) != 0) { return -1; }
 	int result = fsetxattr(descriptor, "user.drive.state", "cloud", 5, 0, 0);
+	// Clear the download map under the same exclusive lease as the truncate.
+	if (result == 0) { result = fsetxattr(descriptor, "user.drive.ranges", "", 0, 0, 0); }
+	if (result == 0) { result = btrdriveFsyncFd(descriptor); }
 	struct timespec times[2] = { status.st_atimespec, status.st_mtimespec };
 	if (result == 0) { result = ftruncate(descriptor, 0) != 0 || ftruncate(descriptor, status.st_size) != 0 || futimens(descriptor, times) != 0 ? -1 : 0; }
 	flock(descriptor, LOCK_UN);

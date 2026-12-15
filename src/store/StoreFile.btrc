@@ -7,6 +7,8 @@ import Library.System.FileSystem.FileSystemTypes;
 import Library.System.FileSystem.IO;
 import Library.System.Platform;
 
+import ./DownloadedRanges.btrc;
+
 // One file or folder of the store, open. Everything the client knows about an
 // entry is kept on the entry itself, as attributes and as which ranges hold data.
 class StoreFile {
@@ -78,7 +80,11 @@ class StoreFile {
 
 	public bool cloneFrom(StoreFile source) { return self.held.cloneFrom(source.held); }
 
-	public bool resize(long long size) { return self.held.resize(size); }
+	// A crash between discarding bytes and invalidating their ranges must
+	// never leave a gap marked as present.
+	private bool invalidate() { return Platform.isLinux() || (self.held.setAttribute("user.drive.ranges", Bytes()) && self.synchronize()); }
+
+	public bool resize(long long size) { return (self.size() == 0LL || self.invalidate()) && self.held.resize(size); }
 
 	public bool setModified(long long milliseconds) { return self.held.setModified(milliseconds); }
 
@@ -86,23 +92,48 @@ class StoreFile {
 	public bool drop(long long offset, long long length) {
 		long long first = (offset + 4095LL) / 4096LL * 4096LL;
 		long long last = (offset + length) / 4096LL * 4096LL;
-		return last <= first || self.held.punchHole(first, last - first);
+		return last <= first || (self.invalidate() && self.held.punchHole(first, last - first));
 	}
 
 	// Forget everything downloaded and take a new size.
 	public bool empty(long long size) { return self.resize(0LL) && self.resize(size); }
+
+	private DownloadedRanges ranges(long long size) {
+		var ranges = self.held.attribute("user.drive.ranges");
+		return DownloadedRanges(ranges.isFailed() || ranges.isEnd() ? Bytes() : ranges.bytes(), size);
+	}
+
+	// APFS may materialize a hole during sync. For a cloud file, allocation
+	// therefore cannot prove that a single byte came from Drive.
+	private DownloadedRanges? downloaded(long long size) {
+		if (Platform.isLinux()) { return null; }
+		var state = self.tryAttribute("state");
+		if (state == null) { return DownloadedRanges(Bytes(), size); }
+		if (state == "cloud") { return self.ranges(size); }
+		if (state == "local" && size > 0LL) { return DownloadedRanges(DownloadedRanges(Bytes(), size).adding(0LL, size), size); }
+		return null;
+	}
 
 	// The first byte at or after `offset` that is not downloaded, or -1 when the rest is.
 	public long long firstMissing(long long offset) {
 		long long size = self.size();
 		if (size < 0LL) { return offset; }
 		if (offset >= size) { return -1LL; }
+		var ranges = self.downloaded(size);
+		if (ranges != null) {
+			long long missing = ranges.firstMissing(offset);
+			return missing >= size ? -1LL : missing;
+		}
 		var hole = self.held.seekHole(offset);
 		return hole.ok() ? (hole.offset() >= size ? -1LL : hole.offset()) : (hole.error().kind() == FS_NOT_FOUND ? -1LL : offset);
 	}
 
 	// Where the downloaded bytes at or after `offset` start, or the size when there are none.
 	public long long firstPresent(long long offset) {
+		if (!Platform.isLinux()) {
+			var ranges = self.downloaded(self.size());
+			if (ranges != null) { return ranges.firstPresent(offset); }
+		}
 		var data = self.held.seekData(offset);
 		return data.ok() ? data.offset() : self.size();
 	}
@@ -130,7 +161,18 @@ class StoreFile {
 	}
 
 	// Put `length` bytes from `sourceOffset` in `source` at `targetOffset`.
-	public bool copyRange(long long targetOffset, StoreFile source, long long sourceOffset, long long length) { return self.held.copyRange(targetOffset, source.held, sourceOffset, length); }
+	public bool copyRange(long long targetOffset, StoreFile source, long long sourceOffset, long long length) {
+		if (targetOffset < 0LL || sourceOffset < 0LL || length < 0LL || length > 9223372036854775807LL - targetOffset || length > 9223372036854775807LL - sourceOffset) { return false; }
+		if (!self.held.copyRange(targetOffset, source.held, sourceOffset, length)) { return false; }
+		if (Platform.isLinux() || length == 0LL) { return true; }
+		var state = self.tryAttribute("state");
+		if (state == null) { return false; }
+		if (state != "cloud") { return true; }
+		if (!self.synchronize()) { return false; }
+		long long size = self.size();
+		if (size < targetOffset + length) { return false; }
+		return self.held.setAttribute("user.drive.ranges", self.ranges(size).adding(targetOffset, targetOffset + length));
+	}
 
 	// Put the first `length` bytes of the file `source` at `offset`.
 	public bool fill(long long offset, StoreFile source, long long length) { return self.copyRange(offset, source, 0LL, length); }
