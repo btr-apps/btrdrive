@@ -192,12 +192,18 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 	// Keep the probe's lease across a writer's reopen. A reader can use the
 	// probe itself, so an eviction can never slip between the check and use.
 	private void admit(UserspaceOpenReply reply, StoreFile probe, long node, int flags, bool writing, bool emptied) {
+		// O_TRUNC changes the inode inside reopen, before a handle exists.
+		AdvisoryFileLock? guard = emptied ? probe.lockCloudWrite(self.store + "/tmp") : null;
+		if (emptied && guard == null) { reply.fail(UserspaceError.io()); return; }
 		StoreFile? opened = writing ? self.reopen(node, flags) : probe;
 		if (opened == null) {
 			reply.fail(UserspaceError.fromNative(StoreHost.lastErrno()));
 			return;
 		}
-		if (emptied) { opened.setAttribute("state", "local"); }  // emptied on open: nothing of the old content is needed
+		if (guard != null) {
+			if (!opened.setAttribute("state", "local")) { reply.fail(UserspaceError.io()); return; }
+			guard.close();
+		}
 		long handle = (long)opened.held.handle();
 		DoorOpen open = DoorOpen(opened, opened.attribute("id"), false);
 		open.writing = writing;
@@ -325,7 +331,12 @@ class Door implements IUserspaceFileSystem, IUserspaceWriter, IUserspaceLinker, 
 					reply.fail(UserspaceError.unavailable());
 					return;
 				}
-				probe.setAttribute("state", "local");
+				var guard = probe.lockCloudWrite(self.store + "/tmp");
+				if (guard == null || !probe.setAttribute("state", "local")) { reply.fail(UserspaceError.io()); return; }
+				self.changed(node);
+				self.inner.change(reply, node, handle, changes);
+				guard.close();
+				return;
 			}
 		}
 		if (changes.hasSize || changes.hasModified) { self.changed(node); }

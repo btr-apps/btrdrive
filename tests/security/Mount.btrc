@@ -136,6 +136,26 @@ class MountContract implements IUserspaceChannel {
 			Check.that(sparse.evict(), "closing the last cloud reader releases its shared lease");
 			Check.that(!sparse.has(0LL, 5LL), "eviction forgets previously downloaded bytes");
 		}
+		// Both sides must stop before changing an inode if the coordination
+		// file cannot be locked. Use a directory to refuse the lock without
+		// a race against a timeout or a second process.
+		string work = root + "/tmp";
+		var guard = sparse.lockCloudWrite(work);
+		if (guard == null) { throw "Cannot lock the cloud placeholder"; }
+		string lockPath = guard.path();
+		guard.close();
+		Check.that(StorePaths.remove(lockPath) && FileSystem.mkdirp(lockPath) == 0, "refuse the mutation lock");
+		Check.that(sparse.commitDownload(work, 0LL, bytes, 5LL) < 0LL, "a download needs its mutation lock");
+		var truncate = UserspaceChanges();
+		truncate.hasSize = true;
+		truncate.size = 0L;
+		door.change(UserspaceAttributesReply(self.request()), node, 0L, truncate);
+		Check.that(self.status > 0 && sparse.size() == 8192LL && sparse.attribute("state") == "cloud", "a refused truncate leaves the placeholder unchanged");
+		Check.that(StorePaths.removeDirectory(lockPath), "allow cloud writes again");
+		door.change(UserspaceAttributesReply(self.request()), node, 0L, truncate);
+		self.ok("truncate a cloud file");
+		Check.that(sparse.size() == 0LL && sparse.attribute("state") == "local", "the empty file belongs to the writer");
+		Check.that(sparse.commitDownload(work, 0LL, bytes, 5LL) == 0LL && sparse.size() == 0LL, "a late response cannot extend the truncated file");
 		sparse.close();
 		door.forget(node, 1L);
 		engine.close();
